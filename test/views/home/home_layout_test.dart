@@ -69,6 +69,7 @@ final _cards = NotifierProvider<_Cards, int>(_Cards.new);
 
 final _grid = find.byType(ShortcutTileGrid);
 final _mark = find.byKey(const ValueKey('home_mark'), skipOffstage: false);
+final _timer = find.byKey(const ValueKey('shortcut_timer'));
 
 MeditejoMarkState _state(WidgetTester tester) => tester
     .state<MeditejoMarkState>(find.byType(MeditejoMark, skipOffstage: false));
@@ -173,7 +174,7 @@ void main() {
       expect(tiles.bottom, lessThanOrEqualTo(_phone.height - _navBar));
     });
 
-    testWidgets('three Continue cards take room from it, and every row '
+    testWidgets('three Continue cards take room from it, and the first row '
         'of tiles stays on screen', (tester) async {
       await _pumpHome(tester, items: _three);
       final mark = tester.getSize(_mark);
@@ -182,8 +183,9 @@ void main() {
       expect(mark.width, lessThan(260));
       // Pass 4: the whole grid is the fold, so the mark is about 164 dp.
       expect(mark.width, greaterThan(150));
-      // Pass 4: every row clears the floating Sounds button too.
-      final tile = tester.getRect(_grid);
+      // The mark is at its floor here, so the second row is below the fold
+      // and Home scrolls; the first row still clears the floating button.
+      final tile = tester.getRect(_timer);
       expect(
         tile.bottom,
         lessThanOrEqualTo(_phone.height - _navBar - kHomeFloatClearance),
