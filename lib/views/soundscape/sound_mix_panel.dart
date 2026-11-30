@@ -656,21 +656,16 @@ class _LayerTile extends ConsumerWidget {
                   mixer.setLayerVolume(id, v);
                 },
               ),
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    SwellToggle(
-                      chipKey: ValueKey('swell_$id'),
-                      selected: layer.animate,
-                      onChanged: (on) => mixer.setLayerAnimate(id, on),
-                    ),
-                    // A card's recordings (Metro, Yamanote): which one
-                    // plays here. One already in the mix can't be chosen
-                    // twice.
-                    if (soundVariants(id).length > 1)
+              // A card's recordings (Metro, Yamanote) on their own row:
+              // which one plays here. One already in the mix can't be
+              // chosen twice.
+              if (soundVariants(id).length > 1)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8, bottom: 8),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
                       for (final variant in soundVariants(id))
                         ChoiceChip(
                           key: ValueKey('variant_$variant'),
@@ -693,6 +688,20 @@ class _LayerTile extends ConsumerWidget {
                               ? null
                               : (_) => _chooseVariant(ref, id, variant),
                         ),
+                    ],
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    SwellToggle(
+                      chipKey: ValueKey('swell_$id'),
+                      selected: layer.animate,
+                      onChanged: (on) => mixer.setLayerAnimate(id, on),
+                    ),
                     if (spec.adjustable)
                       ActionChip(
                         key: ValueKey('adjust_$id'),
