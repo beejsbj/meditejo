@@ -69,7 +69,6 @@ final _cards = NotifierProvider<_Cards, int>(_Cards.new);
 
 final _grid = find.byType(ShortcutTileGrid);
 final _mark = find.byKey(const ValueKey('home_mark'), skipOffstage: false);
-final _timer = find.byKey(const ValueKey('shortcut_timer'));
 
 MeditejoMarkState _state(WidgetTester tester) => tester
     .state<MeditejoMarkState>(find.byType(MeditejoMark, skipOffstage: false));
