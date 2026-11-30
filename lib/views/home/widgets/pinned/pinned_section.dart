@@ -8,6 +8,7 @@ import 'package:medito/models/pack/pack_model.dart';
 import 'package:medito/models/presets/preset.dart';
 import 'package:medito/providers/presets/preset_providers.dart';
 import 'package:medito/views/home/widgets/shortcuts/shortcuts_section.dart';
+import 'package:medito/views/home/widgets/home_mark_layout.dart';
 import 'package:medito/views/presets/preset_labels.dart';
 import 'package:medito/views/soundscape/sound_labels.dart';
 import 'package:medito/views/timer/start_timer.dart';
@@ -33,7 +34,7 @@ import 'package:medito/widgets/network_image_widget.dart';
 /// [PinnedPresetsNotifier.homeLimit], so two rows of two with the Timer),
 /// then the first three pinned courses and sessions as cards, then "See
 /// all" when either has more. The Timer is always there, so the section
-/// always is; its first row is what Home's mark gives way to.
+/// always is; its tiles are what Home's mark gives way to.
 class PinnedSection extends ConsumerWidget {
   const PinnedSection({super.key});
 
@@ -52,15 +53,18 @@ class PinnedSection extends ConsumerWidget {
         HomeSectionHeader(l10n.homePinnedTitle),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: kHomeGutter),
-          child: ShortcutTileGrid(
-            foldOnFirst: true,
-            tiles: [
-              const HomeTimerTile(key: ValueKey('shortcut_timer')),
-              for (final preset in presets.take(
-                PinnedPresetsNotifier.homeLimit,
-              ))
-                PinnedPresetTile(preset: preset),
-            ],
+          // The whole grid is the fold: every tile row stays above the
+          // nav bar and clear of the floating Sounds button.
+          child: HomeFoldMarker(
+            child: ShortcutTileGrid(
+              tiles: [
+                const HomeTimerTile(key: ValueKey('shortcut_timer')),
+                for (final preset in presets.take(
+                  PinnedPresetsNotifier.homeLimit,
+                ))
+                  PinnedPresetTile(preset: preset),
+              ],
+            ),
           ),
         ),
         for (final (i, id) in shown.indexed)
