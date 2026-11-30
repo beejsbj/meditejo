@@ -8,6 +8,7 @@ import 'package:medito/providers/home/continue_provider.dart';
 import 'package:medito/services/home/continue_rules.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/views/home/home_styles.dart';
+import 'package:medito/views/home/widgets/shortcuts/shortcuts_section.dart';
 import 'package:medito/views/home/home_view.dart';
 import 'package:medito/widgets/branding/meditejo_mark.dart';
 import 'package:medito/widgets/branding/mark_painter.dart';
@@ -66,6 +67,7 @@ class _Cards extends Notifier<int> {
 
 final _cards = NotifierProvider<_Cards, int>(_Cards.new);
 
+final _grid = find.byType(ShortcutTileGrid);
 final _mark = find.byKey(const ValueKey('home_mark'), skipOffstage: false);
 final _timer = find.byKey(const ValueKey('shortcut_timer'));
 
@@ -143,7 +145,9 @@ void main() {
       final mark = tester.getRect(_mark);
       // A square, nearly as wide as the screen less its gutters.
       expect(mark.width, mark.height);
-      expect(mark.width, greaterThan(340));
+      // Pass 4: every tile row, not only the first, stays above the nav bar
+      // and the floating Sounds button, so the mark gives a little (338).
+      expect(mark.width, greaterThan(320));
       expect(mark.width, lessThanOrEqualTo(_phone.width - 40));
       expect(mark.center.dx, moreOrLessEquals(_phone.width / 2));
       // With the air above it and its name's line below, it has 40 to 50%
@@ -151,9 +155,9 @@ void main() {
       final below = tester.getTopLeft(
         find.byKey(const ValueKey('continue_empty')),
       );
-      expect(mark.height / _phone.height, inInclusiveRange(0.40, 0.50));
-      expect(below.dy / _phone.height, inInclusiveRange(0.44, 0.52));
-      expect(tester.getRect(_timer).bottom, lessThan(_phone.height - _navBar));
+      expect(mark.height / _phone.height, inInclusiveRange(0.35, 0.50));
+      expect(below.dy / _phone.height, inInclusiveRange(0.38, 0.52));
+      expect(tester.getRect(_grid).bottom, lessThan(_phone.height - _navBar));
       // The buttons stay at the top right, over its corner.
       final you = tester.getRect(find.byKey(const ValueKey('home_customize')));
       expect(you.top, lessThan(60));
@@ -163,21 +167,24 @@ void main() {
 
     testWidgets('with one Continue card it is still large', (tester) async {
       await _pumpHome(tester, items: [_three.first]);
-      expect(tester.getSize(_mark).width, greaterThan(340));
-      final tiles = tester.getRect(_timer);
+      // Pass 4: the whole tile grid stays whole above the nav bar (it was
+      // only the first row), so one card leaves the mark about 290 dp.
+      expect(tester.getSize(_mark).width, greaterThan(270));
+      final tiles = tester.getRect(_grid);
       expect(tiles.bottom, lessThanOrEqualTo(_phone.height - _navBar));
     });
 
-    testWidgets('three Continue cards take room from it, and the first row '
+    testWidgets('three Continue cards take room from it, and every row '
         'of tiles stays on screen', (tester) async {
       await _pumpHome(tester, items: _three);
       final mark = tester.getSize(_mark);
       // Smaller than with nothing below. Pass 4 keeps the row clear of the
       // floating Sounds button, so it gives up more than it did (220 to 300).
       expect(mark.width, lessThan(260));
-      expect(mark.width, greaterThan(170));
-      // Pass 4: the whole row clears the floating Sounds button too.
-      final tile = tester.getRect(_timer);
+      // Pass 4: the whole grid is the fold, so the mark is about 164 dp.
+      expect(mark.width, greaterThan(150));
+      // Pass 4: every row clears the floating Sounds button too.
+      final tile = tester.getRect(_grid);
       expect(
         tile.bottom,
         lessThanOrEqualTo(_phone.height - _navBar - kHomeFloatClearance),
