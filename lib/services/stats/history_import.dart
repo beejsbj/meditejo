@@ -87,7 +87,10 @@ abstract final class HistoryImport {
       return null;
     }
     if (end.isBefore(earliestEnd) || end.isAfter(latestEnd)) return null;
-    if (!seconds.isFinite) return null;
+    // Bound the raw value first: a finite but huge number (1e306) would
+    // overflow to infinity when scaled and make round() throw.
+    if (!seconds.isFinite || seconds <= 0) return null;
+    if (seconds > maxSession.inSeconds) return null;
     final durationMs = (seconds * 1000).round();
     if (durationMs <= 0 || durationMs > maxSession.inMilliseconds) return null;
 

@@ -144,6 +144,7 @@ void main() {
           {'id': 'negative', 'end': end, 'seconds': -30},
           {'id': 'over', 'end': end, 'seconds': 24 * 3600 + 1},
           {'id': 'huge', 'end': end, 'seconds': 10000000000},
+          {'id': 'overflow', 'end': end, 'seconds': 1e306},
           {'id': 'max', 'end': end, 'seconds': 24 * 3600},
           {'id': 'short', 'end': end, 'seconds': 1},
         ]),
