@@ -236,31 +236,37 @@ void main() {
 
     tearDown(() => statsManager.resetForTesting());
 
-    test('saves once, sets the streaks, and a re-import adds nothing', () async {
-      final file = _file(_sessions);
-      final first = await importHistoryFile(
-        source: file,
-        statsManager: statsManager,
-      );
-      final second = await importHistoryFile(
-        source: file,
-        statsManager: statsManager,
-      );
-      final stats = statsManager.currentStats!;
-      expect(first, 4);
-      expect(second, 0);
-      expect(stats.audioCompleted, hasLength(4));
-      expect(stats.streakCurrent, 3);
-      expect(stats.streakLongest, 3);
-      expect(stats.consistencyScore, greaterThan(0));
-    });
+    test(
+      'saves once, sets the streaks, and a re-import adds nothing',
+      () async {
+        final file = _file(_sessions);
+        final first = await importHistoryFile(
+          source: file,
+          statsManager: statsManager,
+        );
+        final second = await importHistoryFile(
+          source: file,
+          statsManager: statsManager,
+        );
+        final stats = statsManager.currentStats!;
+        expect(first, 4);
+        expect(second, 0);
+        expect(stats.audioCompleted, hasLength(4));
+        expect(stats.streakCurrent, 3);
+        expect(stats.streakLongest, 3);
+        expect(stats.consistencyScore, greaterThan(0));
+      },
+    );
 
-    test('a file that is not a history file throws and changes nothing', () async {
-      await expectLater(
-        importHistoryFile(source: '{"x": 1}', statsManager: statsManager),
-        throwsFormatException,
-      );
-      expect(statsManager.currentStats!.audioCompleted, isEmpty);
-    });
+    test(
+      'a file that is not a history file throws and changes nothing',
+      () async {
+        await expectLater(
+          importHistoryFile(source: '{"x": 1}', statsManager: statsManager),
+          throwsFormatException,
+        );
+        expect(statsManager.currentStats!.audioCompleted, isEmpty);
+      },
+    );
   });
 }

@@ -1,5 +1,6 @@
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
+
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -2412,8 +2413,7 @@ class AppLocalizationsDe extends AppLocalizations {
       locale: localeName,
       other:
           'Sie ist auch in $count deiner Playlists und wird dort als nicht verfügbar angezeigt.',
-      one:
-          'Sie ist auch in einer deiner Playlists und wird dort als nicht verfügbar angezeigt.',
+      one: 'Sie ist auch in einer deiner Playlists und wird dort als nicht verfügbar angezeigt.',
     );
     return '$_temp0';
   }
@@ -3530,4 +3530,33 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get soundTrainYamanote => 'Yamanote';
+
+  @override
+  String get statsSourceWakingUp => 'Waking Up';
+
+  @override
+  String get statsSourceInsightTimer => 'Insight Timer';
+
+  @override
+  String get statsSourceHistory => 'Importierter Verlauf';
+
+  @override
+  String get importHistoryTitle => 'Frühere Sitzungen importieren';
+
+  @override
+  String importHistoryAdded(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count frühere Sitzungen hinzugefügt',
+      one: '1 frühere Sitzung hinzugefügt',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get importHistoryNothingNew => 'Bereits importiert';
+
+  @override
+  String get importHistoryInvalid => 'Keine Verlaufsdatei';
 }

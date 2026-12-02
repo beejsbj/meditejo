@@ -26,6 +26,7 @@ import 'package:medito/widgets/dialogs/dialogs.dart';
 import 'package:medito/widgets/medito_icon.dart';
 import 'package:intl/intl.dart';
 import 'package:table_calendar/table_calendar.dart';
+
 import 'bulk_add_sessions_dialog.dart';
 import 'manual_session_dialog.dart';
 
@@ -994,9 +995,8 @@ class _MeditationCalendarWidgetState
               l10n.cancel,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 fontFamily: googleSans,
-                color: Theme.of(
-                  context,
-                ).colorScheme.onSurface.withOpacityValue(0.7),
+                color: Theme.of(context).colorScheme.onSurface
+                    .withOpacityValue(0.7),
               ),
             ),
           ),
@@ -1026,9 +1026,8 @@ class _MeditationCalendarWidgetState
           backgroundColor: Colors.transparent,
           foregroundColor: Theme.of(context).colorScheme.onSurface,
           side: BorderSide(
-            color: Theme.of(
-              context,
-            ).colorScheme.onSurface.withOpacityValue(0.2),
+            color: Theme.of(context).colorScheme.onSurface
+                .withOpacityValue(0.2),
           ),
           padding: const EdgeInsets.symmetric(vertical: 12),
           shape: RoundedRectangleBorder(
@@ -1095,9 +1094,8 @@ class _SessionItemWidget extends ConsumerWidget {
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 fontFamily: googleSans,
                 fontWeight: FontWeight.w600,
-                color: Theme.of(
-                  context,
-                ).colorScheme.onSurface.withOpacityValue(0.7),
+                color: Theme.of(context).colorScheme.onSurface
+                    .withOpacityValue(0.7),
                 fontSize: 12,
               ),
             ),
@@ -1172,9 +1170,8 @@ class _SessionItemWidget extends ConsumerWidget {
           if (!isManual)
             Icon(
               Icons.chevron_right_rounded,
-              color: Theme.of(
-                context,
-              ).colorScheme.onSurface.withOpacityValue(0.6),
+              color: Theme.of(context).colorScheme.onSurface
+                  .withOpacityValue(0.6),
               size: 20,
             ),
         ],
