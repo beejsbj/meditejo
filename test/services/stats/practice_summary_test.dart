@@ -82,6 +82,23 @@ void main() {
     expect(summary.streakLongest, 9);
   });
 
+  test('an Audiobookshelf session counts, under its own source', () {
+    final stats = LocalAllStats.empty().copyWith(
+      audioCompleted: [
+        _entry(
+          'abs-t-item-1-101',
+          DateTime(2026, 10, 21, 9),
+          minutes: 25,
+          kind: LocalAudioCompleted.kindPractice,
+        ),
+      ],
+    );
+    final s = PracticeSummary.from(stats, now: _now);
+    expect(s.today, m(25));
+    expect(s.practiceTime, m(25));
+    expect(s.sources.single.source, PracticeSource.audiobookshelf);
+  });
+
   test('an empty history is empty, not an error', () {
     final empty = PracticeSummary.from(LocalAllStats.empty(), now: _now);
     expect(empty.isEmpty, isTrue);

@@ -14,6 +14,7 @@ enum PracticeSource {
   dharmaSeed,
   youtube,
   imported,
+  audiobookshelf,
 
   /// Past sessions loaded from a history file ([HistoryImport]).
   wakingUp,
@@ -191,6 +192,7 @@ class PracticeSummary {
     if (id.startsWith('ds-')) return PracticeSource.dharmaSeed;
     if (id.startsWith('yt-')) return PracticeSource.youtube;
     if (id.startsWith('lib-')) return PracticeSource.imported;
+    if (id.startsWith('abs-')) return PracticeSource.audiobookshelf;
     if (id.startsWith(HistoryImport.wakingUpPrefix)) {
       return PracticeSource.wakingUp;
     }

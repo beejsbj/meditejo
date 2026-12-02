@@ -76,6 +76,25 @@ Future<void> addTrackListInPreference(
   await ref.read(trackRepositoryProvider).addTrackInPreference(tracks);
 }
 
+/// [url] without a `token` query parameter: the downloads list is kept in
+/// plain preferences, and a server key does not belong there. The address
+/// is only a record; the file plays from the device.
+String withoutAccessToken(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || !uri.queryParameters.containsKey('token')) return url;
+  final rest = Map.of(uri.queryParameters)..remove('token');
+  // A new Uri, because replace() keeps the old query when given none.
+  return Uri(
+    scheme: uri.scheme,
+    userInfo: uri.userInfo,
+    host: uri.host,
+    port: uri.hasPort ? uri.port : null,
+    path: uri.path,
+    queryParameters: rest.isEmpty ? null : rest,
+    fragment: uri.hasFragment ? uri.fragment : null,
+  ).toString();
+}
+
 /// Persists a single downloaded track distilled from a [PlaybackRequest]. The
 /// stored entry contains only the chosen voice + file so the Downloads list
 /// reflects exactly what was downloaded.
@@ -101,7 +120,7 @@ Future<void> addDownloadedTrack(
         audioFiles: [
           TrackAudioFile(
             id: request.fileId,
-            path: request.remoteUrl,
+            path: withoutAccessToken(request.remoteUrl),
             duration: request.duration,
           ),
         ],

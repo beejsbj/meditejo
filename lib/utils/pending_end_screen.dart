@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:medito/models/local_all_stats.dart';
 import 'package:medito/models/player/playback_request.dart';
+import 'package:medito/providers/player/playback_source.dart';
 import 'package:medito/utils/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -72,7 +73,11 @@ class PendingEndScreen {
         prefsKey,
         jsonEncode({
           _requestKey:
-              (request.trackId.startsWith('yt-video-')
+              // A YouTube address expires and an Audiobookshelf one carries the
+              // server key: neither belongs in plain preferences. The record
+              // is only read back to show the end screen, never replayed.
+              (request.trackId.startsWith('yt-video-') ||
+                          needsFreshAddress(request.trackId)
                       ? request.copyWith(remoteUrl: '')
                       : request)
                   .toJson(),

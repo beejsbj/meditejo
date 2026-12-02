@@ -1,5 +1,6 @@
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
+
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -2413,8 +2414,7 @@ class AppLocalizationsEs extends AppLocalizations {
       locale: localeName,
       other:
           'También está en $count de tus listas, donde aparecerá como no disponible.',
-      one:
-          'También está en una de tus listas, donde aparecerá como no disponible.',
+      one: 'También está en una de tus listas, donde aparecerá como no disponible.',
     );
     return '$_temp0';
   }
@@ -3530,6 +3530,55 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get soundTrainYamanote => 'Yamanote';
+
+  @override
+  String get settingsAbsCaptionOff => 'Tu propio servidor';
+
+  @override
+  String settingsAbsCaptionOn(String host) {
+    return 'Conectado · $host';
+  }
+
+  @override
+  String get absServerUrl => 'Dirección del servidor';
+
+  @override
+  String get absApiKey => 'Clave de API';
+
+  @override
+  String get absApiKeyHint =>
+      'Créala en Audiobookshelf en Ajustes → Claves de API.';
+
+  @override
+  String get absConnect => 'Conectar';
+
+  @override
+  String get absDisconnect => 'Desconectar';
+
+  @override
+  String absSignedInAs(String username) {
+    return 'Sesión iniciada como $username';
+  }
+
+  @override
+  String get absErrorUnreachable => 'No se puede acceder al servidor.';
+
+  @override
+  String get absErrorUnauthorized => 'El servidor no aceptó esa clave.';
+
+  @override
+  String get absErrorServer => 'El servidor respondió con un error.';
+
+  @override
+  String get absEmpty => 'Aún no hay cursos en este servidor.';
+
+  @override
+  String get absHttpWarning =>
+      'Con http tu clave se envía sin cifrar. Usa https si puedes.';
+
+  @override
+  String get absErrorStorage =>
+      'No se pudo guardar la clave en este dispositivo.';
 
   @override
   String get statsSourceWakingUp => 'Waking Up';

@@ -1,5 +1,6 @@
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
+
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -2412,8 +2413,7 @@ class AppLocalizationsDe extends AppLocalizations {
       locale: localeName,
       other:
           'Sie ist auch in $count deiner Playlists und wird dort als nicht verfügbar angezeigt.',
-      one:
-          'Sie ist auch in einer deiner Playlists und wird dort als nicht verfügbar angezeigt.',
+      one: 'Sie ist auch in einer deiner Playlists und wird dort als nicht verfügbar angezeigt.',
     );
     return '$_temp0';
   }
@@ -3530,6 +3530,56 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get soundTrainYamanote => 'Yamanote';
+
+  @override
+  String get settingsAbsCaptionOff => 'Dein eigener Server';
+
+  @override
+  String settingsAbsCaptionOn(String host) {
+    return 'Verbunden · $host';
+  }
+
+  @override
+  String get absServerUrl => 'Serveradresse';
+
+  @override
+  String get absApiKey => 'API-Schlüssel';
+
+  @override
+  String get absApiKeyHint =>
+      'Erstelle einen in Audiobookshelf unter Einstellungen → API-Schlüssel.';
+
+  @override
+  String get absConnect => 'Verbinden';
+
+  @override
+  String get absDisconnect => 'Trennen';
+
+  @override
+  String absSignedInAs(String username) {
+    return 'Angemeldet als $username';
+  }
+
+  @override
+  String get absErrorUnreachable => 'Server nicht erreichbar.';
+
+  @override
+  String get absErrorUnauthorized =>
+      'Der Server hat den Schlüssel nicht angenommen.';
+
+  @override
+  String get absErrorServer => 'Der Server meldet einen Fehler.';
+
+  @override
+  String get absEmpty => 'Noch keine Kurse auf diesem Server.';
+
+  @override
+  String get absHttpWarning =>
+      'Mit http wird dein Schlüssel unverschlüsselt gesendet. Nutze nach Möglichkeit https.';
+
+  @override
+  String get absErrorStorage =>
+      'Der Schlüssel konnte auf diesem Gerät nicht gespeichert werden.';
 
   @override
   String get statsSourceWakingUp => 'Waking Up';

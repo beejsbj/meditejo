@@ -1,5 +1,6 @@
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
+
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -2373,8 +2374,7 @@ class AppLocalizationsEn extends AppLocalizations {
       locale: localeName,
       other:
           'It is also in $count of your playlists, where it will show as unavailable.',
-      one:
-          'It is also in one of your playlists, where it will show as unavailable.',
+      one: 'It is also in one of your playlists, where it will show as unavailable.',
     );
     return '$_temp0';
   }
@@ -3486,6 +3486,54 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get soundTrainYamanote => 'Yamanote';
+
+  @override
+  String get settingsAbsCaptionOff => 'Your own server';
+
+  @override
+  String settingsAbsCaptionOn(String host) {
+    return 'Connected · $host';
+  }
+
+  @override
+  String get absServerUrl => 'Server address';
+
+  @override
+  String get absApiKey => 'API key';
+
+  @override
+  String get absApiKeyHint =>
+      'Create one in Audiobookshelf under Settings → API Keys.';
+
+  @override
+  String get absConnect => 'Connect';
+
+  @override
+  String get absDisconnect => 'Disconnect';
+
+  @override
+  String absSignedInAs(String username) {
+    return 'Signed in as $username';
+  }
+
+  @override
+  String get absErrorUnreachable => 'Can\'t reach that server.';
+
+  @override
+  String get absErrorUnauthorized => 'The server didn\'t accept that key.';
+
+  @override
+  String get absErrorServer => 'The server answered with an error.';
+
+  @override
+  String get absEmpty => 'No courses on this server yet.';
+
+  @override
+  String get absHttpWarning =>
+      'Plain http sends your key unencrypted. Use https if you can.';
+
+  @override
+  String get absErrorStorage => 'Couldn\'t save the key on this device.';
 
   @override
   String get statsSourceWakingUp => 'Waking Up';

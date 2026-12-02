@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:medito/providers/audiobookshelf/abs_providers.dart';
 import 'package:medito/providers/dhammatalks/dhammatalks_providers.dart';
 import 'package:medito/providers/hermes_amara/hermes_amara_providers.dart';
 import 'package:medito/providers/library/library_providers.dart';
@@ -53,6 +54,8 @@ final Provider<List<ContentSource>> contentSourcesProvider = Provider(
     ref.watch(libSourceProvider),
     if (ref.watch(youtubeAvailableProvider)) ref.watch(youtubeSourceProvider),
     ref.watch(myCourseSourceProvider),
+    // The user's own server; inert until one is set in Settings.
+    ref.watch(absSourceProvider),
   ],
 );
 
