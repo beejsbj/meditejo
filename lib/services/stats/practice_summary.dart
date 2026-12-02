@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:medito/models/local_all_stats.dart';
 import 'package:medito/models/local_audio_completed.dart';
 import 'package:medito/models/timer/timer_session.dart';
+import 'package:medito/services/stats/history_import.dart';
 import 'package:medito/services/stats/real_time.dart';
 import 'package:medito/utils/day_boundary.dart';
 
@@ -13,6 +14,11 @@ enum PracticeSource {
   dharmaSeed,
   youtube,
   imported,
+
+  /// Past sessions loaded from a history file ([HistoryImport]).
+  wakingUp,
+  insightTimer,
+  importedHistory,
   other,
 }
 
@@ -185,6 +191,13 @@ class PracticeSummary {
     if (id.startsWith('ds-')) return PracticeSource.dharmaSeed;
     if (id.startsWith('yt-')) return PracticeSource.youtube;
     if (id.startsWith('lib-')) return PracticeSource.imported;
+    if (id.startsWith(HistoryImport.wakingUpPrefix)) {
+      return PracticeSource.wakingUp;
+    }
+    if (id.startsWith(HistoryImport.insightTimerPrefix)) {
+      return PracticeSource.insightTimer;
+    }
+    if (HistoryImport.isImported(id)) return PracticeSource.importedHistory;
     return PracticeSource.other;
   }
 

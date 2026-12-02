@@ -1399,5 +1399,12 @@
   "soundsSearchEmpty": "Keine passenden Klänge",
   "soundTrain": "Zug",
   "soundTrainMetro": "U-Bahn",
-  "soundTrainYamanote": "Yamanote"
+  "soundTrainYamanote": "Yamanote",
+  "statsSourceWakingUp": "Waking Up",
+  "statsSourceInsightTimer": "Insight Timer",
+  "statsSourceHistory": "Importierter Verlauf",
+  "importHistoryTitle": "Frühere Sitzungen importieren",
+  "importHistoryAdded": "{count, plural, =1{1 frühere Sitzung hinzugefügt} other{{count} frühere Sitzungen hinzugefügt}}",
+  "importHistoryNothingNew": "Bereits importiert",
+  "importHistoryInvalid": "Keine Verlaufsdatei"
 }

@@ -20,6 +20,7 @@ import 'logger.dart';
 import 'pending_end_screen.dart';
 import '../services/home_widget_service.dart';
 import '../services/stats/session_label.dart';
+import '../services/stats/history_import.dart';
 
 export 'consistency_score_history.dart';
 
@@ -635,5 +636,23 @@ Future<int> addManualSessions({
     await _rescheduleReminders(endMs: latestTimestamp, durationMs: durationMs);
   }
 
+  return added;
+}
+
+/// Loads past sessions from a history file's text ([HistoryImport]) into the
+/// stats and returns how many were new. Throws a [FormatException] when the
+/// text is not a history file. Importing the same file again adds nothing.
+Future<int> importHistoryFile({
+  required String source,
+  StatsManager? statsManager,
+}) async {
+  statsManager ??= StatsManager();
+  await statsManager.initialize();
+  final sessions = HistoryImport.parse(
+    source,
+    dayBoundaryOffset: statsManager.dayBoundaryOffset,
+  );
+  final added = await statsManager.importHistory(sessions);
+  if (added > 0) await _refreshStatsAndUpNext();
   return added;
 }

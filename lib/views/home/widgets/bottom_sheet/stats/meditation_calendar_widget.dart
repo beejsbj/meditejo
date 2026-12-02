@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:medito/services/stats/history_import.dart';
 import 'package:flutter/semantics.dart';
 import 'package:medito/models/timer/timer_session.dart';
 import 'package:medito/views/timer/timer_format.dart';
@@ -1064,7 +1065,10 @@ class _SessionItemWidget extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final date = DateTime.fromMillisecondsSinceEpoch(session.timestamp);
     final timeFormat = DateFormat('h:mm a');
-    final isManual = isManualSession(session);
+    // Sessions sat outside the app (by hand, or imported from another app's
+    // history) have no track to open.
+    final isImported = HistoryImport.isImported(session.id);
+    final isManual = isManualSession(session) || isImported;
     final timerLength = timerSessionDuration(session.id);
     final isTimer = timerLength != null;
     final trackAsync = isManual || isTimer
@@ -1125,10 +1129,13 @@ class _SessionItemWidget extends ConsumerWidget {
                   )
                 : isManual
                 ? Text(
-                    getManualSessionTitle(
-                      session.id,
-                      AppLocalizations.of(context)!,
-                    ),
+                    isImported
+                        ? session.title ??
+                              AppLocalizations.of(context)!.statsSourceHistory
+                        : getManualSessionTitle(
+                            session.id,
+                            AppLocalizations.of(context)!,
+                          ),
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       fontFamily: googleSans,
                       fontWeight: FontWeight.w600,

@@ -34,6 +34,11 @@ class LocalAudioCompleted {
   final String? courseId;
   final String? courseTitle;
 
+  /// The session's own title, for history imported from another app (see
+  /// `history_import.dart`), whose ids the catalogue cannot look up. Null for
+  /// sessions sat in this app.
+  final String? title;
+
   static const kindPractice = 'practice';
   static const kindTalks = 'talks';
 
@@ -51,6 +56,7 @@ class LocalAudioCompleted {
     this.kind,
     this.courseId,
     this.courseTitle,
+    this.title,
   });
 
   factory LocalAudioCompleted.fromJson(Map<String, dynamic> json) =>
@@ -80,6 +86,7 @@ class LocalAudioCompleted {
     String? kind,
     String? courseId,
     String? courseTitle,
+    String? title,
   }) {
     return LocalAudioCompleted(
       timestamp: timestamp ?? this.timestamp,
@@ -89,6 +96,7 @@ class LocalAudioCompleted {
       kind: kind ?? this.kind,
       courseId: courseId ?? this.courseId,
       courseTitle: courseTitle ?? this.courseTitle,
+      title: title ?? this.title,
     );
   }
 }

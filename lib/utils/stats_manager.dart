@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:medito/constants/strings/shared_preference_constants.dart';
 import 'package:medito/models/local_all_stats.dart';
+import 'package:medito/services/stats/history_import.dart';
 import 'package:medito/services/stats_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:medito/models/local_audio_completed.dart';
@@ -265,6 +266,32 @@ class StatsManager {
       });
     }
   });
+
+  /// Adds past sessions from a history file ([HistoryImport.parse]) in one
+  /// write, skipping any the history already holds, and returns how many
+  /// were added. Imported sessions mark no track as done.
+  Future<int> importHistory(List<LocalAudioCompleted> sessions) async {
+    var added = 0;
+    await _mutate(() async {
+      final merged = HistoryImport.merge(
+        _allStats ?? LocalAllStats.empty(),
+        sessions,
+        dayBoundaryOffset: _dayBoundaryOffset,
+        now: _getCurrentDate(),
+      );
+      added = merged.added;
+      if (added == 0) return;
+      _allStats = calculateStreak(merged.stats);
+      final score = calculateConsistencyScore(_allStats!);
+      _allStats = _allStats!.copyWith(consistencyScore: score);
+      await _saveLocalAllStatsToSharedPrefs();
+      await saveConsistencyScoreHistory(score);
+      HomeWidgetService.updateWidgetFromStats(_allStats!).catchError((e) {
+        // Widget updates are not critical to local stats persistence.
+      });
+    });
+    return added;
+  }
 
   /// Adds the listening time of a repeated play-through without recording a
   /// new session. See [AudioCompletionTracker.addRepeatListeningTime].
