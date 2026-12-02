@@ -1,4 +1,6 @@
 # Per-kind defaults (Practice vs Talks): code audit
+
+> **Superseded (2 Dec 2026):** a historical record; see `README.md` in this folder. Do not follow.
 Source: origin/develop 9781a2d7; PR #108 = ux/72-customize-regroup 5522278b. Paths under lib/. Read-only.
 
 ## 1. What is per kind today

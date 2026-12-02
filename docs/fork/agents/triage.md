@@ -1,5 +1,7 @@
 # ux-pass triage (develop @ 641f213; 32 open ux-pass issues incl. tracker #88)
 
+> **Superseded (2 Dec 2026):** a historical record; see `README.md` in this folder. Do not follow.
+
 Verification key: SS = headless screenshot/golden (test/screenshots harness; PR #102 spike adds goldens), WT = widget/unit test, DEV = owner on device.
 All lib paths are under lib/. Every l10n change also touches l10n/app_{en,de,es}.arb + generated app_localizations*.dart (unavoidable merge noise across issues; regenerate last).
 

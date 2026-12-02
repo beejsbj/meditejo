@@ -1,5 +1,7 @@
 # Flutter setup recipe (meditejo)
 
+> **Superseded (2 Dec 2026):** a historical record; see `README.md` in this folder. Do not follow.
+
 ## PATH
 Flutter is not on PATH by default. Each new shell needs:
 
