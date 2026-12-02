@@ -1412,5 +1412,6 @@
   "absErrorUnauthorized": "Der Server hat den Schlüssel nicht angenommen.",
   "absErrorServer": "Der Server meldet einen Fehler.",
   "absEmpty": "Noch keine Kurse auf diesem Server.",
-  "absHttpWarning": "Mit http wird dein Schlüssel unverschlüsselt gesendet. Nutze nach Möglichkeit https."
+  "absHttpWarning": "Mit http wird dein Schlüssel unverschlüsselt gesendet. Nutze nach Möglichkeit https.",
+  "absErrorStorage": "Der Schlüssel konnte auf diesem Gerät nicht gespeichert werden."
 }

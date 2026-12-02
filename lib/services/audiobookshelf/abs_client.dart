@@ -13,6 +13,9 @@ enum AbsFailure {
 
   /// Anything else the server answered with.
   server,
+
+  /// The server accepted the key but this device could not keep it.
+  storage,
 }
 
 class AbsException implements Exception {

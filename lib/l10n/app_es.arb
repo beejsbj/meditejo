@@ -1283,5 +1283,6 @@
   "absErrorUnauthorized": "El servidor no aceptó esa clave.",
   "absErrorServer": "El servidor respondió con un error.",
   "absEmpty": "Aún no hay cursos en este servidor.",
-  "absHttpWarning": "Con http tu clave se envía sin cifrar. Usa https si puedes."
+  "absHttpWarning": "Con http tu clave se envía sin cifrar. Usa https si puedes.",
+  "absErrorStorage": "No se pudo guardar la clave en este dispositivo."
 }

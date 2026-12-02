@@ -6177,6 +6177,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Plain http sends your key unencrypted. Use https if you can.'**
   String get absHttpWarning;
+
+  /// Audiobookshelf screen: the server accepted the key but secure storage failed
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save the key on this device.'**
+  String get absErrorStorage;
 }
 
 class _AppLocalizationsDelegate

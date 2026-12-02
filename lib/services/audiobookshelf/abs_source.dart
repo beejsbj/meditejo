@@ -74,6 +74,10 @@ class AbsSource
 
   Future<AbsCredentials?>? _credentials;
   bool _credentialsFailed = false;
+
+  /// Counts connections and disconnections, so a read that was started for
+  /// an earlier one does not write its result after the change.
+  int _generation = 0;
   List<AbsItem>? _items;
   final Map<String, AbsItem> _full = {};
 
@@ -132,28 +136,43 @@ class AbsSource
     try {
       final user = await client.me();
       final items = await _readAll(client);
-      await credentials.write(creds);
-      _credentials = Future.value(creds);
-      await cache.clear();
+      // The old server's content goes first, and the new address and key
+      // only after that: a failure on the way leaves the old connection with
+      // less to show, never the new address beside the old server's courses.
+      _generation++;
+      _items = null;
       _full.clear();
+      await cache.clear();
+      try {
+        await credentials.write(creds);
+      } catch (e) {
+        AppLogger.w('ABS', 'Credentials not kept: ${e.runtimeType}');
+        throw const AbsException(AbsFailure.storage, 'write');
+      }
+      _credentials = Future.value(creds);
       await cache.write(_userKey, user.username);
       await _keepItems(items);
     } finally {
       client.close();
+      revision.value++;
     }
-    revision.value++;
     return status();
   }
 
   /// Forgets the server: the key, and everything read from it. Downloads stay
   /// until the user deletes them.
   Future<void> disconnect() async {
-    await credentials.clear();
-    _credentials = Future.value(null);
-    await cache.clear();
-    _items = const [];
-    _full.clear();
-    revision.value++;
+    _generation++;
+    try {
+      await credentials.clear();
+      _credentials = Future.value(null);
+      _items = const [];
+      _full.clear();
+      await cache.clear();
+    } finally {
+      // Whatever got done, the screen shows the state that is left.
+      revision.value++;
+    }
   }
 
   /// Reads the course list again. Quiet when offline: what is on the device
@@ -161,8 +180,12 @@ class AbsSource
   Future<void> refresh() async {
     final client = await _client();
     if (client == null) return;
+    final generation = _generation;
     try {
-      await _keepItems(await _readAll(client));
+      final items = await _readAll(client);
+      // Disconnected, or connected to another server, while this was read.
+      if (generation != _generation) return;
+      await _keepItems(items);
       revision.value++;
     } catch (e) {
       AppLogger.w('ABS', 'Course list not refreshed: $e');

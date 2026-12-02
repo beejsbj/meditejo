@@ -18,16 +18,19 @@ const _key = 'test-key';
 
 void main() {
   late bool revoked;
+  late int meReads;
   late AbsSource source;
 
   setUp(() {
     revoked = false;
+    meReads = 0;
     source = AbsSource(
       credentials: MemoryAbsCredentialStore(
         const AbsCredentials(serverUrl: _server, apiKey: _key),
       ),
       cache: MemoryAbsContentCache(),
       httpClient: () => MockClient((request) async {
+        if (request.url.path == '/api/me') meReads++;
         if (revoked) return http.Response('Unauthorized', 401);
         final json = switch (request.url.path) {
           '/api/me' => {'username': 'listener'},
@@ -84,6 +87,9 @@ void main() {
     expect(find.text('Steady Breath'), findsOneWidget);
     expect(find.text('Practice Courses · 2 sessions'), findsOneWidget);
     expect(find.byKey(const ValueKey('abs_key_refused')), findsNothing);
+    // Opening the screen reads the server once; the refresh it triggers does
+    // not rebuild the screen into reading again.
+    expect(meReads, 1);
   });
 
   testWidgets('a key the server no longer accepts is said, not swallowed', (

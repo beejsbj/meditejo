@@ -3576,4 +3576,8 @@ class AppLocalizationsDe extends AppLocalizations {
   @override
   String get absHttpWarning =>
       'Mit http wird dein Schlüssel unverschlüsselt gesendet. Nutze nach Möglichkeit https.';
+
+  @override
+  String get absErrorStorage =>
+      'Der Schlüssel konnte auf diesem Gerät nicht gespeichert werden.';
 }

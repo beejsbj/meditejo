@@ -3531,4 +3531,7 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get absHttpWarning =>
       'Plain http sends your key unencrypted. Use https if you can.';
+
+  @override
+  String get absErrorStorage => 'Couldn\'t save the key on this device.';
 }

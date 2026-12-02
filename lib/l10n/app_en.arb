@@ -4089,5 +4089,9 @@
   "absHttpWarning": "Plain http sends your key unencrypted. Use https if you can.",
   "@absHttpWarning": {
     "description": "Audiobookshelf screen: shown under the server address when it is an http:// address outside the home network"
+  },
+  "absErrorStorage": "Couldn't save the key on this device.",
+  "@absErrorStorage": {
+    "description": "Audiobookshelf screen: the server accepted the key but secure storage failed"
   }
 }

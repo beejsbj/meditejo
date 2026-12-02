@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:medito/providers/library/library_providers.dart';
@@ -13,28 +15,36 @@ class SecureAbsCredentialStore implements AbsCredentialStore {
 
   final FlutterSecureStorage _storage;
 
-  static const _url = 'abs_server_url_v1';
-  static const _key = 'abs_api_key_v1';
+  /// Address and key in one value, so a failed replacement cannot leave one
+  /// server's address beside another's key.
+  static const _entry = 'abs_credentials_v1';
 
   @override
   Future<AbsCredentials?> read() async {
-    final url = await _storage.read(key: _url);
-    final key = await _storage.read(key: _key);
-    if (url == null || url.isEmpty || key == null || key.isEmpty) return null;
-    return AbsCredentials(serverUrl: url, apiKey: key);
+    final raw = await _storage.read(key: _entry);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final json = jsonDecode(raw) as Map;
+      final url = json['url'] as String?;
+      final key = json['key'] as String?;
+      if (url == null || url.isEmpty || key == null || key.isEmpty) return null;
+      return AbsCredentials(serverUrl: url, apiKey: key);
+    } catch (_) {
+      return null;
+    }
   }
 
   @override
-  Future<void> write(AbsCredentials credentials) async {
-    await _storage.write(key: _url, value: credentials.serverUrl);
-    await _storage.write(key: _key, value: credentials.apiKey);
-  }
+  Future<void> write(AbsCredentials credentials) => _storage.write(
+    key: _entry,
+    value: jsonEncode({
+      'url': credentials.serverUrl,
+      'key': credentials.apiKey,
+    }),
+  );
 
   @override
-  Future<void> clear() async {
-    await _storage.delete(key: _url);
-    await _storage.delete(key: _key);
-  }
+  Future<void> clear() => _storage.delete(key: _entry);
 }
 
 /// Course lists and sessions read from the server, in shared preferences

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -259,6 +260,51 @@ void main() {
       );
       // What was read before stays.
       expect(await s.browsePacks(), hasLength(3));
+    });
+
+    test('a failed write of the key is reported as a storage failure',
+        () async {
+      final s = AbsSource(
+        credentials: _WriteFailsStore(),
+        cache: cache,
+        httpClient: () => server.client,
+      );
+      await expectLater(
+        s.connect(_server, _key),
+        throwsA(
+          isA<AbsException>().having(
+            (e) => e.failure,
+            'failure',
+            AbsFailure.storage,
+          ),
+        ),
+      );
+      expect((await s.status()).connected, isFalse);
+    });
+
+    test('a refresh that finishes after disconnect writes nothing', () async {
+      final s = await connected();
+      final release = Completer<void>();
+      var held = false;
+      final slow = AbsSource(
+        credentials: credentials,
+        cache: cache,
+        httpClient: () => MockClient((request) async {
+          if (request.url.path == '/api/me' && !held) {
+            held = true;
+            await release.future;
+          }
+          return server.client.send(request).then(http.Response.fromStream);
+        }),
+      );
+      final refreshing = slow.refresh();
+      await Future<void>.delayed(Duration.zero);
+      await slow.disconnect();
+      release.complete();
+      await refreshing;
+      expect(cache.values, isEmpty);
+      expect(await slow.browsePacks(), isEmpty);
+      expect(s, isNotNull);
     });
 
     test('a plain http address outside the home network is flagged', () {
@@ -537,4 +583,17 @@ class _FlakyStore implements AbsCredentialStore {
 
   @override
   Future<void> clear() => inner.clear();
+}
+
+/// Reads nothing and cannot keep a key.
+class _WriteFailsStore implements AbsCredentialStore {
+  @override
+  Future<AbsCredentials?> read() async => null;
+
+  @override
+  Future<void> write(AbsCredentials credentials) =>
+      throw StateError('keystore full');
+
+  @override
+  Future<void> clear() async {}
 }

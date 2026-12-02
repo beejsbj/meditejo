@@ -3575,4 +3575,8 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get absHttpWarning =>
       'Con http tu clave se envía sin cifrar. Usa https si puedes.';
+
+  @override
+  String get absErrorStorage =>
+      'No se pudo guardar la clave en este dispositivo.';
 }

@@ -28,7 +28,12 @@ class AudiobookshelfView extends ConsumerWidget {
               itemBuilder: (context) => [
                 PopupMenuItem(
                   key: const ValueKey('abs_disconnect'),
-                  onTap: () => ref.read(absSourceProvider).disconnect(),
+                  // Whatever the outcome, the source updates the status, so
+                  // the screen shows what is left.
+                  onTap: () => ref
+                      .read(absSourceProvider)
+                      .disconnect()
+                      .catchError((_) {}),
                   child: Text(AppLocalizations.of(context)!.absDisconnect),
                 ),
               ],
@@ -79,7 +84,7 @@ class _ConnectFormState extends ConsumerState<_ConnectForm> {
     } on AbsException catch (e) {
       if (mounted) setState(() => _failure = e.failure);
     } catch (_) {
-      if (mounted) setState(() => _failure = AbsFailure.server);
+      if (mounted) setState(() => _failure = AbsFailure.storage);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -92,6 +97,7 @@ class _ConnectFormState extends ConsumerState<_ConnectForm> {
       AbsFailure.unreachable => l10n.absErrorUnreachable,
       AbsFailure.unauthorized => l10n.absErrorUnauthorized,
       AbsFailure.server => l10n.absErrorServer,
+      AbsFailure.storage => l10n.absErrorStorage,
       null => null,
     };
     return ListView(
