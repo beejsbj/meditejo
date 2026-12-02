@@ -358,6 +358,8 @@ class AbsSource
             id: id,
             title: track.title,
             subtitle: item.title,
+            description: '',
+            coverUrl: '',
             path: '/tracks/$id',
           ),
         );
