@@ -107,6 +107,50 @@ void main() {
       expect(entries.map((e) => e.id), ['hist-ok']);
     });
 
+    test('skips sessions dated before 2000 or more than a day ahead', () {
+      final entries = HistoryImport.parse(
+        _file([
+          {
+            'id': 'epoch',
+            'end': DateTime.fromMillisecondsSinceEpoch(
+              0,
+              isUtc: true,
+            ).toIso8601String(),
+            'seconds': 60,
+          },
+          {'id': 'year1', 'end': '0001-01-01T00:00:00Z', 'seconds': 60},
+          {'id': 'y1999', 'end': '1999-12-31T23:59:59Z', 'seconds': 60},
+          {
+            'id': 'future',
+            'end': _end(DateTime.now().add(const Duration(days: 30))),
+            'seconds': 60,
+          },
+          {'id': 'ok', 'end': _end(DateTime(2023)), 'seconds': 60},
+          {
+            'id': 'today',
+            'end': _end(DateTime.now().subtract(const Duration(minutes: 5))),
+            'seconds': 60,
+          },
+        ]),
+      );
+      expect(entries.map((e) => e.id), ['hist-ok', 'hist-today']);
+    });
+
+    test('skips sessions with a length that is not 0 < s <= 24 h', () {
+      final end = _end(DateTime(2023, 5, 5, 12));
+      final entries = HistoryImport.parse(
+        _file([
+          {'id': 'zero', 'end': end, 'seconds': 0},
+          {'id': 'negative', 'end': end, 'seconds': -30},
+          {'id': 'over', 'end': end, 'seconds': 24 * 3600 + 1},
+          {'id': 'huge', 'end': end, 'seconds': 10000000000},
+          {'id': 'max', 'end': end, 'seconds': 24 * 3600},
+          {'id': 'short', 'end': end, 'seconds': 1},
+        ]),
+      );
+      expect(entries.map((e) => e.id), ['hist-max', 'hist-short']);
+    });
+
     test('rejects text that is not a history file', () {
       expect(() => HistoryImport.parse('{'), throwsFormatException);
       expect(() => HistoryImport.parse('[]'), throwsFormatException);

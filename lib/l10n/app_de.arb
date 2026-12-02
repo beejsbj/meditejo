@@ -1406,5 +1406,6 @@
   "importHistoryTitle": "Frühere Sitzungen importieren",
   "importHistoryAdded": "{count, plural, =1{1 frühere Sitzung hinzugefügt} other{{count} frühere Sitzungen hinzugefügt}}",
   "importHistoryNothingNew": "Bereits importiert",
-  "importHistoryInvalid": "Keine Verlaufsdatei"
+  "importHistoryInvalid": "Keine Verlaufsdatei",
+  "importHistoryFailed": "Der Import konnte nicht gespeichert werden. Versuche es erneut."
 }

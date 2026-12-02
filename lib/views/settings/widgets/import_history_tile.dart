@@ -62,7 +62,7 @@ class _ImportHistoryTileState extends State<ImportHistoryTile> {
       message = l10n.importHistoryInvalid;
     } catch (e) {
       AppLogger.e('STATS', 'History import failed', e);
-      message = l10n.importHistoryInvalid;
+      message = l10n.importHistoryFailed;
     } finally {
       if (mounted) setState(() => _busy = false);
     }

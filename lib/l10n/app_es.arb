@@ -1277,5 +1277,6 @@
   "importHistoryTitle": "Importar sesiones anteriores",
   "importHistoryAdded": "{count, plural, =1{1 sesión anterior añadida} other{{count} sesiones anteriores añadidas}}",
   "importHistoryNothingNew": "Ya importado",
-  "importHistoryInvalid": "No es un archivo de historial"
+  "importHistoryInvalid": "No es un archivo de historial",
+  "importHistoryFailed": "No se pudo guardar la importación. Inténtalo de nuevo."
 }

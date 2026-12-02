@@ -4060,5 +4060,9 @@
   "importHistoryInvalid": "Not a history file",
   "@importHistoryInvalid": {
     "description": "Shown when the picked file cannot be read as a history file"
+  },
+  "importHistoryFailed": "Couldn't save the import. Try again.",
+  "@importHistoryFailed": {
+    "description": "Shown when a history file was fine but reading or saving it failed"
   }
 }

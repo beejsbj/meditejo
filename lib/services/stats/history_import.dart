@@ -38,12 +38,21 @@ abstract final class HistoryImport {
 
   static bool isImported(String id) => id.startsWith(historyPrefix);
 
+  /// Sessions ending before this, or a session longer than [maxSession], are
+  /// taken for a bad export (an epoch 0 or a year 1 date, a length in the
+  /// wrong unit) and skipped, rather than put into the stats for good.
+  static final earliestEnd = DateTime.utc(2000);
+  static const maxSession = Duration(hours: 24);
+
   /// The sessions in [source], a history file's text. Throws a
-  /// [FormatException] when it is not one. Sessions with no time, no id or a
-  /// date that does not parse are skipped.
+  /// [FormatException] when it is not one. Sessions with no time, no id, a
+  /// date that does not parse, an end before 2000 or more than a day after
+  /// [now] (the clock, by default), or a length of zero or over 24 hours are
+  /// skipped.
   static List<LocalAudioCompleted> parse(
     String source, {
     Duration dayBoundaryOffset = Duration.zero,
+    DateTime? now,
   }) {
     final Object? json;
     try {
@@ -56,10 +65,11 @@ abstract final class HistoryImport {
         json['sessions'] is! List) {
       throw const FormatException('Not a history file');
     }
+    final latestEnd = (now ?? DateTime.now()).add(const Duration(days: 1));
     final out = <LocalAudioCompleted>[];
     for (final raw in json['sessions'] as List) {
       if (raw is! Map<String, dynamic>) continue;
-      final entry = _session(raw, dayBoundaryOffset);
+      final entry = _session(raw, dayBoundaryOffset, latestEnd);
       if (entry != null) out.add(entry);
     }
     return out;
@@ -68,6 +78,7 @@ abstract final class HistoryImport {
   static LocalAudioCompleted? _session(
     Map<String, dynamic> raw,
     Duration dayBoundaryOffset,
+    DateTime latestEnd,
   ) {
     final id = raw['id'];
     final end = DateTime.tryParse(raw['end'] is String ? raw['end'] : '');
@@ -75,8 +86,10 @@ abstract final class HistoryImport {
     if (id is! String || id.isEmpty || end == null || seconds is! num) {
       return null;
     }
+    if (end.isBefore(earliestEnd) || end.isAfter(latestEnd)) return null;
+    if (!seconds.isFinite) return null;
     final durationMs = (seconds * 1000).round();
-    if (durationMs <= 0) return null;
+    if (durationMs <= 0 || durationMs > maxSession.inMilliseconds) return null;
 
     final prefix = switch (raw['source']) {
       'wakingUp' => wakingUpPrefix,

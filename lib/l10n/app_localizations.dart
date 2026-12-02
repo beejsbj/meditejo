@@ -6141,6 +6141,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Not a history file'**
   String get importHistoryInvalid;
+
+  /// Shown when a history file was fine but reading or saving it failed
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save the import. Try again.'**
+  String get importHistoryFailed;
 }
 
 class _AppLocalizationsDelegate
