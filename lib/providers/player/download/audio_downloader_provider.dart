@@ -1,3 +1,5 @@
+import 'package:medito/providers/audiobookshelf/abs_providers.dart';
+import 'package:medito/providers/player/playback_source.dart';
 import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/models/models.dart';
 import 'package:medito/providers/providers.dart';
@@ -54,6 +56,14 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
         final fresh = await ref
             .read(youtubeSourceProvider)
             .resolveTrack(request.trackId);
+        request = request.copyWith(
+          remoteUrl: fresh.voices.single.audioFiles.single.path,
+        );
+      }
+      if (needsFreshAddress(request.trackId)) {
+        final fresh = await ref
+            .read(absSourceProvider)
+            .track(request.trackId);
         request = request.copyWith(
           remoteUrl: fresh.voices.single.audioFiles.single.path,
         );

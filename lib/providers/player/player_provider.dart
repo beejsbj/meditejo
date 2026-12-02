@@ -1,3 +1,4 @@
+import 'package:medito/providers/audiobookshelf/abs_providers.dart';
 import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/providers/cues/cue_settings_provider.dart';
 import 'package:medito/services/audio/native_cue_controller.dart';
@@ -203,7 +204,9 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     final url = await playbackSource(
       request,
       downloadPath: downloadPath,
-      resolve: (id) => ref.read(youtubeSourceProvider).resolveTrack(id),
+      resolve: (id) => needsFreshAddress(id)
+          ? ref.read(absSourceProvider).track(id)
+          : ref.read(youtubeSourceProvider).resolveTrack(id),
     );
     if (downloadPath == null) request = request.copyWith(remoteUrl: url);
     if (generation != _generation) return;

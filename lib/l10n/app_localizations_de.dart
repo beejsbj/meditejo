@@ -3530,4 +3530,46 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get soundTrainYamanote => 'Yamanote';
+
+  @override
+  String get settingsAbsCaptionOff => 'Dein eigener Server';
+
+  @override
+  String settingsAbsCaptionOn(String host) {
+    return 'Verbunden · $host';
+  }
+
+  @override
+  String get absServerUrl => 'Serveradresse';
+
+  @override
+  String get absApiKey => 'API-Schlüssel';
+
+  @override
+  String get absApiKeyHint =>
+      'Erstelle einen in Audiobookshelf unter Einstellungen → API-Schlüssel.';
+
+  @override
+  String get absConnect => 'Verbinden';
+
+  @override
+  String get absDisconnect => 'Trennen';
+
+  @override
+  String absSignedInAs(String username) {
+    return 'Angemeldet als $username';
+  }
+
+  @override
+  String get absErrorUnreachable => 'Server nicht erreichbar.';
+
+  @override
+  String get absErrorUnauthorized =>
+      'Der Server hat den Schlüssel nicht angenommen.';
+
+  @override
+  String get absErrorServer => 'Der Server meldet einen Fehler.';
+
+  @override
+  String get absEmpty => 'Noch keine Kurse auf diesem Server.';
 }

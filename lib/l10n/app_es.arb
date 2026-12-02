@@ -1270,5 +1270,17 @@
   "soundsSearchEmpty": "Ningún sonido coincide",
   "soundTrain": "Tren",
   "soundTrainMetro": "Metro",
-  "soundTrainYamanote": "Yamanote"
+  "soundTrainYamanote": "Yamanote",
+  "settingsAbsCaptionOff": "Tu propio servidor",
+  "settingsAbsCaptionOn": "Conectado · {host}",
+  "absServerUrl": "Dirección del servidor",
+  "absApiKey": "Clave de API",
+  "absApiKeyHint": "Créala en Audiobookshelf en Ajustes → Claves de API.",
+  "absConnect": "Conectar",
+  "absDisconnect": "Desconectar",
+  "absSignedInAs": "Sesión iniciada como {username}",
+  "absErrorUnreachable": "No se puede acceder al servidor.",
+  "absErrorUnauthorized": "El servidor no aceptó esa clave.",
+  "absErrorServer": "El servidor respondió con un error.",
+  "absEmpty": "Aún no hay cursos en este servidor."
 }

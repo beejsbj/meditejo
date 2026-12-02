@@ -6099,6 +6099,78 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Yamanote'**
   String get soundTrainYamanote;
+
+  /// Settings > Sources: subtitle of the Audiobookshelf row before a server is set
+  ///
+  /// In en, this message translates to:
+  /// **'Your own server'**
+  String get settingsAbsCaptionOff;
+
+  /// Settings > Sources: subtitle of the Audiobookshelf row once a server is set; host is the server's host name
+  ///
+  /// In en, this message translates to:
+  /// **'Connected · {host}'**
+  String settingsAbsCaptionOn(String host);
+
+  /// Audiobookshelf screen: label of the server address field
+  ///
+  /// In en, this message translates to:
+  /// **'Server address'**
+  String get absServerUrl;
+
+  /// Audiobookshelf screen: label of the API key field
+  ///
+  /// In en, this message translates to:
+  /// **'API key'**
+  String get absApiKey;
+
+  /// Audiobookshelf screen: help under the API key field
+  ///
+  /// In en, this message translates to:
+  /// **'Create one in Audiobookshelf under Settings → API Keys.'**
+  String get absApiKeyHint;
+
+  /// Audiobookshelf screen: button that checks and saves the server address and key
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get absConnect;
+
+  /// Audiobookshelf screen: button that forgets the server and key
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect'**
+  String get absDisconnect;
+
+  /// Audiobookshelf screen: which server account the key belongs to
+  ///
+  /// In en, this message translates to:
+  /// **'Signed in as {username}'**
+  String absSignedInAs(String username);
+
+  /// Audiobookshelf screen: the address is wrong or the server is offline
+  ///
+  /// In en, this message translates to:
+  /// **'Can\'t reach that server.'**
+  String get absErrorUnreachable;
+
+  /// Audiobookshelf screen: the server refused the API key
+  ///
+  /// In en, this message translates to:
+  /// **'The server didn\'t accept that key.'**
+  String get absErrorUnauthorized;
+
+  /// Audiobookshelf screen: any other server error
+  ///
+  /// In en, this message translates to:
+  /// **'The server answered with an error.'**
+  String get absErrorServer;
+
+  /// Audiobookshelf screen: the key sees no items
+  ///
+  /// In en, this message translates to:
+  /// **'No courses on this server yet.'**
+  String get absEmpty;
 }
 
 class _AppLocalizationsDelegate

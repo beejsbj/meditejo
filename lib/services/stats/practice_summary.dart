@@ -13,6 +13,7 @@ enum PracticeSource {
   dharmaSeed,
   youtube,
   imported,
+  audiobookshelf,
   other,
 }
 
@@ -185,6 +186,7 @@ class PracticeSummary {
     if (id.startsWith('ds-')) return PracticeSource.dharmaSeed;
     if (id.startsWith('yt-')) return PracticeSource.youtube;
     if (id.startsWith('lib-')) return PracticeSource.imported;
+    if (id.startsWith('abs-')) return PracticeSource.audiobookshelf;
     return PracticeSource.other;
   }
 

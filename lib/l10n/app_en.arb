@@ -4027,5 +4027,63 @@
   "soundTrainYamanote": "Yamanote",
   "@soundTrainYamanote": {
     "description": "Train variant: Tokyo's Yamanote Line train"
+  },
+  "settingsAbsCaptionOff": "Your own server",
+  "@settingsAbsCaptionOff": {
+    "description": "Settings > Sources: subtitle of the Audiobookshelf row before a server is set"
+  },
+  "settingsAbsCaptionOn": "Connected · {host}",
+  "@settingsAbsCaptionOn": {
+    "description": "Settings > Sources: subtitle of the Audiobookshelf row once a server is set; host is the server's host name",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "absServerUrl": "Server address",
+  "@absServerUrl": {
+    "description": "Audiobookshelf screen: label of the server address field"
+  },
+  "absApiKey": "API key",
+  "@absApiKey": {
+    "description": "Audiobookshelf screen: label of the API key field"
+  },
+  "absApiKeyHint": "Create one in Audiobookshelf under Settings → API Keys.",
+  "@absApiKeyHint": {
+    "description": "Audiobookshelf screen: help under the API key field"
+  },
+  "absConnect": "Connect",
+  "@absConnect": {
+    "description": "Audiobookshelf screen: button that checks and saves the server address and key"
+  },
+  "absDisconnect": "Disconnect",
+  "@absDisconnect": {
+    "description": "Audiobookshelf screen: button that forgets the server and key"
+  },
+  "absSignedInAs": "Signed in as {username}",
+  "@absSignedInAs": {
+    "description": "Audiobookshelf screen: which server account the key belongs to",
+    "placeholders": {
+      "username": {
+        "type": "String"
+      }
+    }
+  },
+  "absErrorUnreachable": "Can't reach that server.",
+  "@absErrorUnreachable": {
+    "description": "Audiobookshelf screen: the address is wrong or the server is offline"
+  },
+  "absErrorUnauthorized": "The server didn't accept that key.",
+  "@absErrorUnauthorized": {
+    "description": "Audiobookshelf screen: the server refused the API key"
+  },
+  "absErrorServer": "The server answered with an error.",
+  "@absErrorServer": {
+    "description": "Audiobookshelf screen: any other server error"
+  },
+  "absEmpty": "No courses on this server yet.",
+  "@absEmpty": {
+    "description": "Audiobookshelf screen: the key sees no items"
   }
 }

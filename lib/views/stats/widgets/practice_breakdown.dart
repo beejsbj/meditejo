@@ -18,6 +18,7 @@ String sourceName(SourceTotal source, AppLocalizations l10n) =>
       PracticeSource.dharmaSeed => l10n.statsSourceDharmaSeed,
       PracticeSource.youtube => l10n.statsSourceYoutube,
       PracticeSource.imported => l10n.statsSourceImported,
+      PracticeSource.audiobookshelf => 'Audiobookshelf',
       PracticeSource.other => l10n.statsSourceOther,
     };
 

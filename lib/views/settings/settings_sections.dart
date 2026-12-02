@@ -20,6 +20,7 @@ import 'package:medito/views/intro/intro_view.dart';
 import 'package:medito/views/settings/battery_optimization_screen.dart';
 import 'package:medito/views/settings/health_sync_tile.dart';
 import 'package:medito/views/settings/widgets/add_widget_sheet.dart';
+import 'package:medito/views/settings/widgets/audiobookshelf_source_tile.dart';
 import 'package:medito/views/settings/widgets/dhammatalks_source_tile.dart';
 import 'package:medito/views/settings/widgets/dharma_seed_sync_tile.dart';
 import 'package:medito/views/settings/widgets/dnd_setting_tile.dart';
@@ -142,13 +143,15 @@ class SettingsSections extends ConsumerWidget {
       ),
       // The built-in catalogues. Dharma Seed has a sync to show and run;
       // dhammatalks.org ships as a snapshot and reads its feeds quietly, so
-      // its row only says what it is.
+      // its row only says what it is. Audiobookshelf is the user's own
+      // server, set up on its own screen.
       SettingsGroup.rows(
         key: const ValueKey('settings_sources'),
         title: l10n.settingsSectionSources,
         rows: [
           (last) => DharmaSeedSyncTile(hasUnderline: !last),
           (last) => DhammatalksSourceTile(hasUnderline: !last),
+          (last) => AudiobookshelfSourceTile(hasUnderline: !last),
         ],
       ),
       SettingsGroup.rows(

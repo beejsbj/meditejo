@@ -1399,5 +1399,17 @@
   "soundsSearchEmpty": "Keine passenden Klänge",
   "soundTrain": "Zug",
   "soundTrainMetro": "U-Bahn",
-  "soundTrainYamanote": "Yamanote"
+  "soundTrainYamanote": "Yamanote",
+  "settingsAbsCaptionOff": "Dein eigener Server",
+  "settingsAbsCaptionOn": "Verbunden · {host}",
+  "absServerUrl": "Serveradresse",
+  "absApiKey": "API-Schlüssel",
+  "absApiKeyHint": "Erstelle einen in Audiobookshelf unter Einstellungen → API-Schlüssel.",
+  "absConnect": "Verbinden",
+  "absDisconnect": "Trennen",
+  "absSignedInAs": "Angemeldet als {username}",
+  "absErrorUnreachable": "Server nicht erreichbar.",
+  "absErrorUnauthorized": "Der Server hat den Schlüssel nicht angenommen.",
+  "absErrorServer": "Der Server meldet einen Fehler.",
+  "absEmpty": "Noch keine Kurse auf diesem Server."
 }
