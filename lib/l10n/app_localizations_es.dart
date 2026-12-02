@@ -3530,4 +3530,37 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get soundTrainYamanote => 'Yamanote';
+
+  @override
+  String get statsSourceWakingUp => 'Waking Up';
+
+  @override
+  String get statsSourceInsightTimer => 'Insight Timer';
+
+  @override
+  String get statsSourceHistory => 'Historial importado';
+
+  @override
+  String get importHistoryTitle => 'Importar sesiones anteriores';
+
+  @override
+  String importHistoryAdded(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count sesiones anteriores añadidas',
+      one: '1 sesión anterior añadida',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get importHistoryNothingNew => 'Ya importado';
+
+  @override
+  String get importHistoryInvalid => 'No es un archivo de historial';
+
+  @override
+  String get importHistoryFailed =>
+      'No se pudo guardar la importación. Inténtalo de nuevo.';
 }

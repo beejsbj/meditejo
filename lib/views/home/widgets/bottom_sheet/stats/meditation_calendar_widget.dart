@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:medito/services/stats/history_import.dart';
 import 'package:flutter/semantics.dart';
 import 'package:medito/models/timer/timer_session.dart';
 import 'package:medito/views/timer/timer_format.dart';
@@ -25,6 +26,7 @@ import 'package:medito/widgets/dialogs/dialogs.dart';
 import 'package:medito/widgets/medito_icon.dart';
 import 'package:intl/intl.dart';
 import 'package:table_calendar/table_calendar.dart';
+
 import 'bulk_add_sessions_dialog.dart';
 import 'manual_session_dialog.dart';
 
@@ -993,9 +995,8 @@ class _MeditationCalendarWidgetState
               l10n.cancel,
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 fontFamily: googleSans,
-                color: Theme.of(
-                  context,
-                ).colorScheme.onSurface.withOpacityValue(0.7),
+                color: Theme.of(context).colorScheme.onSurface
+                    .withOpacityValue(0.7),
               ),
             ),
           ),
@@ -1025,9 +1026,8 @@ class _MeditationCalendarWidgetState
           backgroundColor: Colors.transparent,
           foregroundColor: Theme.of(context).colorScheme.onSurface,
           side: BorderSide(
-            color: Theme.of(
-              context,
-            ).colorScheme.onSurface.withOpacityValue(0.2),
+            color: Theme.of(context).colorScheme.onSurface
+                .withOpacityValue(0.2),
           ),
           padding: const EdgeInsets.symmetric(vertical: 12),
           shape: RoundedRectangleBorder(
@@ -1064,7 +1064,10 @@ class _SessionItemWidget extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final date = DateTime.fromMillisecondsSinceEpoch(session.timestamp);
     final timeFormat = DateFormat('h:mm a');
-    final isManual = isManualSession(session);
+    // Sessions sat outside the app (by hand, or imported from another app's
+    // history) have no track to open.
+    final isImported = HistoryImport.isImported(session.id);
+    final isManual = isManualSession(session) || isImported;
     final timerLength = timerSessionDuration(session.id);
     final isTimer = timerLength != null;
     final trackAsync = isManual || isTimer
@@ -1091,9 +1094,8 @@ class _SessionItemWidget extends ConsumerWidget {
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 fontFamily: googleSans,
                 fontWeight: FontWeight.w600,
-                color: Theme.of(
-                  context,
-                ).colorScheme.onSurface.withOpacityValue(0.7),
+                color: Theme.of(context).colorScheme.onSurface
+                    .withOpacityValue(0.7),
                 fontSize: 12,
               ),
             ),
@@ -1125,10 +1127,13 @@ class _SessionItemWidget extends ConsumerWidget {
                   )
                 : isManual
                 ? Text(
-                    getManualSessionTitle(
-                      session.id,
-                      AppLocalizations.of(context)!,
-                    ),
+                    isImported
+                        ? session.title ??
+                              AppLocalizations.of(context)!.statsSourceHistory
+                        : getManualSessionTitle(
+                            session.id,
+                            AppLocalizations.of(context)!,
+                          ),
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       fontFamily: googleSans,
                       fontWeight: FontWeight.w600,
@@ -1165,9 +1170,8 @@ class _SessionItemWidget extends ConsumerWidget {
           if (!isManual)
             Icon(
               Icons.chevron_right_rounded,
-              color: Theme.of(
-                context,
-              ).colorScheme.onSurface.withOpacityValue(0.6),
+              color: Theme.of(context).colorScheme.onSurface
+                  .withOpacityValue(0.6),
               size: 20,
             ),
         ],
