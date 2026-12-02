@@ -28,12 +28,21 @@ class AudiobookshelfView extends ConsumerWidget {
               itemBuilder: (context) => [
                 PopupMenuItem(
                   key: const ValueKey('abs_disconnect'),
-                  // Whatever the outcome, the source updates the status, so
-                  // the screen shows what is left.
-                  onTap: () => ref
-                      .read(absSourceProvider)
-                      .disconnect()
-                      .catchError((_) {}),
+                  // The source updates the status whatever happens, so the
+                  // screen shows what is left; a key that could not be
+                  // cleared is said, because the screen stays connected.
+                  onTap: () async {
+                    final source = ref.read(absSourceProvider);
+                    final messenger = ScaffoldMessenger.of(context);
+                    final message = AppLocalizations.of(
+                      context,
+                    )!.absErrorStorage;
+                    try {
+                      await source.disconnect();
+                    } catch (_) {
+                      messenger.showSnackBar(SnackBar(content: Text(message)));
+                    }
+                  },
                   child: Text(AppLocalizations.of(context)!.absDisconnect),
                 ),
               ],

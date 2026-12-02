@@ -307,12 +307,38 @@ void main() {
       expect(s, isNotNull);
     });
 
+    test('a course read that finishes after disconnect writes nothing',
+        () async {
+      await connected();
+      final release = Completer<void>();
+      final slow = AbsSource(
+        credentials: credentials,
+        cache: cache,
+        httpClient: () => MockClient((request) async {
+          if (request.url.path.startsWith('/api/items/')) {
+            await release.future;
+          }
+          return server.client.get(request.url, headers: request.headers);
+        }),
+      );
+      final opening = slow.pack(absCourseId('item-a'));
+      await Future<void>.delayed(Duration.zero);
+      await slow.disconnect();
+      release.complete();
+      await expectLater(opening, throwsA(isA<CatalogueEntryUnavailable>()));
+      expect(cache.values, isEmpty);
+      expect(await slow.browsePacks(), isEmpty);
+    });
+
     test('a plain http address outside the home network is flagged', () {
       for (final open in [
         'http://abs.example.test',
         'HTTP://abs.example.test:13378/x',
         'http://203.0.113.9',
         'http://172.32.0.3', // just past the private 172.16/12 range
+        'http://[2001:db8::1]', // a public IPv6 address
+        'http://[2606:4700::1111]:13378',
+        'http://[::ffff:203.0.113.9]',
       ]) {
         expect(AbsCredentials.isOpenHttp(open), isTrue, reason: open);
       }
@@ -328,6 +354,10 @@ void main() {
         'http://172.16.0.3',
         'http://100.101.102.103',
         'http://box.tail1234.ts.net',
+        'http://[::1]:13378',
+        'http://[fd7a:115c:a1e0::1]', // unique-local, Tailscale's too
+        'http://[fe80::1]',
+        'http://[::ffff:192.168.1.5]',
       ]) {
         expect(AbsCredentials.isOpenHttp(fine), isFalse, reason: fine);
       }

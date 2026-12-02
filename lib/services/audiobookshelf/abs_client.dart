@@ -59,26 +59,50 @@ class AbsCredentials {
   /// Whether [input] is a plain `http://` address to a host outside the home
   /// network, where the key would cross the internet unencrypted. A `.local`
   /// or single-word host, a private range, a Tailscale (100.64/10) address
-  /// and localhost are not flagged: that is a normal self-hosting setup.
+  /// and localhost are not flagged: that is a normal self-hosting setup. The
+  /// same goes for IPv6 loopback, unique-local (fc00::/7, which holds
+  /// Tailscale's too) and link-local addresses.
   static bool isOpenHttp(String input) {
     final uri = Uri.tryParse(input.trim());
     if (uri == null || uri.scheme.toLowerCase() != 'http') return false;
     final host = uri.host.toLowerCase();
-    if (host.isEmpty || host == 'localhost' || !host.contains('.')) {
-      return false;
-    }
+    if (host.isEmpty || host == 'localhost') return false;
+    if (host.contains(':')) return !_isHomeIpv6(host);
+    if (!host.contains('.')) return false;
     if (host.endsWith('.local') || host.endsWith('.lan')) return false;
     if (host.endsWith('.ts.net')) return false;
     final octets = host.split('.').map(int.tryParse).toList();
     if (octets.length == 4 && octets.every((o) => o != null)) {
-      final [a, b, ...] = octets.cast<int>();
-      if (a == 10 || a == 127) return false;
-      if (a == 192 && b == 168) return false;
-      if (a == 172 && b >= 16 && b <= 31) return false;
-      if (a == 100 && b >= 64 && b <= 127) return false;
-      if (a == 169 && b == 254) return false;
+      return !_isHomeIpv4(octets.cast<int>());
     }
     return true;
+  }
+
+  static bool _isHomeIpv4(List<int> octets) {
+    final [a, b, ...] = octets;
+    if (a == 10 || a == 127) return true;
+    if (a == 192 && b == 168) return true;
+    if (a == 172 && b >= 16 && b <= 31) return true;
+    if (a == 100 && b >= 64 && b <= 127) return true;
+    return a == 169 && b == 254;
+  }
+
+  /// [host] is an IPv6 literal without its brackets.
+  static bool _isHomeIpv6(String host) {
+    if (host == '::1') return true;
+    // An IPv4 address in IPv6 dress: judged as the IPv4 address.
+    final mapped = RegExp(
+      r'^::ffff:(\d+)\.(\d+)\.(\d+)\.(\d+)$',
+    ).firstMatch(host);
+    if (mapped != null) {
+      return _isHomeIpv4([
+        for (var i = 1; i <= 4; i++) int.parse(mapped.group(i)!),
+      ]);
+    }
+    final first = int.tryParse(host.split(':').first, radix: 16);
+    if (first == null) return false;
+    // fc00::/7 unique-local, fe80::/10 link-local.
+    return (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80;
   }
 }
 

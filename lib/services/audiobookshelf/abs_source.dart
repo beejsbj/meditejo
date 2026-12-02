@@ -237,10 +237,14 @@ class AbsSource
   /// never read it.
   Future<AbsItem?> _item(String itemId, {bool fresh = true}) async {
     if (!fresh && _full[itemId] != null) return _full[itemId];
+    final generation = _generation;
     final client = fresh ? await _client() : null;
     if (client != null) {
       try {
         final item = await client.item(itemId);
+        // Disconnected, or connected to another server, while this was
+        // read: the old server's course is not kept or shown.
+        if (generation != _generation) return null;
         _full[itemId] = item;
         await cache.write(_itemKey(itemId), jsonEncode(item.toJson()));
         return item;
@@ -257,7 +261,7 @@ class AbsSource
     }
     if (_full[itemId] case final item?) return item;
     final raw = await cache.read(_itemKey(itemId));
-    if (raw == null) return null;
+    if (raw == null || generation != _generation) return null;
     try {
       return _full[itemId] = AbsItem.fromJson(
         (jsonDecode(raw) as Map).cast<String, dynamic>(),

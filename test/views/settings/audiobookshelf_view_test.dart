@@ -135,4 +135,102 @@ void main() {
     await tester.pump();
     expect(find.text(warning), findsNothing);
   });
+
+  testWidgets('a refused key on the form keeps the message and the address', (
+    tester,
+  ) async {
+    final empty = AbsSource(
+      credentials: MemoryAbsCredentialStore(),
+      cache: MemoryAbsContentCache(),
+      httpClient: () =>
+          MockClient((request) async => http.Response('Unauthorized', 401)),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [absSourceProvider.overrideWithValue(empty)],
+        child: const MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: AudiobookshelfView(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('abs_url')), _server);
+    await tester.enterText(find.byKey(const ValueKey('abs_key')), 'wrong-key');
+    await tester.tap(find.byKey(const ValueKey('abs_connect')));
+    await tester.pumpAndSettle();
+
+    expect(find.text("The server didn't accept that key."), findsOneWidget);
+    // Still the form, with the address as typed, ready for another try.
+    expect(find.byKey(const ValueKey('abs_connect')), findsOneWidget);
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('abs_url')))
+          .controller!
+          .text,
+      _server,
+    );
+  });
+
+  testWidgets('a disconnect that cannot clear the key says so and stays', (
+    tester,
+  ) async {
+    final stuck = AbsSource(
+      credentials: _ClearFailsStore(
+        const AbsCredentials(serverUrl: _server, apiKey: _key),
+      ),
+      cache: MemoryAbsContentCache(),
+      httpClient: () => MockClient((request) async {
+        final json = switch (request.url.path) {
+          '/api/me' => {'username': 'listener'},
+          '/api/libraries' => {'libraries': <Object>[]},
+          _ => {'total': 0, 'results': <Object>[]},
+        };
+        return http.Response(
+          jsonEncode(json),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [absSourceProvider.overrideWithValue(stuck)],
+        child: const MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: AudiobookshelfView(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('abs.example.test'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('abs_menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('abs_disconnect')));
+    await tester.pumpAndSettle();
+
+    // The key is still stored, so the screen still says it is connected, and
+    // says why nothing happened.
+    expect(
+      find.text(
+        AppLocalizations.of(
+          tester.element(find.byType(Scaffold).first),
+        )!.absErrorStorage,
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('abs.example.test'), findsOneWidget);
+    expect(find.byKey(const ValueKey('abs_connect')), findsNothing);
+  });
+}
+
+/// Holds a key it cannot delete.
+class _ClearFailsStore extends MemoryAbsCredentialStore {
+  _ClearFailsStore(super.value);
+
+  @override
+  Future<void> clear() => throw StateError('keystore busy');
 }
