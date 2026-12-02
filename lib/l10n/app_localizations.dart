@@ -6171,6 +6171,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No courses on this server yet.'**
   String get absEmpty;
+
+  /// Audiobookshelf screen: shown under the server address when it is an http:// address outside the home network
+  ///
+  /// In en, this message translates to:
+  /// **'Plain http sends your key unencrypted. Use https if you can.'**
+  String get absHttpWarning;
 }
 
 class _AppLocalizationsDelegate

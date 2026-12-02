@@ -4085,5 +4085,9 @@
   "absEmpty": "No courses on this server yet.",
   "@absEmpty": {
     "description": "Audiobookshelf screen: the key sees no items"
+  },
+  "absHttpWarning": "Plain http sends your key unencrypted. Use https if you can.",
+  "@absHttpWarning": {
+    "description": "Audiobookshelf screen: shown under the server address when it is an http:// address outside the home network"
   }
 }

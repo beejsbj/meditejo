@@ -3571,4 +3571,8 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get absEmpty => 'Aún no hay cursos en este servidor.';
+
+  @override
+  String get absHttpWarning =>
+      'Con http tu clave se envía sin cifrar. Usa https si puedes.';
 }

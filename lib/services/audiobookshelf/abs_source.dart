@@ -32,6 +32,9 @@ class AbsStatus {
   bool get connected => host != null;
 }
 
+/// A course on the Audiobookshelf screen: its summary and session count.
+typedef AbsCourseRow = ({PackModel pack, int sessions});
+
 /// The user's own Audiobookshelf server as a content source (`abs-`).
 ///
 /// The user enters the server address and an API key once; both live in
@@ -70,6 +73,7 @@ class AbsSource
   static String _itemKey(String itemId) => 'item:$itemId';
 
   Future<AbsCredentials?>? _credentials;
+  bool _credentialsFailed = false;
   List<AbsItem>? _items;
   final Map<String, AbsItem> _full = {};
 
@@ -77,15 +81,26 @@ class AbsSource
   String get prefix => absPrefix;
 
   /// The stored address and key; null when none is set or the secure store
-  /// cannot be read (a platform without one), so the source stays inert.
-  Future<AbsCredentials?> _creds() => _credentials ??= () async {
-    try {
-      return await credentials.read();
-    } catch (e) {
-      AppLogger.w('ABS', 'Credentials not readable: ${e.runtimeType}');
-      return null;
+  /// cannot be read (a platform without one), so the source stays inert. An
+  /// answer is kept, but a failed read is not: one transient Keystore error
+  /// must not switch the source off until the app restarts.
+  Future<AbsCredentials?> _creds() async {
+    final read = _credentials ??= () async {
+      try {
+        return await credentials.read();
+      } catch (e) {
+        AppLogger.w('ABS', 'Credentials not readable: ${e.runtimeType}');
+        _credentialsFailed = true;
+        return null;
+      }
+    }();
+    final creds = await read;
+    if (_credentialsFailed) {
+      _credentialsFailed = false;
+      if (identical(_credentials, read)) _credentials = null;
     }
-  }();
+    return creds;
+  }
 
   Future<AbsClient?> _client() async {
     final creds = await _creds();
@@ -241,11 +256,15 @@ class AbsSource
   }
 
   /// The courses grouped by the folder or author above them, in title order,
-  /// for the Audiobookshelf screen.
-  Future<List<({String heading, List<PackModel> courses})>> sections() async {
-    final groups = <String, List<PackModel>>{};
+  /// for the Audiobookshelf screen. Each carries its session count, which the
+  /// screen words in the user's language.
+  Future<List<({String heading, List<AbsCourseRow> courses})>>
+  sections() async {
+    final groups = <String, List<AbsCourseRow>>{};
     for (final item in await _cachedItems()) {
-      groups.putIfAbsent(item.author, () => []).add(_summary(item));
+      groups
+          .putIfAbsent(item.author, () => [])
+          .add((pack: _summary(item), sessions: item.trackCount));
     }
     final headings = groups.keys.toList()..sort();
     return [
@@ -382,17 +401,12 @@ class AbsSource
   PackModel _summary(AbsItem item) => PackModel(
     id: absCourseId(item.id),
     title: item.title,
-    subtitle: _subtitle(item),
+    subtitle: item.author,
     coverUrl: '',
     path: '/packs/${absCourseId(item.id)}',
     description: item.description,
     isPublished: true,
   );
-
-  static String _subtitle(AbsItem item) => [
-    if (item.author.isNotEmpty) item.author,
-    '${item.trackCount} ${item.trackCount == 1 ? 'session' : 'sessions'}',
-  ].join(' · ');
 
   PackItemsModel _row(AbsItem item, AbsTrack track) {
     final id = absTrackId(item.id, track.ino);
@@ -438,7 +452,9 @@ class AbsSource
         kind: LibraryKind.course,
         title: item.title,
         group: item.group,
-        subtitle: _subtitle(item),
+        // The count is stored as [LibraryDraft.itemCount], not as words in
+        // one language.
+        subtitle: item.author,
         itemCount: item.trackCount,
         durationMs: item.durationMs,
       );

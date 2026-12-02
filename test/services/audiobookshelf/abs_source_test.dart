@@ -168,6 +168,26 @@ void main() {
       expect(await s.browsePacks(), isEmpty);
       expect(server.requests, isEmpty);
     });
+
+    test('one failed secure-storage read does not switch the source off',
+        () async {
+      await credentials.write(
+        const AbsCredentials(serverUrl: _server, apiKey: _key),
+      );
+      final store = _FlakyStore(credentials);
+      final s = AbsSource(
+        credentials: store,
+        cache: cache,
+        httpClient: () => server.client,
+      );
+      expect((await s.status()).connected, isFalse);
+      // The next access reads the store again, rather than keeping the miss.
+      expect((await s.status()).connected, isTrue);
+      expect(store.reads, 2);
+      // And an answer, once had, is kept.
+      await s.status();
+      expect(store.reads, 2);
+    });
   });
 
   group('connect', () {
@@ -224,6 +244,49 @@ void main() {
       expect(credentials.value, isNull);
     });
 
+    test('a key revoked since connecting is raised by refresh', () async {
+      final s = await connected();
+      server.refuse = true;
+      await expectLater(
+        s.refresh(),
+        throwsA(
+          isA<AbsException>().having(
+            (e) => e.failure,
+            'failure',
+            AbsFailure.unauthorized,
+          ),
+        ),
+      );
+      // What was read before stays.
+      expect(await s.browsePacks(), hasLength(3));
+    });
+
+    test('a plain http address outside the home network is flagged', () {
+      for (final open in [
+        'http://abs.example.test',
+        'HTTP://abs.example.test:13378/x',
+        'http://203.0.113.9',
+        'http://172.32.0.3', // just past the private 172.16/12 range
+      ]) {
+        expect(AbsCredentials.isOpenHttp(open), isTrue, reason: open);
+      }
+      for (final fine in [
+        'https://abs.example.test',
+        'abs.example.test',
+        '',
+        'http://localhost:13378',
+        'http://shelf',
+        'http://shelf.local',
+        'http://192.168.1.5:13378',
+        'http://10.0.0.2',
+        'http://172.16.0.3',
+        'http://100.101.102.103',
+        'http://box.tail1234.ts.net',
+      ]) {
+        expect(AbsCredentials.isOpenHttp(fine), isFalse, reason: fine);
+      }
+    });
+
     test('disconnect forgets the key and the courses', () async {
       final s = await connected();
       await s.disconnect();
@@ -250,9 +313,19 @@ void main() {
         'Practice Courses',
         'Theory Courses',
       ]);
-      expect(sections[1].courses.single.title, 'Steady Breath');
-      expect(sections[1].courses.single.subtitle,
-          'Practice Courses · 2 sessions');
+      expect(sections[1].courses.single.pack.title, 'Steady Breath');
+      // The count is data, worded where it is shown; no language is baked in.
+      expect(sections[1].courses.single.pack.subtitle, 'Practice Courses');
+      expect(sections[1].courses.single.sessions, 2);
+    });
+
+    test('a saved course keeps its count, not words for it', () async {
+      final s = await connected();
+      await s.setSaved(absCourseId('item-a'), saved: true);
+      final draft = await s.draftFor(absCourseId('item-a'));
+      expect(draft?.subtitle, 'Practice Courses');
+      expect(draft?.itemCount, 2);
+      expect(draft?.subtitle, isNot(contains('session')));
     });
 
     test('a course lists its files in track order, as sessions', () async {
@@ -444,4 +517,24 @@ class _ThrowingStore implements AbsCredentialStore {
 
   @override
   Future<void> clear() async {}
+}
+
+/// Fails its first read, then answers from [inner].
+class _FlakyStore implements AbsCredentialStore {
+  _FlakyStore(this.inner);
+
+  final AbsCredentialStore inner;
+  int reads = 0;
+
+  @override
+  Future<AbsCredentials?> read() async {
+    if (reads++ == 0) throw StateError('keystore busy');
+    return inner.read();
+  }
+
+  @override
+  Future<void> write(AbsCredentials credentials) => inner.write(credentials);
+
+  @override
+  Future<void> clear() => inner.clear();
 }

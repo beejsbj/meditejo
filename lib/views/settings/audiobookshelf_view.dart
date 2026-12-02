@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:medito/constants/constants.dart';
 import 'package:medito/l10n/app_localizations.dart';
-import 'package:medito/models/pack/pack_model.dart';
 import 'package:medito/providers/audiobookshelf/abs_providers.dart';
 import 'package:medito/routes/routes.dart';
 import 'package:medito/services/audiobookshelf/abs_client.dart';
@@ -113,7 +112,12 @@ class _ConnectFormState extends ConsumerState<_ConnectForm> {
           decoration: InputDecoration(
             labelText: l10n.absServerUrl,
             hintText: 'https://',
+            helperText: AbsCredentials.isOpenHttp(_url.text)
+                ? l10n.absHttpWarning
+                : null,
+            helperMaxLines: 3,
           ),
+          onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: padding16),
         TextField(
@@ -159,7 +163,10 @@ class _Courses extends ConsumerStatefulWidget {
 }
 
 class _CoursesState extends ConsumerState<_Courses> {
-  late Future<List<({String heading, List<PackModel> courses})>> _sections;
+  late Future<List<({String heading, List<AbsCourseRow> courses})>> _sections;
+
+  /// The server refused the key on the last read, so the list may be stale.
+  bool _keyRefused = false;
 
   @override
   void initState() {
@@ -172,12 +179,20 @@ class _CoursesState extends ConsumerState<_Courses> {
 
   Future<void> _refresh() async {
     final source = ref.read(absSourceProvider);
+    var refused = false;
     try {
       await source.refresh();
-    } catch (_) {
-      // Shown by the list staying as it was; the key can be re-entered.
+    } catch (e) {
+      // Any other failure shows as the list staying as it was; a refused key
+      // is said, because only disconnecting and connecting again fixes it.
+      refused = e is AbsException && e.failure == AbsFailure.unauthorized;
     }
-    if (mounted) setState(() => _sections = source.sections());
+    if (mounted) {
+      setState(() {
+        _keyRefused = refused;
+        _sections = source.sections();
+      });
+    }
   }
 
   @override
@@ -202,6 +217,18 @@ class _CoursesState extends ConsumerState<_Courses> {
                     ? null
                     : Text(l10n.absSignedInAs(widget.status.username)),
               ),
+              if (_keyRefused)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: padding16,
+                    vertical: padding8,
+                  ),
+                  child: Text(
+                    l10n.absErrorUnauthorized,
+                    key: const ValueKey('abs_key_refused'),
+                    style: TextStyle(color: theme.colorScheme.error),
+                  ),
+                ),
               if (snapshot.connectionState == ConnectionState.done &&
                   sections.isEmpty)
                 Padding(
@@ -226,13 +253,19 @@ class _CoursesState extends ConsumerState<_Courses> {
                   ),
                 for (final course in section.courses)
                   ListTile(
-                    key: ValueKey('abs_course_${course.id}'),
-                    title: Text(course.title),
-                    subtitle: Text(course.subtitle ?? ''),
+                    key: ValueKey('abs_course_${course.pack.id}'),
+                    title: Text(course.pack.title),
+                    subtitle: Text(
+                      [
+                        if ((course.pack.subtitle ?? '').isNotEmpty)
+                          course.pack.subtitle!,
+                        l10n.courseSessionCount(course.sessions),
+                      ].join(' · '),
+                    ),
                     trailing: const Icon(Icons.chevron_right_rounded),
                     onTap: () => handleNavigation(
                       TypeConstants.pack,
-                      [course.id],
+                      [course.pack.id],
                       context,
                       ref: ref,
                     ),

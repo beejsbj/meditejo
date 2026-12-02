@@ -1282,5 +1282,6 @@
   "absErrorUnreachable": "No se puede acceder al servidor.",
   "absErrorUnauthorized": "El servidor no aceptó esa clave.",
   "absErrorServer": "El servidor respondió con un error.",
-  "absEmpty": "Aún no hay cursos en este servidor."
+  "absEmpty": "Aún no hay cursos en este servidor.",
+  "absHttpWarning": "Con http tu clave se envía sin cifrar. Usa https si puedes."
 }

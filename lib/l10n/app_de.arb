@@ -1411,5 +1411,6 @@
   "absErrorUnreachable": "Server nicht erreichbar.",
   "absErrorUnauthorized": "Der Server hat den Schlüssel nicht angenommen.",
   "absErrorServer": "Der Server meldet einen Fehler.",
-  "absEmpty": "Noch keine Kurse auf diesem Server."
+  "absEmpty": "Noch keine Kurse auf diesem Server.",
+  "absHttpWarning": "Mit http wird dein Schlüssel unverschlüsselt gesendet. Nutze nach Möglichkeit https."
 }
