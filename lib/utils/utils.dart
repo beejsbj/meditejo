@@ -74,10 +74,12 @@ extension EmptyOrNull on String? {
   }
 }
 
-/// YouTube's signed URL (and its suffix) may change. Local filenames use only
-/// stable IDs; `.audio` is a container-neutral suffix, not a conversion.
+/// YouTube's signed URL (and its suffix) may change, and an Audiobookshelf
+/// address ends in a file number, not a name (its files may be m4b, flac or
+/// ogg). Local filenames use only stable IDs; `.audio` is a container-neutral
+/// suffix, not a conversion.
 String audioFileName(String trackId, String fileId, String url) =>
-    '$trackId-$fileId${trackId.startsWith('yt-video-') ? '.audio' : getAudioFileExtension(url)}';
+    '$trackId-$fileId${trackId.startsWith('yt-video-') || trackId.startsWith('abs-t-') ? '.audio' : getAudioFileExtension(url)}';
 
 String getAudioFileExtension(String path) {
   var lastIndex = path.lastIndexOf('/');

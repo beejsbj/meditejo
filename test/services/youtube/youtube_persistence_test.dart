@@ -73,6 +73,65 @@ void main() {
     );
   });
 
+  const absStream =
+      'https://abs.example.test/api/items/item-a/file/101?token=test-key';
+  const absTrack = Track(
+    id: 'abs-t-item-a-101',
+    title: 'Sit',
+    description: '',
+    coverUrl: '',
+    isPublished: true,
+    hasBackgroundSound: false,
+    voices: [
+      TrackVoice(
+        audioFiles: [
+          TrackAudioFile(
+            id: 'abs-t-item-a-101',
+            path: absStream,
+            duration: 600000,
+          ),
+        ],
+      ),
+    ],
+  );
+
+  test('end-screen recovery never writes an Audiobookshelf key', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final request = PlaybackRequest.fromTrack(
+      absTrack,
+      absTrack.voices.single,
+      absTrack.voices.single.audioFiles.single,
+    );
+    expect(request.remoteUrl, absStream, reason: 'live request is unchanged');
+    await PendingEndScreen.start(prefs, request, null);
+    final stored = prefs.getString(PendingEndScreen.prefsKey)!;
+    final record = jsonDecode(stored) as Map;
+    expect(record['request']['remoteUrl'], '');
+    expect(record['request']['trackId'], absTrack.id);
+    expect(stored, isNot(contains('test-key')));
+    expect(stored, isNot(contains('token=')));
+  });
+
+  test('persisted track metadata never holds an Audiobookshelf key', () {
+    final saved = withoutYoutubeStream(absTrack);
+    final json = jsonEncode(saved);
+    expect(json, isNot(contains('test-key')));
+    expect(saved.id, absTrack.id);
+    expect(saved.voices.single.audioFiles.single.id, absTrack.id);
+    expect(
+      audioFileName(absTrack.id, absTrack.id, absStream),
+      audioFileName(saved.id, saved.voices.single.audioFiles.single.id, ''),
+      reason: 'the file name does not depend on the address',
+    );
+    expect(audioFileName(absTrack.id, absTrack.id, absStream), endsWith('.audio'));
+    expect(
+      absTrack.voices.single.audioFiles.single.path,
+      absStream,
+      reason: 'live track is unchanged',
+    );
+  });
+
   for (final code in [
     'private',
     'age-restricted',
