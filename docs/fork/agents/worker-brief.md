@@ -1,5 +1,7 @@
 # Worker brief — Meditejo ux-pass
 
+> **Superseded (2 Dec 2026):** a historical record; see `README.md` in this folder. Do not follow.
+
 You are implementing ONE GitHub issue (or a small named group) in beejsbj/meditejo, a Flutter fork of Medito. Default branch `develop`. Owner: Burooj. You work in your own git worktree.
 
 ## Read first

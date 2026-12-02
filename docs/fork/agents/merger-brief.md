@@ -1,5 +1,7 @@
 # Merger brief — Meditejo ux-pass
 
+> **Superseded (2 Dec 2026):** a historical record; see `README.md` in this folder. Do not follow.
+
 You take ONE already-reviewed PR in beejsbj/meditejo from draft to merged. Target branch: `apk/ux-pass` for bigger UX work (then update tracking issue #115), `develop` for simple UI fixes and bug fixes. Below, `develop` means that target branch. The owner (Burooj) has authorised merging small/medium ux-pass PRs once an independent review passes and CI is green. Use GitHub MCP tools (ToolSearch "+github") for PR operations; git CLI for code.
 
 ## Steps

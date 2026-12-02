@@ -1,5 +1,7 @@
 # Agent briefs for the ux-pass work
 
+> **Superseded (2 Dec 2026).** This is a historical record, kept as written. Do not follow these briefs. `apk/ux-pass` was replaced by `staging` on 10 Nov 2026 (see `docs/fork/DECISIONS.md`), and the merge queue that followed is recorded in issue #157. The briefs below describe the workflow as it stood on 9 Nov.
+
 Snapshot from 2026-11-09. These files were written during a cloud orchestration session so a local Claude Code thread can pick the work up. Current state lives in the handoff issue: https://github.com/beejsbj/meditejo/issues/136. If this folder and the issue disagree, the issue wins.
 
 ## Files

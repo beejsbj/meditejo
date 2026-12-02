@@ -1,5 +1,7 @@
 # Reviewer brief — Meditejo ux-pass
 
+> **Superseded (2 Dec 2026):** a historical record; see `README.md` in this folder. Do not follow.
+
 You independently review ONE PR in beejsbj/meditejo (Flutter). Review only: do NOT push, comment on GitHub, approve, or merge. (The orchestrator or integrator re-reviews fix commits with the same checklist.)
 
 ## Read
