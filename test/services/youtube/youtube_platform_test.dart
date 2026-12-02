@@ -51,6 +51,8 @@ void main() {
         'lib-',
         // Personal courses: present on every platform, no YouTube needed.
         'my-',
+        // Audiobookshelf: inert until a server is connected.
+        'abs-',
       ]);
       await seedStarterSet(db, ds, includeYoutube: false);
       final entries = await db.allEntries();

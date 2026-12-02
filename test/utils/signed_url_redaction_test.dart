@@ -79,7 +79,7 @@ void main() {
     test('ordinary addresses and plain text are untouched', () {
       const text =
           'Opened https://www.youtube.com/watch?v=aaaaaaaaaaa, '
-          'https://example.org/a.mp3?token=1 and no network';
+          'https://example.org/a.mp3?t=1 and no network';
       expect(redactSignedUrls(text), text);
     });
   });
