@@ -125,7 +125,7 @@
 | **Voxtral TTS** (Mistral) | n/a | CC BY-NC 4.0 (search sources) | Reject. |
 | **Higgs TTS 3** (Boson AI) | n/a | "Boson Higgs TTS 3 Research and Non-Commercial License" | "Production, hosted APIs, embedding in a product/service, or reselling the model requires a separate commercial license." Reject. |
 
-- All of these are free to run for our own pre-generated audio. The licence only bites if we ship the model in the app. We do not plan to. What we ship is audio, so the risk is "what rights do we have in the output." Apache and MIT models give us the clearest answer.
+- Non-commercial and research-only licences (F5-TTS, Higgs TTS 3) can restrict generated audio even if we do not ship the model. For each model, check model-use, production, attribution, and output rights. What we ship is audio, so the risk is "what rights do we have in the output." Apache and MIT models give us the clearest answer.
 - **Voice cloning is out of scope.** Do not clone a real teacher's voice (consent, and Dharma Seed's ND clause).
 - **A calm voice is a listening test, not a licence question.** None of these cards makes claims about meditation tone. I did not generate samples. A 10-minute listening test per candidate is the next step.
 
