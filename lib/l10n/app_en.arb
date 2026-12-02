@@ -4093,5 +4093,42 @@
   "absErrorStorage": "Couldn't save the key on this device.",
   "@absErrorStorage": {
     "description": "Audiobookshelf screen: the server accepted the key but secure storage failed"
+  },
+  "statsSourceWakingUp": "Waking Up",
+  "@statsSourceWakingUp": {
+    "description": "Breakdown row: sessions imported from the Waking Up app (a product name, kept as is)"
+  },
+  "statsSourceInsightTimer": "Insight Timer",
+  "@statsSourceInsightTimer": {
+    "description": "Breakdown row: sessions imported from the Insight Timer app (a product name, kept as is)"
+  },
+  "statsSourceHistory": "Imported history",
+  "@statsSourceHistory": {
+    "description": "Breakdown row: sessions imported from a history file of another app"
+  },
+  "importHistoryTitle": "Import past sessions",
+  "@importHistoryTitle": {
+    "description": "Settings row: load sessions from another meditation app's history file"
+  },
+  "importHistoryAdded": "{count, plural, =1{Added 1 past session} other{Added {count} past sessions}}",
+  "@importHistoryAdded": {
+    "description": "Shown after a history file was imported",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "importHistoryNothingNew": "Already imported",
+  "@importHistoryNothingNew": {
+    "description": "Shown when every session in the history file is already in the stats"
+  },
+  "importHistoryInvalid": "Not a history file",
+  "@importHistoryInvalid": {
+    "description": "Shown when the picked file cannot be read as a history file"
+  },
+  "importHistoryFailed": "Couldn't save the import. Try again.",
+  "@importHistoryFailed": {
+    "description": "Shown when a history file was fine but reading or saving it failed"
   }
 }

@@ -19,6 +19,9 @@ String sourceName(SourceTotal source, AppLocalizations l10n) =>
       PracticeSource.youtube => l10n.statsSourceYoutube,
       PracticeSource.imported => l10n.statsSourceImported,
       PracticeSource.audiobookshelf => 'Audiobookshelf',
+      PracticeSource.wakingUp => l10n.statsSourceWakingUp,
+      PracticeSource.insightTimer => l10n.statsSourceInsightTimer,
+      PracticeSource.importedHistory => l10n.statsSourceHistory,
       PracticeSource.other => l10n.statsSourceOther,
     };
 

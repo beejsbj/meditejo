@@ -6183,6 +6183,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Couldn\'t save the key on this device.'**
   String get absErrorStorage;
+
+  /// Breakdown row: sessions imported from the Waking Up app (a product name, kept as is)
+  ///
+  /// In en, this message translates to:
+  /// **'Waking Up'**
+  String get statsSourceWakingUp;
+
+  /// Breakdown row: sessions imported from the Insight Timer app (a product name, kept as is)
+  ///
+  /// In en, this message translates to:
+  /// **'Insight Timer'**
+  String get statsSourceInsightTimer;
+
+  /// Breakdown row: sessions imported from a history file of another app
+  ///
+  /// In en, this message translates to:
+  /// **'Imported history'**
+  String get statsSourceHistory;
+
+  /// Settings row: load sessions from another meditation app's history file
+  ///
+  /// In en, this message translates to:
+  /// **'Import past sessions'**
+  String get importHistoryTitle;
+
+  /// Shown after a history file was imported
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Added 1 past session} other{Added {count} past sessions}}'**
+  String importHistoryAdded(int count);
+
+  /// Shown when every session in the history file is already in the stats
+  ///
+  /// In en, this message translates to:
+  /// **'Already imported'**
+  String get importHistoryNothingNew;
+
+  /// Shown when the picked file cannot be read as a history file
+  ///
+  /// In en, this message translates to:
+  /// **'Not a history file'**
+  String get importHistoryInvalid;
+
+  /// Shown when a history file was fine but reading or saving it failed
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save the import. Try again.'**
+  String get importHistoryFailed;
 }
 
 class _AppLocalizationsDelegate

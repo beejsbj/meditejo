@@ -25,6 +25,7 @@ import 'package:medito/views/settings/widgets/dhammatalks_source_tile.dart';
 import 'package:medito/views/settings/widgets/dharma_seed_sync_tile.dart';
 import 'package:medito/views/settings/widgets/dnd_setting_tile.dart';
 import 'package:medito/views/settings/widgets/identity_tiles.dart';
+import 'package:medito/views/settings/widgets/import_history_tile.dart';
 import 'package:medito/views/settings/widgets/practice_default_tiles.dart';
 import 'package:medito/views/settings/widgets/reminder_tile.dart';
 import 'package:medito/views/settings/widgets/theme_tile.dart';
@@ -114,6 +115,7 @@ class SettingsSections extends ConsumerWidget {
             hasUnderline: !last,
           ),
           if (_isMobile) (last) => HealthSyncTile(hasUnderline: !last),
+          (last) => ImportHistoryTile(hasUnderline: !last),
         ],
       ),
       SettingsGroup.rows(

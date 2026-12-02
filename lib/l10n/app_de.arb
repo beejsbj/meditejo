@@ -1413,5 +1413,13 @@
   "absErrorServer": "Der Server meldet einen Fehler.",
   "absEmpty": "Noch keine Kurse auf diesem Server.",
   "absHttpWarning": "Mit http wird dein Schlüssel unverschlüsselt gesendet. Nutze nach Möglichkeit https.",
-  "absErrorStorage": "Der Schlüssel konnte auf diesem Gerät nicht gespeichert werden."
+  "absErrorStorage": "Der Schlüssel konnte auf diesem Gerät nicht gespeichert werden.",
+  "statsSourceWakingUp": "Waking Up",
+  "statsSourceInsightTimer": "Insight Timer",
+  "statsSourceHistory": "Importierter Verlauf",
+  "importHistoryTitle": "Frühere Sitzungen importieren",
+  "importHistoryAdded": "{count, plural, =1{1 frühere Sitzung hinzugefügt} other{{count} frühere Sitzungen hinzugefügt}}",
+  "importHistoryNothingNew": "Bereits importiert",
+  "importHistoryInvalid": "Keine Verlaufsdatei",
+  "importHistoryFailed": "Der Import konnte nicht gespeichert werden. Versuche es erneut."
 }
