@@ -52,6 +52,31 @@ class AbsCredentials {
   }
 
   String get host => Uri.tryParse(serverUrl)?.host ?? serverUrl;
+
+  /// Whether [input] is a plain `http://` address to a host outside the home
+  /// network, where the key would cross the internet unencrypted. A `.local`
+  /// or single-word host, a private range, a Tailscale (100.64/10) address
+  /// and localhost are not flagged: that is a normal self-hosting setup.
+  static bool isOpenHttp(String input) {
+    final uri = Uri.tryParse(input.trim());
+    if (uri == null || uri.scheme.toLowerCase() != 'http') return false;
+    final host = uri.host.toLowerCase();
+    if (host.isEmpty || host == 'localhost' || !host.contains('.')) {
+      return false;
+    }
+    if (host.endsWith('.local') || host.endsWith('.lan')) return false;
+    if (host.endsWith('.ts.net')) return false;
+    final octets = host.split('.').map(int.tryParse).toList();
+    if (octets.length == 4 && octets.every((o) => o != null)) {
+      final [a, b, ...] = octets.cast<int>();
+      if (a == 10 || a == 127) return false;
+      if (a == 192 && b == 168) return false;
+      if (a == 172 && b >= 16 && b <= 31) return false;
+      if (a == 100 && b >= 64 && b <= 127) return false;
+      if (a == 169 && b == 254) return false;
+    }
+    return true;
+  }
 }
 
 /// The few Audiobookshelf API calls Meditejo makes, all as the key's user.
@@ -69,6 +94,11 @@ class AbsClient {
   final http.Client _client;
 
   static const _timeout = Duration(seconds: 20);
+
+  /// One item read is small, and opening a course waits on it before falling
+  /// back to the copy on the device, so a server out of reach (a home server
+  /// from mobile data) must not hold the screen for the full [_timeout].
+  static const _itemTimeout = Duration(seconds: 6);
   static const _pageSize = 200;
 
   Uri _uri(String path, [Map<String, String>? query]) {
@@ -82,6 +112,7 @@ class AbsClient {
   Future<Map<String, dynamic>> _get(
     String path, [
     Map<String, String>? query,
+    Duration timeout = _timeout,
   ]) async {
     final http.Response response;
     try {
@@ -93,7 +124,7 @@ class AbsClient {
               'Accept': 'application/json',
             },
           )
-          .timeout(_timeout);
+          .timeout(timeout);
     } catch (e) {
       throw AbsException(AbsFailure.unreachable, e.runtimeType.toString());
     }
@@ -145,17 +176,13 @@ class AbsClient {
 
   /// One item with its sessions.
   Future<AbsItem> item(String itemId) async =>
-      AbsItem.fromJson(await _get('/api/items/$itemId', {'expanded': '1'}));
+      AbsItem.fromJson(
+        await _get('/api/items/$itemId', {'expanded': '1'}, _itemTimeout),
+      );
 
   /// The address that plays or downloads one audio file now.
   String streamUrl(String itemId, String ino) =>
       _uri('/api/items/$itemId/file/$ino', {
-        'token': credentials.apiKey,
-      }).toString();
-
-  /// The item's cover; the server answers 404 when it has none.
-  String coverUrl(String itemId) =>
-      _uri('/api/items/$itemId/cover', {
         'token': credentials.apiKey,
       }).toString();
 
