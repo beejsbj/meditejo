@@ -12,7 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 // Synthetic history: made-up ids, titles and dates.
 String _end(DateTime local) => local.toUtc().toIso8601String();
 
-String _file(List<Map<String, Object?>> sessions) => jsonEncode({
+String _file(List<Object?> sessions) => jsonEncode({
   'format': 'meditejo-history',
   'version': 1,
   'sessions': sessions,
