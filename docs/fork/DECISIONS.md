@@ -1931,7 +1931,8 @@ Burooj's shape (2026-12-03): on an ordinary timer, pick a mood and short spoken 
   - Each line plays at most once per sit. The order is shuffled for each sit, and the native engine also skips lines it has already played, so a reshuffle from a mid-sit edit repeats nothing.
   - Once the lines run out, later intervals ring the bell only.
   - No line starts in the last 60 s.
-  - Choosing a voice while the interval is off starts the interval, every 5 min.
+  - Choosing a voice while the interval is off brings back the rhythm it remembers, as choosing a bell does after the bell list's Off. With none remembered, it starts at every 5 min.
+  - A chosen pack that isn't on the phone (gone, or named by a preset from another phone) shows as "Pack missing", never as Off.
 - **Playback is native.** `CueEngine` plays the lines from the same `SoundPool` and session clock as the bells. So they pause with the timer, keep time with the screen off, and need no network. The engine preloads one line ahead and frees the line before. Dart's `CueSchedule` is the reference; `CueMath` holds the same rules with the same constants.
 - **Pack format `meditejo-voice-pack` v1.** It is a manifest (`id`, `title`, `voice`, `lines` of `id`, `text`, `fn`, `duration` and `file`) plus MP3 clips, made by `tmi-guided/cue_packs.py`.
   - It is imported as one file, `<id>.meditejo-voice.json`, with each clip base64-encoded in its line. `VoicePackStore` unpacks it into `<support>/voice_packs/<id>/`.
