@@ -2077,8 +2077,16 @@ void main() {
       expect(settings().intervalMinutes, 5);
       expect(preview.played.last, ('/packs/metta/metta-1.mp3', 0.6));
       expect(find.text('Voice volume'), findsOneWidget);
-      await _drag(tester, 'Voice volume', 0.3);
+      // Its own slider, not the bell volume beside the wheels.
+      final voiceVolume = find.descendant(
+        of: voice,
+        matching: find.byType(Slider),
+      );
+      await tester.ensureVisible(voiceVolume);
+      tester.widget<Slider>(voiceVolume).onChanged!(0.3);
+      await tester.pumpAndSettle();
       expect(settings().spokenVolume, 0.3);
+      expect(settings().bellVolume, 0.5);
 
       // The tile says both: the bell and the voice.
       await _goBack(tester);
