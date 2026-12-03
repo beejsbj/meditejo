@@ -2885,6 +2885,25 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get customizeVoice => 'Voice';
+
+  @override
+  String get customizeVoiceCaption =>
+      'A short spoken line at each interval, none twice in a sit.';
+
+  @override
+  String get customizeVoiceAdd => 'Add';
+
+  @override
+  String get customizeVoiceAddPack => 'Add a voice pack';
+
+  @override
+  String get customizeVoiceAddFailed => 'That file isn\'t a voice pack.';
+
+  @override
+  String get customizeVoiceVolume => 'Voice volume';
+
+  @override
   String get customizeLengthCountsUp => 'Counts up';
 
   @override

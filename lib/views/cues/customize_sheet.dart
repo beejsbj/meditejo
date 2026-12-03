@@ -12,6 +12,7 @@ import 'package:medito/models/timer/timer_session.dart';
 import 'package:medito/providers/cues/cue_runtime_provider.dart';
 import 'package:medito/providers/cues/cue_settings_provider.dart';
 import 'package:medito/providers/cues/custom_bell_provider.dart';
+import 'package:medito/providers/cues/voice_pack_provider.dart';
 import 'package:medito/providers/player/audio_state_provider.dart';
 import 'package:medito/providers/player/playback_speed_provider.dart';
 import 'package:medito/providers/presets/preset_providers.dart';
@@ -19,6 +20,8 @@ import 'package:medito/providers/timer/timer_settings_provider.dart';
 import 'package:medito/services/audio/session_bell_preview.dart';
 import 'package:medito/services/bells/custom_bell.dart';
 import 'package:medito/services/my_courses/my_course_models.dart';
+import 'package:medito/services/voice_packs/voice_pack.dart';
+import 'package:medito/services/voice_packs/voice_pack_store.dart';
 import 'package:medito/views/cues/bell_list.dart';
 import 'package:medito/views/cues/pulse_preview.dart';
 import 'package:medito/views/presets/preset_picker.dart';
@@ -497,7 +500,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
       _Card.intervalBell => (
         Icons.restart_alt_rounded,
         _intervalValue(s),
-        s.hasIntervalBell ? _bellName(s.intervalSound) : null,
+        _intervalDetail(s),
         _intervalKey(s) != _intervalKey(reference),
       ),
       _Card.endBell => (
@@ -561,6 +564,17 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
       selected: s.intervalSound,
       apply: (v) => s.copyWith(intervalSound: v),
       wheels: _intervalWheels(s),
+      // A timer sit can speak at its intervals too (#153); a recording
+      // already has a voice.
+      below: widget.isTimer
+          ? _VoiceSection(
+              settings: s,
+              onChanged: _edit,
+              onAudition: (path, volume) => unawaited(
+                _preview.playFile(path, volume).catchError((Object _) {}),
+              ),
+            )
+          : null,
     ),
     _Card.endBell => _bellCard(
       s,
@@ -586,6 +600,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
     required List<Widget> wheels,
     String? caption,
     bool labelled = true,
+    Widget? below,
   }) {
     final volume = _VolumeColumn(
       key: const ValueKey('customize_volume_bell'),
@@ -611,6 +626,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
           )
         else
           _WheelRow(wheels, trailing: volume),
+        if (below != null) ...[const SizedBox(height: 12), below],
         const SizedBox(height: 8),
         BellList(
           selected: selected,
@@ -918,7 +934,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
   List<Widget> _intervalWheels(CueSettings s) {
     // 0 is Off and -1 Halfway; the rest are minutes.
     const halfway = -1;
-    final every = !s.hasIntervalBell
+    final every = !_intervalOn(s)
         ? 0
         : s.intervalHalfway
         ? halfway
@@ -943,8 +959,10 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
         apply: (v) {
           // The bell list's Off leaves no sound; choosing a rhythm turns
           // the bell back on with the default one, so the wheel and the
-          // row never disagree.
-          final sound = v != 0 && s.intervalSound.isEmpty
+          // row never disagree. A timer's voice can keep the interval on its
+          // own: its bell stays off.
+          final voiced = widget.isTimer && s.hasSpoken;
+          final sound = v != 0 && s.intervalSound.isEmpty && !voiced
               ? cueDefaultBell
               : s.intervalSound;
           if (v == halfway) {
@@ -1113,9 +1131,35 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
   String _bellValue(String sound) =>
       sound.isEmpty ? _l10n.customizeOff : _bellName(sound);
 
+  /// Whether the interval comes at all: with a bell, or in a timer sit with
+  /// a voice instead (#153).
+  bool _intervalOn(CueSettings s) =>
+      widget.isTimer ? s.hasTimerInterval : s.hasIntervalBell;
+
+  /// The voice pack a timer sit speaks from, when it is on this device.
+  VoicePack? _voicePack(CueSettings s) {
+    if (!widget.isTimer || !s.hasSpoken) return null;
+    final packs = ref.watch(voicePacksProvider).value ?? const <VoicePack>[];
+    for (final pack in packs) {
+      if (pack.id == s.spokenPack) return pack;
+    }
+    return null;
+  }
+
+  /// The Interval tile's second line: its bell, and a timer's voice
+  /// ("Singing bowl · Metta").
+  String? _intervalDetail(CueSettings s) {
+    if (!_intervalOn(s)) return null;
+    final parts = [
+      if (s.intervalSound.isNotEmpty) _bellName(s.intervalSound),
+      ?_voicePack(s)?.title,
+    ];
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
+
   /// The Interval bell tile: how often it rings ("Every 30 min ± 20").
   String _intervalValue(CueSettings s) {
-    if (!s.hasIntervalBell) return _l10n.customizeOff;
+    if (!_intervalOn(s)) return _l10n.customizeOff;
     if (s.intervalHalfway) return _l10n.customizeBellsHalfway;
     final every = _l10n.customizeBellsEvery(s.intervalMinutes);
     return s.randomWindowMinutes == 0
@@ -1132,11 +1176,13 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
   /// whatever its stored rhythm. The volume all bells share marks no tile.
   Object _startKey(CueSettings s) => (s.startSound, s.countdownSeconds);
   Object _endKey(CueSettings s) => (s.endSound, _endSilenceMinutes(s));
-  Object? _intervalKey(CueSettings s) => !s.hasIntervalBell
-      ? null
-      : s.intervalHalfway
-      ? (s.intervalSound, -1, 0)
-      : (s.intervalSound, s.intervalMinutes, s.randomWindowMinutes);
+  Object? _intervalKey(CueSettings s) {
+    if (!_intervalOn(s)) return null;
+    final voice = widget.isTimer ? s.spokenPack : '';
+    return s.intervalHalfway
+        ? (s.intervalSound, -1, 0, voice)
+        : (s.intervalSound, s.intervalMinutes, s.randomWindowMinutes, voice);
+  }
 
   /// What the Rhythm slot holds: nothing while the pulse is off.
   Object? _pulseKey(CueSettings s) => s.pulseSound.isEmpty
@@ -1914,6 +1960,154 @@ class _ArrowPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ArrowPainter oldDelegate) => oldDelegate.color != color;
+}
+
+/// Voice, in a timer's Interval bell sheet (#153): which voice pack speaks a
+/// short line at each interval (Off, or one of the packs on this device),
+/// Add to bring a pack in from a file, and how loud the lines play.
+class _VoiceSection extends ConsumerStatefulWidget {
+  const _VoiceSection({
+    required this.settings,
+    required this.onChanged,
+    required this.onAudition,
+  });
+
+  final CueSettings settings;
+  final ValueChanged<CueSettings> onChanged;
+
+  /// Plays a clip at a volume, as choosing a bell rings it.
+  final void Function(String path, double volume) onAudition;
+
+  @override
+  ConsumerState<_VoiceSection> createState() => _VoiceSectionState();
+}
+
+class _VoiceSectionState extends ConsumerState<_VoiceSection> {
+  bool _adding = false;
+  bool _failed = false;
+
+  CueSettings get _s => widget.settings;
+
+  AppLocalizations get _l10n =>
+      AppLocalizations.of(context) ??
+      lookupAppLocalizations(const Locale('en'));
+
+  /// A voice needs an interval to speak at: choosing one with the interval
+  /// off turns it on, every 5 minutes, so the choice is heard.
+  CueSettings _withPack(String id) {
+    var next = _s.copyWith(spokenPack: id);
+    if (id.isNotEmpty && !next.hasTimerInterval) {
+      next = next.copyWith(intervalHalfway: false, intervalMinutes: 5);
+    }
+    return next;
+  }
+
+  Future<void> _choose(String id) async {
+    widget.onChanged(_withPack(id));
+    if (id.isEmpty) return;
+    // Heard as it is chosen, like a bell: the pack's first line.
+    final lines = await ref.read(voicePackStoreProvider).linesFor(id);
+    if (!mounted || lines.isEmpty) return;
+    widget.onAudition(lines.first, _s.spokenVolume);
+  }
+
+  Future<void> _add() async {
+    if (_adding) return;
+    setState(() {
+      _adding = true;
+      _failed = false;
+    });
+    VoicePack? pack;
+    var failed = false;
+    try {
+      pack = await ref.read(voicePacksProvider.notifier).add();
+    } on VoicePackException {
+      failed = true;
+    } catch (_) {
+      failed = true;
+    }
+    if (!mounted) return;
+    setState(() {
+      _adding = false;
+      _failed = failed;
+    });
+    if (pack != null) await _choose(pack.id);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = _l10n;
+    final scheme = Theme.of(context).colorScheme;
+    final type = context.typography;
+    final packs = ref.watch(voicePacksProvider).value ?? const <VoicePack>[];
+    final chosen = packs.any((p) => p.id == _s.spokenPack) ? _s.spokenPack : '';
+    return Column(
+      key: const ValueKey('customize_voice'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 4),
+          child: Semantics(
+            header: true,
+            child: Text(l10n.customizeVoice, style: type.baseline.titleMedium),
+          ),
+        ),
+        _Caption(l10n.customizeVoiceCaption),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ChoiceChip(
+              key: const ValueKey('customize_voice_off'),
+              label: Text(l10n.customizeOff),
+              selected: chosen.isEmpty,
+              onSelected: (_) => _choose(''),
+            ),
+            for (final pack in packs)
+              ChoiceChip(
+                key: ValueKey('customize_voice_${pack.id}'),
+                label: Text(pack.title),
+                tooltip: pack.voice.isEmpty ? null : pack.voice,
+                selected: pack.id == chosen,
+                onSelected: (_) => _choose(pack.id),
+              ),
+            Semantics(
+              label: l10n.customizeVoiceAddPack,
+              button: true,
+              excludeSemantics: true,
+              child: ActionChip(
+                key: const ValueKey('customize_voice_add'),
+                avatar: _adding
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.add),
+                label: Text(l10n.customizeVoiceAdd),
+                onPressed: _adding ? null : _add,
+              ),
+            ),
+          ],
+        ),
+        if (_failed)
+          Padding(
+            padding: const EdgeInsets.only(left: 4, top: 8),
+            child: Text(
+              l10n.customizeVoiceAddFailed,
+              style: type.baseline.bodyMedium?.copyWith(color: scheme.error),
+            ),
+          ),
+        if (chosen.isNotEmpty)
+          _SliderRow(
+            icon: Icons.record_voice_over_outlined,
+            label: l10n.customizeVoiceVolume,
+            value: _s.spokenVolume,
+            format: _CustomizeSheetState._percent,
+            onChanged: (v) => widget.onChanged(_s.copyWith(spokenVolume: v)),
+          ),
+      ],
+    );
+  }
 }
 
 class _Caption extends StatelessWidget {

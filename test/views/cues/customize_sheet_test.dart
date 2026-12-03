@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show SemanticsNode;
@@ -10,11 +12,15 @@ import 'package:medito/models/background_sounds/background_sounds_model.dart';
 import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/models/timer/timer_session.dart';
 import 'package:medito/providers/cues/cue_settings_provider.dart';
+import 'package:medito/providers/cues/voice_pack_provider.dart';
 import 'package:medito/providers/player/audio_state_provider.dart';
 import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
 import 'package:medito/providers/timer/timer_settings_provider.dart';
 import 'package:medito/services/audio/session_bell_preview.dart';
 import 'package:medito/services/identity/palettes.dart';
+import 'package:medito/services/voice_packs/voice_pack.dart';
+import 'package:medito/services/voice_packs/voice_pack_source.dart';
+import 'package:medito/services/voice_packs/voice_pack_store.dart';
 import 'package:medito/views/cues/bell_list.dart';
 import 'package:medito/views/cues/customize_sheet.dart';
 import 'package:medito/views/cues/pulse_preview.dart';
@@ -33,8 +39,63 @@ class _FakePreview extends SessionBellPreview {
       played.add((asset, volume));
 
   @override
+  Future<void> playFile(String path, double volume) async =>
+      played.add((path, volume));
+
+  @override
   Future<void> stop() async => stops++;
 }
+
+/// No voice packs, and no disk.
+class _NoPacks extends VoicePackStore {
+  @override
+  Future<List<VoicePack>> all() async => const [];
+  @override
+  Future<List<String>> linesFor(String id) async => const [];
+}
+
+/// Voice packs held in memory: what Add installs, and their clips' paths.
+class _MemoryPacks extends VoicePackStore {
+  _MemoryPacks(this.packs);
+  final List<VoicePack> packs;
+
+  @override
+  Future<List<VoicePack>> all() async =>
+      [...packs]..sort((a, b) => a.title.compareTo(b.title));
+
+  @override
+  Future<List<String>> linesFor(String id) async => [
+    for (final p in packs)
+      if (p.id == id)
+        for (final l in p.lines) '/packs/$id/${l.file}',
+  ];
+
+  @override
+  Future<VoicePack> install(Uint8List bundle) async {
+    final pack = VoicePack.tryParse(jsonDecode(utf8.decode(bundle)));
+    if (pack == null) throw const VoicePackException('not a voice pack');
+    packs.add(pack);
+    return pack;
+  }
+}
+
+/// Hands Add the bytes it was given, as if the user had picked that file.
+class _GivenSource implements VoicePackSource {
+  _GivenSource(this.bytes);
+  final Uint8List? bytes;
+  @override
+  Future<Uint8List?> pick() async => bytes;
+}
+
+VoicePack _pack(String id, String title) => VoicePack(
+  id: id,
+  title: title,
+  voice: 'Kim T.',
+  lines: [
+    VoiceLine(id: '$id-1', text: 'And back.', file: '$id-1.mp3'),
+    VoiceLine(id: '$id-2', text: 'Just this.', file: '$id-2.mp3'),
+  ],
+);
 
 /// Records what the Rhythm sheet plays, without a platform player.
 class _FakePulse extends PulsePreview {
@@ -80,6 +141,8 @@ Future<ProviderContainer> _pump(
   Map<String, Object> prefsValues = const {},
   Locale? locale,
   ThemeData? theme,
+  VoicePackStore? packs,
+  VoicePackSource? packSource,
 }) async {
   if (size != null) {
     tester.view.physicalSize = size;
@@ -97,6 +160,10 @@ Future<ProviderContainer> _pump(
       // Never a platform player in a test.
       pulsePreviewProvider.overrideWithValue(pulse ?? _FakePulse()),
       audioStateProvider.overrideWith(AudioStateNotifier.new),
+      // No voice pack is on a test's device unless the test brings one.
+      voicePackStoreProvider.overrideWithValue(packs ?? _NoPacks()),
+      if (packSource != null)
+        voicePackSourceProvider.overrideWithValue(packSource),
     ],
   );
   addTearDown(container.dispose);
@@ -1958,6 +2025,165 @@ void main() {
         ),
         now.add(const Duration(minutes: 15)),
       );
+    });
+  });
+
+  group('Voice (#153)', () {
+    final voice = find.byKey(const ValueKey('customize_voice'));
+
+    testWidgets('a recording\'s interval sheet has no Voice', (tester) async {
+      await _pump(tester, packs: _MemoryPacks([_pack('metta', 'Metta')]));
+      await _open(tester, 'intervalBell');
+      expect(voice, findsNothing);
+      await _unmount(tester);
+    });
+
+    testWidgets('a timer picks a pack: its interval speaks it, bell or not', (
+      tester,
+    ) async {
+      final preview = _FakePreview();
+      final container = await _pump(
+        tester,
+        isTimer: true,
+        onStart: () {},
+        preview: preview,
+        packs: _MemoryPacks([
+          _pack('metta', 'Metta'),
+          _pack('breath', 'Breath'),
+        ]),
+      );
+      CueSettings settings() => container.read(cueSettingsProvider(_practice));
+      await _open(tester, 'intervalBell');
+      expect(voice, findsOneWidget);
+      // Off, then the packs by title, then Add.
+      final chips = tester
+          .widgetList<Text>(
+            find.descendant(of: voice, matching: find.byType(Text)),
+          )
+          .map((t) => t.data)
+          .toList();
+      expect(chips, containsAllInOrder(['Off', 'Breath', 'Metta', 'Add']));
+      expect(find.text('Voice volume'), findsNothing);
+
+      // The interval was off: choosing a voice starts one, every 5 minutes,
+      // and plays the pack's first line at the voice's volume.
+      expect(settings().hasTimerInterval, false);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('customize_voice_metta')),
+      );
+      await tester.tap(find.byKey(const ValueKey('customize_voice_metta')));
+      await tester.pumpAndSettle();
+      expect(settings().spokenPack, 'metta');
+      expect(settings().intervalMinutes, 5);
+      expect(preview.played.last, ('/packs/metta/metta-1.mp3', 0.6));
+      expect(find.text('Voice volume'), findsOneWidget);
+      await _drag(tester, 'Voice volume', 0.3);
+      expect(settings().spokenVolume, 0.3);
+
+      // The tile says both: the bell and the voice.
+      await _goBack(tester);
+      expect(_says(tester, 'intervalBell'), [
+        'Interval bell',
+        'Every 5 min',
+        'Session bell · Metta',
+      ]);
+
+      // With its bell off the voice keeps the interval, and turning the
+      // wheel does not bring the bell back.
+      await _open(tester, 'intervalBell');
+      await tester.tap(
+        find.descendant(of: find.byType(BellList), matching: find.text('Off')),
+      );
+      await tester.pumpAndSettle();
+      expect(settings().intervalSound, '');
+      await _turn(tester, 'Every', '10 min');
+      expect(settings().intervalSound, '');
+      expect(settings().intervalMinutes, 10);
+      await _goBack(tester);
+      expect(_says(tester, 'intervalBell'), [
+        'Interval bell',
+        'Every 10 min',
+        'Metta',
+      ]);
+
+      // Off again: no voice, and with no bell either, no interval.
+      await _open(tester, 'intervalBell');
+      await tester.tap(find.byKey(const ValueKey('customize_voice_off')));
+      await tester.pumpAndSettle();
+      expect(settings().spokenPack, '');
+      await _goBack(tester);
+      expect(_says(tester, 'intervalBell'), ['Interval bell', 'Off']);
+      await _unmount(tester);
+    });
+
+    testWidgets('Add brings a pack in from a file and chooses it', (
+      tester,
+    ) async {
+      final packs = _MemoryPacks([]);
+      final bytes = Uint8List.fromList(
+        utf8.encode(
+          jsonEncode(_pack('open-awareness', 'Open awareness').toJson()),
+        ),
+      );
+      final container = await _pump(
+        tester,
+        isTimer: true,
+        onStart: () {},
+        preview: _FakePreview(),
+        packs: packs,
+        packSource: _GivenSource(bytes),
+      );
+      await _open(tester, 'intervalBell');
+      final add = find.byKey(const ValueKey('customize_voice_add'));
+      await tester.ensureVisible(add);
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      expect(find.text('Open awareness'), findsOneWidget);
+      expect(
+        container.read(cueSettingsProvider(_practice)).spokenPack,
+        'open-awareness',
+      );
+      await _unmount(tester);
+    });
+
+    testWidgets('a file that is not a pack says so and changes nothing', (
+      tester,
+    ) async {
+      final container = await _pump(
+        tester,
+        isTimer: true,
+        onStart: () {},
+        packs: _MemoryPacks([]),
+        packSource: _GivenSource(
+          Uint8List.fromList(utf8.encode('{"format": "x"}')),
+        ),
+      );
+      await _open(tester, 'intervalBell');
+      final add = find.byKey(const ValueKey('customize_voice_add'));
+      await tester.ensureVisible(add);
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      expect(find.text("That file isn't a voice pack."), findsOneWidget);
+      expect(container.read(cueSettingsProvider(_practice)).spokenPack, '');
+      await _unmount(tester);
+    });
+
+    testWidgets('German and Spanish say Voice in their own words', (
+      tester,
+    ) async {
+      for (final (locale, word) in [
+        (const Locale('de'), 'Stimme'),
+        (const Locale('es'), 'Voz'),
+      ]) {
+        await _pump(tester, isTimer: true, onStart: () {}, locale: locale);
+        await _open(tester, 'intervalBell');
+        expect(
+          find.descendant(of: voice, matching: find.text(word)),
+          findsOneWidget,
+        );
+        await _goBack(tester);
+        await _unmount(tester);
+      }
     });
   });
 }
