@@ -21,10 +21,19 @@ class VoicePackException implements Exception {
 /// with each clip base64-encoded in its line's `data`. Adding a pack with an
 /// id already here replaces it.
 class VoicePackStore {
-  VoicePackStore({Future<Directory> Function()? directory})
-    : _directory = directory ?? _defaultDirectory;
+  VoicePackStore({
+    Future<Directory> Function()? directory,
+    Future<void> Function(Directory from, String to)? rename,
+  }) : _directory = directory ?? _defaultDirectory,
+       _rename = rename ?? _renameDirectory;
 
   final Future<Directory> Function() _directory;
+
+  /// Moves a folder; tests make it fail.
+  final Future<void> Function(Directory from, String to) _rename;
+
+  static Future<void> _renameDirectory(Directory from, String to) =>
+      from.rename(to);
 
   static const _manifest = 'manifest.json';
 
@@ -117,7 +126,9 @@ class VoicePackStore {
     );
 
     // Written beside the pack, then swapped in, so a failed write never
-    // leaves half a pack where a whole one was.
+    // leaves half a pack where a whole one was; the pack it replaces is
+    // kept aside until the new one is in its place, and put back if it
+    // cannot be.
     final root = await _directory();
     await root.create(recursive: true);
     final staging = Directory('${root.path}/.${pack.id}.incoming');
@@ -133,8 +144,25 @@ class VoicePackStore {
         '${staging.path}/$_manifest',
       ).writeAsString(jsonEncode(kept.toJson()), flush: true);
       final target = Directory('${root.path}/${pack.id}');
-      if (await target.exists()) await target.delete(recursive: true);
-      await staging.rename(target.path);
+      final previous = Directory('${root.path}/.${pack.id}.previous');
+      if (await previous.exists()) await previous.delete(recursive: true);
+      final replacing = await target.exists();
+      if (replacing) await _rename(target, previous.path);
+      try {
+        await _rename(staging, target.path);
+      } catch (_) {
+        if (replacing && !await target.exists()) {
+          await _rename(previous, target.path);
+        }
+        rethrow;
+      }
+      if (replacing) {
+        try {
+          await previous.delete(recursive: true);
+        } catch (_) {
+          // A hidden folder no list reads; the next add clears it.
+        }
+      }
     } catch (e) {
       if (await staging.exists()) await staging.delete(recursive: true);
       if (e is VoicePackException) rethrow;

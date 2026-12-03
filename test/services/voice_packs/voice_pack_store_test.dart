@@ -225,6 +225,33 @@ void main() {
     );
   });
 
+  test(
+    'a replacement that cannot be put in place keeps the old pack',
+    () async {
+      await store.install(bundle());
+      final failing = VoicePackStore(
+        directory: () async => dir,
+        rename: (from, to) async {
+          if (from.path.endsWith('.incoming')) {
+            throw const FileSystemException();
+          }
+          await from.rename(to);
+        },
+      );
+      await expectLater(
+        failing.install(bundle(title: 'Metta, new')),
+        throwsA(isA<VoicePackException>()),
+      );
+      expect((await store.all()).single.title, 'Metta');
+      expect(await store.linesFor('metta'), hasLength(3));
+      // Nothing is left beside it.
+      expect(
+        [await for (final e in dir.list()) e.path.split('/').last],
+        ['metta'],
+      );
+    },
+  );
+
   test('a pack not on the device has no lines', () async {
     expect(await store.linesFor('metta'), isEmpty);
     expect(await store.linesFor('../etc'), isEmpty);
