@@ -573,6 +573,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
               onAudition: (path, volume) => unawaited(
                 _preview.playFile(path, volume).catchError((Object _) {}),
               ),
+              onSilence: _silence,
             )
           : null,
     ),
@@ -1970,6 +1971,7 @@ class _VoiceSection extends ConsumerStatefulWidget {
     required this.settings,
     required this.onChanged,
     required this.onAudition,
+    required this.onSilence,
   });
 
   final CueSettings settings;
@@ -1977,6 +1979,9 @@ class _VoiceSection extends ConsumerStatefulWidget {
 
   /// Plays a clip at a volume, as choosing a bell rings it.
   final void Function(String path, double volume) onAudition;
+
+  /// Stops what is being auditioned, as choosing the bell list's Off does.
+  final VoidCallback onSilence;
 
   @override
   ConsumerState<_VoiceSection> createState() => _VoiceSectionState();
@@ -1992,8 +1997,10 @@ class _VoiceSectionState extends ConsumerState<_VoiceSection> {
       AppLocalizations.of(context) ??
       lookupAppLocalizations(const Locale('en'));
 
-  /// A voice needs an interval to speak at: choosing one with the interval
-  /// off turns it on, every 5 minutes, so the choice is heard.
+  /// A voice needs an interval to speak at. Choosing one when the interval
+  /// is off brings back the rhythm it remembers, as choosing a bell does
+  /// after the bell list's Off; with none remembered (the wheel's Off), it
+  /// starts at every 5 minutes, so the choice is heard.
   CueSettings _withPack(String id) {
     var next = _s.copyWith(spokenPack: id);
     if (id.isNotEmpty && !next.hasTimerInterval) {
@@ -2004,7 +2011,10 @@ class _VoiceSectionState extends ConsumerState<_VoiceSection> {
 
   Future<void> _choose(String id) async {
     widget.onChanged(_withPack(id));
-    if (id.isEmpty) return;
+    if (id.isEmpty) {
+      widget.onSilence();
+      return;
+    }
     // Heard as it is chosen, like a bell: the pack's first line.
     final lines = await ref.read(voicePackStoreProvider).linesFor(id);
     if (!mounted || lines.isEmpty) return;

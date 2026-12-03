@@ -2114,13 +2114,46 @@ void main() {
         'Metta',
       ]);
 
-      // Off again: no voice, and with no bell either, no interval.
+      // Off again: no voice, and with no bell either, no interval. Off
+      // silences a line being auditioned, as the bell list's Off does.
       await _open(tester, 'intervalBell');
+      final stops = preview.stops;
       await tester.tap(find.byKey(const ValueKey('customize_voice_off')));
       await tester.pumpAndSettle();
       expect(settings().spokenPack, '');
+      expect(preview.stops, stops + 1);
       await _goBack(tester);
       expect(_says(tester, 'intervalBell'), ['Interval bell', 'Off']);
+      await _unmount(tester);
+    });
+
+    testWidgets('a voice brings back the rhythm the interval remembers', (
+      tester,
+    ) async {
+      final container = await _pump(
+        tester,
+        isTimer: true,
+        onStart: () {},
+        preview: _FakePreview(),
+        packs: _MemoryPacks([_pack('metta', 'Metta')]),
+        // The bell list's Off: no bell, the rhythm kept.
+        prefsValues: {
+          'cues.v1.practice': jsonEncode(
+            const CueSettings(intervalSound: '', intervalMinutes: 10).toJson(),
+          ),
+        },
+      );
+      expect(_says(tester, 'intervalBell'), ['Interval bell', 'Off']);
+      await _open(tester, 'intervalBell');
+      final metta = find.byKey(const ValueKey('customize_voice_metta'));
+      await tester.ensureVisible(metta);
+      await tester.tap(metta);
+      await tester.pumpAndSettle();
+      final s = container.read(cueSettingsProvider(_practice));
+      expect(
+        (s.spokenPack, s.intervalMinutes, s.intervalSound),
+        ('metta', 10, ''),
+      );
       await _unmount(tester);
     });
 
