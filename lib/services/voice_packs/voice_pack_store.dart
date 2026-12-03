@@ -88,18 +88,16 @@ class VoicePackStore {
     } catch (_) {
       throw const VoicePackException('not JSON');
     }
-    final pack = VoicePack.tryParse(json);
-    if (pack == null || json is! Map) {
-      throw const VoicePackException('not a voice pack');
-    }
-    // Each kept line's clip, from the same line in the bundle.
+    final parsed = VoicePack.tryParseEntries(json);
+    if (parsed == null) throw const VoicePackException('not a voice pack');
+    final pack = parsed.pack;
+    // Each kept line's clip, from that line's own entry in the bundle.
     final data = <String, Uint8List>{};
-    for (final raw in json['lines'] as List) {
-      if (raw is! Map || raw['data'] is! String) continue;
-      final file = raw['file'];
-      if (file is! String || data.containsKey(file)) continue;
+    for (var i = 0; i < pack.lines.length; i++) {
+      final encoded = parsed.entries[i]['data'];
+      if (encoded is! String) continue;
       try {
-        data[file] = base64.decode(raw['data'] as String);
+        data[pack.lines[i].file] = base64.decode(encoded);
       } catch (_) {
         // A clip that does not decode leaves its line out below.
       }

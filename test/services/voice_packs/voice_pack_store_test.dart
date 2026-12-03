@@ -180,6 +180,51 @@ void main() {
     expect(await store.linesFor('metta'), ['${dir.path}/metta/ok.mp3']);
   });
 
+  test('a line takes its clip from its own entry, not a skipped one', () async {
+    await store.install(
+      bundle(
+        lines: [
+          // Skipped (too long), but names the same file as the next line.
+          {
+            'id': 'long',
+            'text': 'Far too long for a cue.',
+            'file': 'x.mp3',
+            'duration': 40,
+            'data': base64.encode([9, 9, 9]),
+          },
+          {
+            'id': 'short',
+            'text': 'And back.',
+            'file': 'x.mp3',
+            'duration': 1,
+            'data': base64.encode([1, 2]),
+          },
+        ],
+      ),
+    );
+    expect(await File('${dir.path}/metta/x.mp3').readAsBytes(), [1, 2]);
+  });
+
+  test('a duplicate line claims neither its id nor its file', () {
+    final pack = VoicePack.tryParse(
+      jsonDecode(
+        utf8.decode(
+          bundle(
+            lines: [
+              {'id': 'a', 'text': 'A.', 'file': 'a.mp3'},
+              {'id': 'b', 'text': 'Same file as a.', 'file': 'a.mp3'},
+              {'id': 'b', 'text': 'B.', 'file': 'b.mp3'},
+            ],
+          ),
+        ),
+      ),
+    )!;
+    expect(
+      [for (final l in pack.lines) (l.id, l.file)],
+      [('a', 'a.mp3'), ('b', 'b.mp3')],
+    );
+  });
+
   test('a pack not on the device has no lines', () async {
     expect(await store.linesFor('metta'), isEmpty);
     expect(await store.linesFor('../etc'), isEmpty);

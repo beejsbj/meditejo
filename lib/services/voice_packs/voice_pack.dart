@@ -92,7 +92,14 @@ class VoicePack {
   /// The pack [json] describes, or null when it is not one this app can
   /// play: another format, a newer version, an unsafe id or file name, or no
   /// line left once the unusable ones are skipped.
-  static VoicePack? tryParse(Object? json) {
+  static VoicePack? tryParse(Object? json) => tryParseEntries(json)?.pack;
+
+  /// [tryParse], with the manifest entry each kept line was read from
+  /// ([entries] runs beside the pack's lines), so a line's clip is taken
+  /// from its own entry and never from a skipped one that named the same
+  /// file.
+  static ({VoicePack pack, List<Map<Object?, Object?>> entries})?
+  tryParseEntries(Object? json) {
     if (json is! Map) return null;
     if (json['format'] != format) return null;
     final v = json['version'];
@@ -106,19 +113,28 @@ class VoicePack {
     final seenIds = <String>{};
     final seenFiles = <String>{};
     final lines = <VoiceLine>[];
+    final entries = <Map<Object?, Object?>>[];
     for (final raw in rawLines) {
       final line = _line(raw);
       if (line == null) continue;
-      if (!seenIds.add(line.id) || !seenFiles.add(line.file)) continue;
+      // The first line to use an id or a file keeps it; a duplicate claims
+      // neither, so a later line it clashed with on one of them still fits.
+      if (seenIds.contains(line.id) || seenFiles.contains(line.file)) continue;
+      seenIds.add(line.id);
+      seenFiles.add(line.file);
       lines.add(line);
+      entries.add(raw as Map<Object?, Object?>);
     }
     if (lines.isEmpty) return null;
     final voice = json['voice'];
-    return VoicePack(
-      id: id,
-      title: title.trim(),
-      voice: voice is String ? voice.trim() : '',
-      lines: List.unmodifiable(lines),
+    return (
+      pack: VoicePack(
+        id: id,
+        title: title.trim(),
+        voice: voice is String ? voice.trim() : '',
+        lines: List.unmodifiable(lines),
+      ),
+      entries: List.unmodifiable(entries),
     );
   }
 
