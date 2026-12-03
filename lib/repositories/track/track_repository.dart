@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:medito/constants/strings/shared_preference_constants.dart';
 import 'package:medito/models/track/track.dart';
 import 'package:medito/providers/dharma_seed/dharma_seed_providers.dart';
+import 'package:medito/providers/player/playback_source.dart';
 import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
 import 'package:medito/services/content/content_source.dart';
 import 'package:medito/services/local_catalogue.dart';
@@ -43,7 +44,7 @@ class TrackRepositoryImpl extends TrackRepository {
       if (e is! CatalogueEntryUnavailable && e is! YoutubeUnavailableError) {
         rethrow;
       }
-      // Saved favourites resolve by ID too. Keep downloaded metadata usable
+      // Pinned sessions resolve by ID too. Keep downloaded metadata usable
       // when its source catalogue is empty or no longer carries the track.
       final downloads = await fetchTrackFromPreference();
       for (final track in downloads) {
@@ -118,9 +119,12 @@ TrackRepository trackRepository(Ref ref) {
   );
 }
 
-/// A resolved YouTube URL is valid only in memory. Downloads retain their
-/// stable file IDs; the existing downloader finds local audio by those IDs.
-Track withoutYoutubeStream(Track track) => !track.id.startsWith('yt-video-')
+/// A resolved stream address is valid only in memory: a YouTube one expires
+/// and an Audiobookshelf one carries the server key, which plain preferences
+/// must not hold. Downloads retain their stable file IDs; the existing
+/// downloader finds local audio by those IDs.
+Track withoutYoutubeStream(Track track) =>
+    !(track.id.startsWith('yt-video-') || needsFreshAddress(track.id))
     ? track
     : track.copyWith(
         voices: [

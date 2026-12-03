@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/exceptions/app_error.dart';
 import 'package:medito/models/player/playback_request.dart';
 import 'package:medito/models/track/track.dart';
+import 'package:medito/providers/meditation/download_track_provider.dart';
 import 'package:medito/providers/player/playback_source.dart';
 
 PlaybackRequest _request(String trackId) => PlaybackRequest(
@@ -120,5 +121,61 @@ void main() {
       resolve: (_) => throw PlatformException(code: 'unexpected'),
     );
     expect(source, 'https://www.youtube.com/watch?v=aaaaaaaaaaa');
+  });
+
+  group('Audiobookshelf', () {
+    const session = 'abs-t-item-1-101';
+    Track fresh(String id) => _resolved(id).copyWith(
+      voices: [
+        TrackVoice(
+          audioFiles: [
+            TrackAudioFile(
+              id: id,
+              path: 'https://shelf.example.test/api/items/item-1/file/101?token=NEW',
+              duration: 1,
+            ),
+          ],
+        ),
+      ],
+    );
+
+    test('a session not downloaded gets a fresh address', () async {
+      final source = await playbackSource(
+        _request(session),
+        downloadPath: null,
+        resolve: (id) async => fresh(id),
+      );
+      expect(source, endsWith('token=NEW'));
+    });
+
+    test('a downloaded session plays its file', () async {
+      final source = await playbackSource(
+        _request(session),
+        downloadPath: '/data/x.mp3',
+        resolve: (_) => throw StateError('not asked'),
+      );
+      expect(source, '/data/x.mp3');
+    });
+
+    test('when it cannot be resolved, the request address is used', () async {
+      final source = await playbackSource(
+        _request(session),
+        downloadPath: null,
+        resolve: (_) => throw StateError('no server'),
+      );
+      expect(source, 'https://www.youtube.com/watch?v=aaaaaaaaaaa');
+    });
+  });
+
+  test('the downloads list keeps addresses without their token', () {
+    expect(
+      withoutAccessToken('https://s.test/api/items/i/file/1?token=SECRET'),
+      'https://s.test/api/items/i/file/1',
+    );
+    expect(
+      withoutAccessToken('https://s.test/a?x=1&token=SECRET'),
+      'https://s.test/a?x=1',
+    );
+    expect(withoutAccessToken('/data/file.mp3'), '/data/file.mp3');
   });
 }

@@ -25,6 +25,13 @@ void main() {
       expect('<redacted>'.allMatches(out), hasLength(2));
     });
 
+    test('an address carrying a token keeps only its host', () {
+      final out = redactSignedUrls(
+        'Will use path: https://shelf.example.test/api/items/i/file/1?token=SECRET',
+      );
+      expect(out, 'Will use path: https://shelf.example.test/<redacted>');
+    });
+
     test('a videoplayback path is signed on any host', () {
       expect(
         redactSignedUrls('https://www.youtube.com/videoplayback?sig=SECRET'),
@@ -72,7 +79,7 @@ void main() {
     test('ordinary addresses and plain text are untouched', () {
       const text =
           'Opened https://www.youtube.com/watch?v=aaaaaaaaaaa, '
-          'https://example.org/a.mp3?token=1 and no network';
+          'https://example.org/a.mp3?t=1 and no network';
       expect(redactSignedUrls(text), text);
     });
   });

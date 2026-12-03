@@ -66,6 +66,7 @@ dependencies:
   drift: ^2.31.0
   drift_flutter: ^0.2.8
   http: ^1.6.0
+  flutter_secure_storage: ^10.2.0
   xml: ^6.6.1
   crypto: ^3.0.7
   file_picker: ^11.0.3
@@ -99,6 +100,7 @@ flutter:
     - assets/sounds/
     - assets/art/
     - assets/dharma_seed/
+    - assets/dhammatalks/
     - assets/categories/
     - assets/
     - assets/images/

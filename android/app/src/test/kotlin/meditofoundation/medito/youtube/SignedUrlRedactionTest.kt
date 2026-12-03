@@ -65,6 +65,34 @@ class SignedUrlRedactionTest {
     }
 
     @Test
+    fun anAddressCarryingATokenKeepsOnlyItsHost() {
+        assertEquals(
+            "Source error for https://abs.example.test/<redacted> after 3 tries",
+            SignedUrlRedaction.redact(
+                "Source error for https://abs.example.test/api/items/i/file/1?token=test-key after 3 tries",
+            ),
+        )
+    }
+
+    @Test
+    fun aTokenAfterOtherParametersOrInCapitalsIsRedactedToo() {
+        for (text in listOf(
+            "https://abs.example.test:13378/a?x=1&token=test-key",
+            "https://abs.example.test/a?Token=test-key",
+        )) {
+            val out = SignedUrlRedaction.redact("uri = $text")
+            assertFalse(out, out.contains("test-key"))
+            assertEquals(1, Regex("<redacted>").findAll(out).count())
+        }
+    }
+
+    @Test
+    fun aQueryParameterThatOnlyEndsInTokenIsLeftAlone() {
+        val text = "https://example.org/a?csrf_token=1 and https://example.org/b?tokens=2"
+        assertEquals(text, SignedUrlRedaction.redact(text))
+    }
+
+    @Test
     fun ordinaryAddressesAreLeftAlone() {
         val text = "Fetched https://www.youtube.com/watch?v=aaaaaaaaaaa and https://example.org/a.mp3?x=1"
         assertEquals(text, SignedUrlRedaction.redact(text))

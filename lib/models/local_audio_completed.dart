@@ -19,6 +19,13 @@ class LocalAudioCompleted {
   /// recorded.
   final int? durationMs;
 
+  /// Real time, in milliseconds: the recording length at the speeds it was
+  /// heard at (pauses do not count): a 60-minute talk heard at 2x is 30
+  /// minutes here and 60 in [durationMs]. Recorded from the release that added per-kind speed
+  /// onwards; null on older entries and on timers and manual entries, which
+  /// read as [durationMs] (see [realOrDurationMs]). Never back-filled.
+  final int? realMs;
+
   /// `practice` or `talks` ([kindPractice], [kindTalks]); null when unknown.
   final String? kind;
 
@@ -27,16 +34,29 @@ class LocalAudioCompleted {
   final String? courseId;
   final String? courseTitle;
 
+  /// The session's own title, for history imported from another app (see
+  /// `history_import.dart`), whose ids the catalogue cannot look up. Null for
+  /// sessions sat in this app.
+  final String? title;
+
   static const kindPractice = 'practice';
   static const kindTalks = 'talks';
+
+  /// Real time if it was recorded, else the recorded length (an older entry,
+  /// a timer, a manual entry: their real time is their length). Before
+  /// per-kind speed, recordings were 1x unless slowed to 0.6x-0.9x, which the
+  /// history cannot tell: those read a little short here.
+  int? get realOrDurationMs => realMs ?? durationMs;
 
   LocalAudioCompleted({
     required this.timestamp,
     required this.id,
     this.durationMs,
+    this.realMs,
     this.kind,
     this.courseId,
     this.courseTitle,
+    this.title,
   });
 
   factory LocalAudioCompleted.fromJson(Map<String, dynamic> json) =>
@@ -62,17 +82,21 @@ class LocalAudioCompleted {
     int? timestamp,
     String? id,
     int? durationMs,
+    int? realMs,
     String? kind,
     String? courseId,
     String? courseTitle,
+    String? title,
   }) {
     return LocalAudioCompleted(
       timestamp: timestamp ?? this.timestamp,
       id: id ?? this.id,
       durationMs: durationMs ?? this.durationMs,
+      realMs: realMs ?? this.realMs,
       kind: kind ?? this.kind,
       courseId: courseId ?? this.courseId,
       courseTitle: courseTitle ?? this.courseTitle,
+      title: title ?? this.title,
     );
   }
 }

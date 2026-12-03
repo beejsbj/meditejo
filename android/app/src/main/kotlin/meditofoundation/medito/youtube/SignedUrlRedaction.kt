@@ -5,15 +5,18 @@ import java.net.URI
 import java.util.Locale
 
 /**
- * Keeps signed YouTube stream addresses out of logcat. Such an address works
- * for anyone who holds it until it expires, and `adb logcat` is shared in bug
- * reports. Only the host survives, so a log still says which server failed.
+ * Keeps signed YouTube stream addresses, and any address carrying an access
+ * `token` (an Audiobookshelf stream), out of logcat. Such an address works
+ * for anyone who holds it until it expires or is revoked, and `adb logcat` is
+ * shared in bug reports. Only the host survives, so a log still says which
+ * server failed. Mirrors `lib/utils/signed_url_redaction.dart`.
  */
 object SignedUrlRedaction {
     // Up to whitespace, a quote or the marker's own `<`: a signed address may hold
     // `)` and `]`, and stopping at one would leave the rest of it in the log.
     private val url = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
     private const val MARKER = "<redacted>"
+    private val token = Regex("""(^|[?&])token=""", RegexOption.IGNORE_CASE)
 
     fun redact(text: String): String = url.replace(text) { match ->
         when {
@@ -29,16 +32,20 @@ object SignedUrlRedaction {
 
     private fun looksSigned(address: String): Boolean =
         address.contains("googlevideo.com", ignoreCase = true) ||
-            address.contains("/videoplayback", ignoreCase = true)
+            address.contains("/videoplayback", ignoreCase = true) ||
+            token.containsMatchIn(address)
 
-    /** A stream address: a googlevideo.com host, or a youtube.com `/videoplayback` path. */
+    /**
+     * A stream address: a googlevideo.com host, a youtube.com `/videoplayback`
+     * path, or a `token` in the query.
+     */
     internal fun isSigned(address: String): Boolean {
         val uri = try { URI(address) } catch (e: Exception) { null }
         val host = uri?.host?.lowercase(Locale.ROOT)
-            ?: return address.contains("googlevideo.com", ignoreCase = true) ||
-                address.contains("/videoplayback", ignoreCase = true)
+            ?: return looksSigned(address)
         return host == "googlevideo.com" || host.endsWith(".googlevideo.com") ||
-            (uri.path ?: "").startsWith("/videoplayback")
+            (uri.path ?: "").startsWith("/videoplayback") ||
+            token.containsMatchIn(uri.rawQuery ?: "")
     }
 
     private fun hostOf(address: String): String? =

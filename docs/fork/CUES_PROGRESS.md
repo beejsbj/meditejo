@@ -24,7 +24,7 @@ Branch `fork/cues`, PR https://github.com/beejsbj/meditejo/pull/14.
 - Code commit `a1d5cfcf`: analyze clean; 78 affected tests in 14 serial files;
   all 1,071 Flutter tests passed. Hosted native gate: 83 passed, including
   26 cue maths/listening tests, with zero failures or errors.
-- Signed APK: `/home/admin/.local/share/meditejo/apk/meditejo-cues-a1d5cfcf.apk`
+- Signed APK: `meditejo-cues-a1d5cfcf.apk`
   (62,559,665 bytes). The build receipt verifies the code commit and pinned
   signing certificate; all six cue WAV/NOTICE entries match the sources
   byte-for-byte. Final workflow: https://github.com/beejsbj/meditejo/actions/runs/39313709640.
