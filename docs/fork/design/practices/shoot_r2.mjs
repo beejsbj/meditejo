@@ -6,7 +6,7 @@
 // Calm still frames by default; --anim freezes the moving figures at t.
 import { mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-const PW = process.env.PLAYWRIGHT || '/home/admin/.t3/worktrees/T3code/sync-upstream-2026-10-19/node_modules/.pnpm/playwright@1.60.0/node_modules/playwright/index.mjs';
+const PW = process.env.PLAYWRIGHT || 'playwright'; // set PLAYWRIGHT to a path if it isn't resolvable here
 const { chromium } = await import(PW);
 const args = process.argv.slice(2), flags = args.filter((a) => a.startsWith('--')), [page, out, ...only] = args.filter((a) => !a.startsWith('--'));
 const t = Number((flags.find((f) => f.startsWith('--t=')) || '--t=4').slice(4)), anim = flags.includes('--anim');

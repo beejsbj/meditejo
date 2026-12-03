@@ -3,7 +3,7 @@
 // A pop (a phase wrapping while visible) shows as a ratio far above the rest.
 //   node check_r2.mjs <page.html>
 import { pathToFileURL } from 'node:url';
-const PW = process.env.PLAYWRIGHT || '/home/admin/.t3/worktrees/T3code/sync-upstream-2026-10-19/node_modules/.pnpm/playwright@1.60.0/node_modules/playwright/index.mjs';
+const PW = process.env.PLAYWRIGHT || 'playwright'; // set PLAYWRIGHT to a path if it isn't resolvable here
 const { chromium } = await import(PW);
 const b = await chromium.launch({ headless: true, executablePath: process.env.CHROME || '/usr/bin/google-chrome' });
 const p = await b.newPage();
