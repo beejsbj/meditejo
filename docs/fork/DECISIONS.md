@@ -1902,3 +1902,21 @@ From Burooj's 14 Nov walkthrough (issue comment 6882875033) and his listening no
 
 - **Art and categories for the new items.** The four Dharma Seed starters and the two first YouTube courses have frozen curated art (`assets/art/curated_art.json`) and hand-picked categories. The three new items show their YouTube thumbnail (the single shows one after its first look) and no category. Curating them needs the art tool and a read of their contents. That is a follow-up if Burooj wants them to match.
 - **Needs the phone:** on Burooj's installed build, updating should put the three items at the top of the library once, with nothing doubled. Opening the single should play practice #1 and fill in its length and picture. Vervaeke's lessons should show no schedule in the course list, the player, Continue or search.
+
+## 2026-12-02 (staging lands on develop)
+
+- **One merge, by a merge commit:** #160 merged `staging` into `develop` as `6b8d1ee1`. Afterwards `develop`'s tree equals `staging`'s. GitHub marked the PRs whose heads were inside `staging` as merged: #49, #51, #57, #107, #108, #111, #113, #115, #117, #120, #121 and #161. The stacked #117, #120 and #121 were retargeted to `develop` first, so this would happen. The plan and its log are in #157.
+- **Added to `staging` first:**
+  - history import (#159);
+  - Audiobookshelf (#158);
+  - the UX-pass docs (#127);
+  - the guided-sessions research (#94);
+  - the 9 Nov agent briefs, kept but marked superseded (#137);
+  - a scrub of local machine paths (#164).
+
+  #102, a course-page golden spike that predates the course-page redesign, and its handoff issue #136 were closed.
+- **Reviewed where no PR review had looked:** the integration merges, the 10–11 Nov `staging` commits, the preset migration and the six pass-4 slices. There were three independent reviews (Claude Opus, Claude Sonnet, Gemini) and none found a blocker. The preset migration was checked by two of them and keeps saved mixes, Home tiles and preset choices on upgrade. The minor findings are in #165. The two places a signed Audiobookshelf URL could still show or be logged are in #162.
+- **No separate phone check of the `staging` build:** Burooj's call, to test `develop` directly. The build self-checked on the emulator bench (`59d36a1d`) has the same app code as `develop`; only docs differ.
+- **`staging` stays as the test branch.** It is updated from `develop` by merge and never force-pushed. Sixty branches whose heads are inside `develop` were deleted. #157 lists each with its head, so any one can be restored. Branches with work not in `develop` were kept.
+- **Android backup stays on (Burooj, 2 Dec).** `android:allowBackup="false"` sits on the main `<activity>` in `AndroidManifest.xml`. Android reads that attribute only on `<application>`, so the default applies and Android's device backup includes the app's local data. Burooj chose to keep backup on and leave the attribute where it is. Moving it to `<application>` would turn backup off.
+- **Not a release.** 0.1.5 is unpublished until Burooj gives the go-ahead.
