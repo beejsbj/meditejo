@@ -1180,6 +1180,7 @@
   "customizeVoiceAddPack": "Añadir un paquete de voz",
   "customizeVoiceAddFailed": "Ese archivo no es un paquete de voz.",
   "customizeVoiceVolume": "Volumen de la voz",
+  "customizeVoiceMissing": "Falta el paquete",
   "customizeLengthCountsUp": "Cuenta hacia arriba",
   "customizeShowBeforeSession": "Mostrar antes de cada sesión",
   "playerAutoplay": "Reproducción automática",

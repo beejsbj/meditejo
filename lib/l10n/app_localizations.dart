@@ -5104,6 +5104,12 @@ abstract class AppLocalizations {
   /// **'Voice volume'**
   String get customizeVoiceVolume;
 
+  /// Customize › Interval bell: the voice chosen is a pack that is not on this phone
+  ///
+  /// In en, this message translates to:
+  /// **'Pack missing'**
+  String get customizeVoiceMissing;
+
   /// Customize: under the timer dial when it rests on ∞, where a countdown shows when it finishes
   ///
   /// In en, this message translates to:

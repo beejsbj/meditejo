@@ -1137,14 +1137,17 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
   bool _intervalOn(CueSettings s) =>
       widget.isTimer ? s.hasTimerInterval : s.hasIntervalBell;
 
-  /// The voice pack a timer sit speaks from, when it is on this device.
-  VoicePack? _voicePack(CueSettings s) {
+  /// What a timer sit's voice is called on the tile: its pack's title, or
+  /// that the pack is not on this phone; null for no voice (or before the
+  /// packs have been read).
+  String? _voiceName(CueSettings s) {
     if (!widget.isTimer || !s.hasSpoken) return null;
-    final packs = ref.watch(voicePacksProvider).value ?? const <VoicePack>[];
+    final packs = ref.watch(voicePacksProvider).value;
+    if (packs == null) return null;
     for (final pack in packs) {
-      if (pack.id == s.spokenPack) return pack;
+      if (pack.id == s.spokenPack) return pack.title;
     }
-    return null;
+    return _l10n.customizeVoiceMissing;
   }
 
   /// The Interval tile's second line: its bell, and a timer's voice
@@ -1153,7 +1156,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
     if (!_intervalOn(s)) return null;
     final parts = [
       if (s.intervalSound.isNotEmpty) _bellName(s.intervalSound),
-      ?_voicePack(s)?.title,
+      ?_voiceName(s),
     ];
     return parts.isEmpty ? null : parts.join(' · ');
   }
@@ -2049,8 +2052,13 @@ class _VoiceSectionState extends ConsumerState<_VoiceSection> {
     final l10n = _l10n;
     final scheme = Theme.of(context).colorScheme;
     final type = context.typography;
-    final packs = ref.watch(voicePacksProvider).value ?? const <VoicePack>[];
+    final loaded = ref.watch(voicePacksProvider);
+    final packs = loaded.value ?? const <VoicePack>[];
     final chosen = packs.any((p) => p.id == _s.spokenPack) ? _s.spokenPack : '';
+    // Chosen, but not on this phone (a preset from another, or a pack since
+    // gone): it says so, rather than reading as Off while it still keeps
+    // the interval.
+    final missing = loaded.hasValue && _s.hasSpoken && chosen.isEmpty;
     return Column(
       key: const ValueKey('customize_voice'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2070,9 +2078,16 @@ class _VoiceSectionState extends ConsumerState<_VoiceSection> {
             ChoiceChip(
               key: const ValueKey('customize_voice_off'),
               label: Text(l10n.customizeOff),
-              selected: chosen.isEmpty,
+              selected: !_s.hasSpoken,
               onSelected: (_) => _choose(''),
             ),
+            if (missing)
+              ChoiceChip(
+                key: const ValueKey('customize_voice_missing'),
+                label: Text(l10n.customizeVoiceMissing),
+                selected: true,
+                onSelected: null,
+              ),
             for (final pack in packs)
               ChoiceChip(
                 key: ValueKey('customize_voice_${pack.id}'),

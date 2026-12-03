@@ -3300,6 +3300,10 @@
   "@customizeVoiceVolume": {
     "description": "Customize › Interval bell › Voice: the slider for how loud the spoken lines play"
   },
+  "customizeVoiceMissing": "Pack missing",
+  "@customizeVoiceMissing": {
+    "description": "Customize › Interval bell: the voice chosen is a pack that is not on this phone"
+  },
   "customizeLengthCountsUp": "Counts up",
   "@customizeLengthCountsUp": {
     "description": "Customize: under the timer dial when it rests on ∞, where a countdown shows when it finishes"

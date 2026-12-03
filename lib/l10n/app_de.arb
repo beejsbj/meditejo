@@ -1309,6 +1309,7 @@
   "customizeVoiceAddPack": "Stimmpaket hinzufügen",
   "customizeVoiceAddFailed": "Diese Datei ist kein Stimmpaket.",
   "customizeVoiceVolume": "Lautstärke der Stimme",
+  "customizeVoiceMissing": "Paket fehlt",
   "customizeLengthCountsUp": "Zählt hoch",
   "customizeShowBeforeSession": "Vor jeder Sitzung anzeigen",
   "playerAutoplay": "Automatisch weiter",

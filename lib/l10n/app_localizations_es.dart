@@ -2946,6 +2946,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get customizeVoiceVolume => 'Volumen de la voz';
 
   @override
+  String get customizeVoiceMissing => 'Falta el paquete';
+
+  @override
   String get customizeLengthCountsUp => 'Cuenta hacia arriba';
 
   @override

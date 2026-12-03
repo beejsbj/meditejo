@@ -2157,6 +2157,37 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('a pack not on this phone says so, never Off', (tester) async {
+      await _pump(
+        tester,
+        isTimer: true,
+        onStart: () {},
+        packs: _MemoryPacks([_pack('metta', 'Metta')]),
+        prefsValues: {
+          'cues.v1.practice': jsonEncode(
+            const CueSettings(
+              intervalSound: '',
+              intervalMinutes: 5,
+              spokenPack: 'gone',
+            ).toJson(),
+          ),
+        },
+      );
+      await tester.pumpAndSettle();
+      expect(_says(tester, 'intervalBell'), [
+        'Interval bell',
+        'Every 5 min',
+        'Pack missing',
+      ]);
+      await _open(tester, 'intervalBell');
+      bool selected(String key) =>
+          tester.widget<ChoiceChip>(find.byKey(ValueKey(key))).selected;
+      expect(selected('customize_voice_missing'), true);
+      expect(selected('customize_voice_off'), false);
+      expect(selected('customize_voice_metta'), false);
+      await _unmount(tester);
+    });
+
     testWidgets('Add brings a pack in from a file and chooses it', (
       tester,
     ) async {
