@@ -114,7 +114,8 @@ class PresetWords {
       if (s.endSound.isNotEmpty && s.endSound != s.startSound)
         bellName(s.endSound),
     ];
-    final interval = !s.hasIntervalBell
+    // A voice alone keeps the interval (#153).
+    final interval = !s.hasTimerInterval
         ? null
         : s.intervalHalfway
         ? l10n.customizeBellsHalfway

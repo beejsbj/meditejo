@@ -76,6 +76,13 @@ internal class CueSoundBank(private val context: Context) {
         return pool.play(entry.soundId, v, v, 1, 0, 1f) != 0
     }
 
+    /** Frees [asset]'s decoded sound: a spoken line once it has been said. */
+    fun unload(asset: String) {
+        val entry = entries.remove(asset) ?: return
+        byId.remove(entry.soundId)
+        try { pool.unload(entry.soundId) } catch (_: Exception) {}
+    }
+
     /** Length of the sound, for holding the service open until the last bell has rung out. */
     fun tailMs(asset: String?): Long = asset?.let { entries[it]?.tailMs } ?: 0L
 

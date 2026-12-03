@@ -42,6 +42,12 @@ const cuePulseSounds = <String, String>{
 /// the player offers them; anything else stored reads as none.
 const cueInterludeSeconds = [0, 5, 10, 30];
 
+/// How loud a voice pack's lines play when nothing else is chosen. The packs
+/// are levelled to -19 LUFS, like the guided sessions' speech: at 60% a
+/// line's loudest moments sit a few dB under a bell at its default volume,
+/// and well over a soundscape.
+const cueDefaultSpokenVolume = 0.6;
+
 /// A small versioned JSON value; no generated model or database migration.
 class CueSettings {
   const CueSettings({
@@ -68,6 +74,8 @@ class CueSettings {
     this.autoplay = false,
     this.interludeSeconds = 0,
     this.hideBeforePractice = false,
+    this.spokenPack = '',
+    this.spokenVolume = cueDefaultSpokenVolume,
   });
 
   /// The stored format. Unversioned values are read as version 1; a value
@@ -101,6 +109,24 @@ class CueSettings {
   /// The interval bell rings at all: halfway, or every N minutes.
   bool get hasIntervalBell =>
       intervalSound.isNotEmpty && (intervalHalfway || intervalMinutes > 0);
+
+  /// Voice (#153): the id of the voice pack whose lines a timer sit plays,
+  /// one at each interval, or empty for none. Timer sits only: a recording
+  /// already has a voice, so a recording's session ignores it. A pack that
+  /// is no longer on the device plays nothing.
+  final String spokenPack;
+
+  /// How loud the voice pack's lines play, 0..1.
+  final double spokenVolume;
+
+  bool get hasSpoken => spokenPack.isNotEmpty;
+
+  /// The interval comes at all in a timer sit: halfway or every N minutes,
+  /// with a bell, a voice or both to fill it. (A recording has only the
+  /// bell: [hasIntervalBell].)
+  bool get hasTimerInterval =>
+      (intervalSound.isNotEmpty || hasSpoken) &&
+      (intervalHalfway || intervalMinutes > 0);
   final String pulseSound;
   final double pulseBpm, pulseEndBpm, pulseVolume, bellVolume;
   final int pulseRampMinutes;
@@ -158,6 +184,8 @@ class CueSettings {
     bool? autoplay,
     int? interludeSeconds,
     bool? hideBeforePractice,
+    String? spokenPack,
+    double? spokenVolume,
   }) => CueSettings.fromJson({
     ...toJson(),
     'durationMinutes': durationMinutes ?? this.durationMinutes,
@@ -183,6 +211,8 @@ class CueSettings {
     'autoplay': autoplay ?? this.autoplay,
     'interludeSeconds': interludeSeconds ?? this.interludeSeconds,
     'hideBeforePractice': hideBeforePractice ?? this.hideBeforePractice,
+    'spokenPack': spokenPack ?? this.spokenPack,
+    'spokenVolume': spokenVolume ?? this.spokenVolume,
   });
 
   Map<String, Object?> toJson() => {
@@ -210,6 +240,8 @@ class CueSettings {
     'autoplay': autoplay,
     'interludeSeconds': interludeSeconds,
     'hideBeforePractice': hideBeforePractice,
+    'spokenPack': spokenPack,
+    'spokenVolume': spokenVolume,
   };
 
   factory CueSettings.fromJson(
@@ -312,8 +344,17 @@ class CueSettings {
       autoplay: flag('autoplay', false),
       interludeSeconds: cueInterludeSeconds.contains(interlude) ? interlude : 0,
       hideBeforePractice: flag('hideBeforePractice', false),
+      // A pack's id names its folder; anything else is no pack.
+      spokenPack:
+          json['spokenPack'] is String &&
+              _spokenPackId.hasMatch(json['spokenPack'] as String)
+          ? json['spokenPack'] as String
+          : '',
+      spokenVolume: number('spokenVolume', cueDefaultSpokenVolume, 0, 1),
     );
   }
+
+  static final _spokenPackId = RegExp(r'^[a-z0-9][a-z0-9-]{0,63}$');
 
   static CueSettings decode(String? value, CueKind kind) {
     try {
@@ -373,6 +414,9 @@ class CueSettings {
     'endSound': endSound.isEmpty ? null : endSound,
     'intervalSound': intervalSound.isEmpty ? null : intervalSound,
     'pulseSound': pulseSound.isEmpty ? null : pulseSound,
+    // The lines themselves (files, in this sit's order) are added by
+    // NativeCueController; a recording has none.
+    'spokenPack': isTimer && hasSpoken ? spokenPack : null,
   };
 }
 

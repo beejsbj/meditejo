@@ -172,6 +172,45 @@ class CueMathTest {
         assertFalse(CueConfig.fromMap(emptyMap<String, Any?>()).autoplay)
     }
 
+    // ---- Voice (#153) --------------------------------------------------------
+
+    @Test fun aVoiceFillsTheIntervalOfATimerSitOnly() {
+        val lines = listOf("/data/p/a.mp3", "/data/p/b.mp3")
+        // No bell: the voice alone keeps the interval, and the halfway one.
+        val voiceOnly = CueConfig.fromMap(mapOf("isTimer" to true, "intervalMinutes" to 5, "spokenLines" to lines, "spokenVolume" to 7))
+        assertTrue(voiceOnly.hasSpoken); assertTrue(voiceOnly.hasInterval)
+        assertEquals(1.0, voiceOnly.spokenVolume, 0.0)
+        assertTrue(CueConfig.fromMap(mapOf("isTimer" to true, "intervalHalfway" to true, "spokenLines" to lines)).hasHalfway)
+        // A recording never speaks them, so without a bell it has no interval.
+        val recording = CueConfig.fromMap(mapOf("intervalMinutes" to 5, "spokenLines" to lines))
+        assertFalse(recording.hasSpoken); assertFalse(recording.hasInterval)
+        // Junk in the list is dropped; an empty list is no voice.
+        assertEquals(listOf("/a.mp3"), CueConfig.fromMap(mapOf("spokenLines" to listOf("/a.mp3", 3, "", null))).spokenLines)
+        assertFalse(CueConfig.fromMap(mapOf("isTimer" to true, "intervalMinutes" to 5)).hasInterval)
+    }
+
+    @Test fun aLineFollowsItsBellAndNeverStartsInTheLastMinute() {
+        assertEquals(304_000.0, CueMath.spokenAt(300_000.0, bellRang = true), 0.0)
+        assertEquals(300_000.0, CueMath.spokenAt(300_000.0, bellRang = false), 0.0)
+        val end = 600_000.0
+        assertTrue(CueMath.spokenAllowed(end - 60_000.0, end))
+        assertFalse(CueMath.spokenAllowed(end - 59_999.0, end))
+        assertTrue(CueMath.spokenAllowed(10_000_000.0, null)) // open-ended: no end to keep quiet before
+    }
+
+    @Test fun noLineIsSpokenTwiceEvenAfterAReshuffle() {
+        val played = HashSet<String>()
+        val first = listOf("a", "b", "c")
+        var cursor = 0
+        repeat(2) { val i = CueMath.nextSpoken(first, played, cursor); played.add(first[i]); cursor = i + 1 }
+        assertEquals(setOf("a", "b"), played)
+        // A mid-sit edit sends the lines in another order: it is read from the start, skipping what was said.
+        val again = listOf("b", "a", "c")
+        assertEquals(2, CueMath.nextSpoken(again, played, 0))
+        played.add("c")
+        assertEquals(-1, CueMath.nextSpoken(again, played, 0))
+    }
+
     @Test fun configTakesBothKindsOfSilenceUpTo120Minutes() {
         // Silence after the audio and rest in the pauses arrive as one sum.
         assertEquals(90 * 60_000L, CueConfig.fromMap(mapOf("extendMinutes" to 90)).extensionMs)
