@@ -77,7 +77,10 @@ void main() {
     });
 
     test('a build-time override replaces the base, slash or not', () {
-      for (final base in ['http://host:8080/audio', 'http://host:8080/audio/']) {
+      for (final base in [
+        'http://host:8080/audio',
+        'http://host:8080/audio/',
+      ]) {
         expect(
           guidedAudioUrl('guided-x', 'metta.mp3', override: base),
           'http://host:8080/audio/metta.mp3',
@@ -105,9 +108,9 @@ void main() {
       expect(track.description, contains('Sources: Thich Nhat Hanh'));
       expect(track.hasBackgroundSound, isTrue);
 
-      final local = await source(override: 'http://lab/a/').track(
-        'mg-session-breath',
-      );
+      final local = await source(
+        override: 'http://lab/a/',
+      ).track('mg-session-breath');
       expect(
         local.voices.single.audioFiles.single.path,
         'http://lab/a/breath.mp3',
@@ -135,8 +138,14 @@ void main() {
       expect(ids['mg-course-start'], contains('mg-session-breath'));
       expect(ids['mg-course-sleep'], contains('mg-session-breath'));
       final s = source();
-      expect(await s.courseLists('mg-course-sleep', 'mg-session-breath'), isTrue);
-      expect(await s.courseLists('mg-course-start', 'mg-session-nidra'), isFalse);
+      expect(
+        await s.courseLists('mg-course-sleep', 'mg-session-breath'),
+        isTrue,
+      );
+      expect(
+        await s.courseLists('mg-course-start', 'mg-session-nidra'),
+        isFalse,
+      );
       expect(await s.parentOf('mg-session-breath'), 'mg-course-start');
       expect(await s.parentOf('mg-session-nidra'), 'mg-course-sleep');
     });

@@ -123,11 +123,7 @@ void main() {
         await migrateDharmaSeedSaves(d, ds);
         await reclassifyLibraryDefaults(d);
         await seedStarterSet(d, ds, describeBuiltIn: _guided.libraryDraft);
-        await addNewStarterItems(
-          d,
-          ds,
-          describeBuiltIn: _guided.libraryDraft,
-        );
+        await addNewStarterItems(d, ds, describeBuiltIn: _guided.libraryDraft);
       },
     );
     addTearDown(store.dispose);
@@ -475,11 +471,10 @@ void main() {
         final store = await openStore();
         final entries = await store.entries();
         expect(entries, hasLength(before + _since2.length + _since3.length));
-        expect(
-          entries.take(10).map((e) => e.sourceId),
-          [..._since3, ..._since2],
-          reason: 'new items lead the library, in the set\'s order',
-        );
+        expect(entries.take(10).map((e) => e.sourceId), [
+          ..._since3,
+          ..._since2,
+        ], reason: 'new items lead the library, in the set\'s order');
         expect(await db.metaValue('starter_version'), '3');
 
         // Removed, it stays removed.
@@ -581,16 +576,19 @@ void main() {
     });
 
     group("Meditejo's own courses (#163)", () {
-      test('a fresh install leads with Start here, described offline', () async {
-        final entries = await (await openStore()).entries();
-        expect(entries.first.sourceId, 'mg-course-start-here');
-        final start = entries.first;
-        expect(start.kind, LibraryKind.course);
-        expect(start.group, LibraryGroup.practice);
-        expect(start.title, 'Start here');
-        expect(start.itemCount, 15);
-        expect(start.durationMs, greaterThan(0), reason: 'from the manifest');
-      });
+      test(
+        'a fresh install leads with Start here, described offline',
+        () async {
+          final entries = await (await openStore()).entries();
+          expect(entries.first.sourceId, 'mg-course-start-here');
+          final start = entries.first;
+          expect(start.kind, LibraryKind.course);
+          expect(start.group, LibraryGroup.practice);
+          expect(start.title, 'Start here');
+          expect(start.itemCount, 15);
+          expect(start.durationMs, greaterThan(0), reason: 'from the manifest');
+        },
+      );
 
       test('an install seeded before them gets them once, leading', () async {
         final before = [

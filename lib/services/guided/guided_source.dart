@@ -303,12 +303,8 @@ class GuidedSource
     section: section,
   );
 
-  static PackItemsModel _externalItem(
-    GuidedExternal other, {
-    String? section,
-  }) {
-    final minutes = (other.durationMs / Duration.millisecondsPerMinute)
-        .round();
+  static PackItemsModel _externalItem(GuidedExternal other, {String? section}) {
+    final minutes = (other.durationMs / Duration.millisecondsPerMinute).round();
     return PackItemsModel(
       type: TypeConstants.track,
       id: other.id,

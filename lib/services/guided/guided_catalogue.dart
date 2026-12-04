@@ -134,7 +134,9 @@ class GuidedCatalogue {
   factory GuidedCatalogue.fromJson(Map<String, dynamic> json) {
     final layout = (json['format'] as num?)?.toInt() ?? 0;
     if (layout > format) {
-      throw FormatException('Guided manifest format $layout is newer than $format');
+      throw FormatException(
+        'Guided manifest format $layout is newer than $format',
+      );
     }
     return GuidedCatalogue(
       release: json['release'] as String,
