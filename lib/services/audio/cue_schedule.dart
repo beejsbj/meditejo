@@ -2,7 +2,8 @@ import 'dart:math' as math;
 
 import 'package:medito/models/cues/cue_settings.dart';
 
-enum CueType { start, interval, pulse, end }
+/// [spoken] is a voice pack's line at an interval (#153), timer sits only.
+enum CueType { start, interval, pulse, end, spoken }
 
 class ScheduledCue {
   const ScheduledCue(this.at, this.type, this.sound, this.volume);
@@ -20,11 +21,30 @@ class CueSchedule {
     required this.audioDuration,
     this.isTimer = false,
     this.seed = 1,
+    this.spokenLines = const [],
   });
   final CueSettings settings;
   final Duration audioDuration;
   final bool isTimer;
   final int seed;
+
+  /// The voice pack's lines in the order this sit plays them (see
+  /// [spokenOrder]); each is spoken at most once. Ignored unless a timer
+  /// sit has a pack chosen.
+  final List<String> spokenLines;
+
+  /// A line comes this long after its interval bell, as the bell fades; with
+  /// the bell off, at the interval itself. Native: `CueMath.SPOKEN_LEAD_MS`.
+  static const spokenLead = Duration(seconds: 4);
+
+  /// No line starts this close to the end: the last minute is quiet.
+  /// Native: `CueMath.SPOKEN_QUIET_END_MS`.
+  static const spokenQuietBeforeEnd = Duration(seconds: 60);
+
+  bool get _speaks => isTimer && settings.hasSpoken && spokenLines.isNotEmpty;
+
+  /// The interval comes at all: a bell to ring or a line to speak.
+  bool get _intervalOn => settings.intervalSound.isNotEmpty || _speaks;
   Duration get countdown => Duration(seconds: settings.countdownSeconds);
   Duration get practiceDuration =>
       settings.sessionDuration(audioDuration, isTimer: isTimer);
@@ -73,14 +93,27 @@ class CueSchedule {
     return (low + randomUnit(seed, index) * (high - low)).floor();
   }
 
+  /// The order a sit plays a voice pack's [lines] in: each once, shuffled
+  /// by [seed] (Fisher–Yates over [randomUnit], so a seed always gives the
+  /// same order). The native engine plays them in this order and skips any
+  /// it has already played this sit.
+  static List<T> spokenOrder<T>(List<T> lines, int seed) {
+    final out = [...lines];
+    for (var i = out.length - 1; i > 0; i--) {
+      final j = (randomUnit(seed, i) * (i + 1)).floor();
+      final swap = out[i];
+      out[i] = out[j];
+      out[j] = swap;
+    }
+    return out;
+  }
+
   /// Halfway: one bell at the midpoint of session time, so a recording's
   /// (audio + extension) / 2 and a timer's duration / 2. Native execution
   /// takes the midpoint of the session end it measures, which also follows
   /// playback speed; this reference is at 1×.
   Duration? get halfway {
-    if (!settings.intervalHalfway || settings.intervalSound.isEmpty) {
-      return null;
-    }
+    if (!settings.intervalHalfway || !_intervalOn) return null;
     final length = practiceDuration.inMilliseconds;
     if (length <= 0) return null;
     return countdown + Duration(milliseconds: length ~/ 2);
@@ -92,7 +125,7 @@ class CueSchedule {
       if (at != null) yield at;
       return;
     }
-    if (settings.intervalMinutes <= 0 || settings.intervalSound.isEmpty) return;
+    if (settings.intervalMinutes <= 0 || !_intervalOn) return;
     var elapsedMs = 0;
     for (var index = 1; ; index++) {
       elapsedMs += gapMs(
@@ -118,15 +151,32 @@ class CueSchedule {
         ),
       );
     }
+    final bell = settings.intervalSound.isNotEmpty;
+    var line = 0;
     for (final at in intervals()) {
-      result.add(
-        ScheduledCue(
-          at,
-          CueType.interval,
-          settings.intervalSound,
-          settings.bellVolume,
-        ),
-      );
+      if (bell) {
+        result.add(
+          ScheduledCue(
+            at,
+            CueType.interval,
+            settings.intervalSound,
+            settings.bellVolume,
+          ),
+        );
+      }
+      if (_speaks && line < spokenLines.length) {
+        final lineAt = at + (bell ? spokenLead : Duration.zero);
+        if (lineAt <= end - spokenQuietBeforeEnd) {
+          result.add(
+            ScheduledCue(
+              lineAt,
+              CueType.spoken,
+              spokenLines[line++],
+              settings.spokenVolume,
+            ),
+          );
+        }
+      }
     }
     if (settings.pulseSound.isNotEmpty) {
       for (var beat = 1; ; beat++) {

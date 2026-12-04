@@ -15,10 +15,11 @@ enum PresetSlot { sound, bells, rhythm, length }
 class PresetCues {
   const PresetCues._(this._values);
 
-  /// The three bells, with the countdown before the starting bell and how
-  /// often the interval bell rings. Not a preset's: the volume all bells
-  /// share, and the silence before the ending bell, which (like Extend)
-  /// makes a recording longer, and a recording owns its length.
+  /// The three bells, with the countdown before the starting bell, how
+  /// often the interval bell rings, and the voice pack a timer sit speaks
+  /// at the interval (#153). Not a preset's: the volumes, and the silence
+  /// before the ending bell, which (like Extend) makes a recording longer,
+  /// and a recording owns its length.
   static const bellKeys = [
     'startSound',
     'countdownSeconds',
@@ -27,6 +28,7 @@ class PresetCues {
     'intervalMinutes',
     'randomWindowMinutes',
     'intervalHalfway',
+    'spokenPack',
   ];
 
   static const rhythmKeys = [
@@ -39,7 +41,9 @@ class PresetCues {
 
   factory PresetCues.bells(CueSettings s) {
     const d = CueSettings();
-    final ringing = s.hasIntervalBell;
+    // The interval stands with a bell, or with a voice alone (which only a
+    // timer sit speaks, so a preset keeps it for the timer).
+    final ringing = s.hasTimerInterval;
     final every = ringing && !s.intervalHalfway;
     return PresetCues._({
       'startSound': s.startSound,
@@ -49,6 +53,7 @@ class PresetCues {
       'intervalMinutes': every ? s.intervalMinutes : 0,
       'randomWindowMinutes': every ? s.randomWindowMinutes : 0,
       'intervalHalfway': ringing && s.intervalHalfway,
+      'spokenPack': ringing ? s.spokenPack : '',
     });
   }
 

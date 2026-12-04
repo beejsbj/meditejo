@@ -11,7 +11,8 @@ import androidx.media3.common.Player
 
 /**
  * One scheduler for every cue of a session: countdown, start bell, interval
- * bells, pulse, extension and end bell. Runs in the playback service on the
+ * bells (and in a timer sit, a voice pack's line after each, #153), pulse,
+ * extension and end bell. Runs in the playback service on the
  * main looper, so the screen being off changes nothing.
  *
  * The cues run on session time (see [CueMath]). It is read from the player's
@@ -92,6 +93,15 @@ internal class CueEngine(
     // The halfway deadline as of the last fireDue (the end is only known there).
     private var halfwayAtMs = Double.MAX_VALUE
 
+    // Voice (#153): when the line after the last interval is due (session
+    // time), where the next line is looked for, what this sit has already
+    // said (so nothing repeats, even after a reshuffle), and the last line
+    // said, to free once the next is.
+    private var spokenAtMs = Double.MAX_VALUE
+    private var spokenCursor = 0
+    private val spokenPlayed = HashSet<String>()
+    private var spokenLast: String? = null
+
     private var interludeReady: Runnable? = null
 
     // With autoplay the interlude starts at the session end, before Dart has
@@ -130,6 +140,12 @@ internal class CueEngine(
         config = cfg
         val sounds = bank ?: CueSoundBank(context).also { bank = it }
         listOf(cfg.startSound, cfg.endSound, cfg.intervalSound, cfg.pulseSound).forEach { sounds.preload(it) }
+        // A new list (another pack, or this one reshuffled) is read from its
+        // start; what was already said this sit is skipped. Before a session
+        // nothing has been said yet.
+        if (!live) resetSpoken()
+        spokenCursor = 0
+        preloadNextSpoken(cfg)
         if (live && started) {
             armAll(sessionMs, fresh = false)
             kick()
@@ -146,6 +162,7 @@ internal class CueEngine(
         seekAfterCountdownMs = -1L
         countdownSatMs = 0L
         addedRealCounted = false
+        resetSpoken()
         timeline.reset()
         started = false
         sessionMs = 0.0
@@ -201,6 +218,7 @@ internal class CueEngine(
     fun stop() {
         stopTimers()
         halfway.disarm()
+        resetSpoken()
         timeline.clear()
         phase = Phase.IDLE
         started = false
@@ -703,7 +721,8 @@ internal class CueEngine(
         val cfg = config ?: return
         if (sessionMs >= intervalAtMs) {
             if (sessionMs - intervalAtMs <= CueMath.INTERVAL_LATE_TOLERANCE_MS && CueMath.insideSession(intervalAtMs, endMs)) {
-                bank?.play(cfg.intervalSound, cfg.bellVolume)
+                val rang = bank?.play(cfg.intervalSound, cfg.bellVolume) == true
+                queueSpoken(cfg, intervalAtMs, rang)
             }
             armInterval(sessionMs)
         }
@@ -713,12 +732,57 @@ internal class CueEngine(
             }
             armPulse(sessionMs, fresh = false)
         }
-        if (halfway.fire(sessionMs, endMs)) bank?.play(cfg.intervalSound, cfg.bellVolume)
+        if (halfway.fire(sessionMs, endMs)) {
+            val rang = bank?.play(cfg.intervalSound, cfg.bellVolume) == true
+            queueSpoken(cfg, sessionMs, rang)
+        }
         halfwayAtMs = halfway.nextCheckMs(sessionMs, endMs)
+        if (sessionMs >= spokenAtMs) {
+            val due = spokenAtMs
+            spokenAtMs = Double.MAX_VALUE
+            if (sessionMs - due <= CueMath.SPOKEN_LATE_TOLERANCE_MS && CueMath.spokenAllowed(due, endMs)) speakNext(cfg)
+        }
+    }
+
+    // ---- Voice (#153) ------------------------------------------------------
+
+    /** An interval came at [atMs]: its line follows, after the bell when it rang. */
+    private fun queueSpoken(cfg: CueConfig, atMs: Double, bellRang: Boolean) {
+        if (cfg.hasSpoken) spokenAtMs = CueMath.spokenAt(atMs, bellRang)
+    }
+
+    /** Says the next line not yet said this sit, if any is left. */
+    private fun speakNext(cfg: CueConfig) {
+        val i = CueMath.nextSpoken(cfg.spokenLines, spokenPlayed, spokenCursor)
+        if (i < 0) return
+        val line = cfg.spokenLines[i]
+        spokenPlayed.add(line)
+        spokenCursor = i + 1
+        val sounds = bank ?: return
+        sounds.preload(line) // already loaded, unless the list changed since
+        sounds.play(line, cfg.spokenVolume)
+        // The line before finished long ago (intervals are a minute or more).
+        spokenLast?.let { sounds.unload(it) }
+        spokenLast = line
+        preloadNextSpoken(cfg)
+    }
+
+    /** Decodes the next line ahead of its interval, so it starts on time. */
+    private fun preloadNextSpoken(cfg: CueConfig) {
+        if (!cfg.hasSpoken) return
+        val i = CueMath.nextSpoken(cfg.spokenLines, spokenPlayed, spokenCursor)
+        if (i >= 0) bank?.preload(cfg.spokenLines[i])
+    }
+
+    private fun resetSpoken() {
+        spokenAtMs = Double.MAX_VALUE
+        spokenCursor = 0
+        spokenPlayed.clear()
+        spokenLast = null
     }
 
     private fun scheduleNext(maxDelayMs: Long = Long.MAX_VALUE) {
-        val next = minOf(intervalAtMs, beatAtMs, halfwayAtMs, nextHoldAtMs())
+        val next = minOf(intervalAtMs, beatAtMs, halfwayAtMs, nextHoldAtMs(), spokenAtMs)
         if (next == Double.MAX_VALUE && maxDelayMs == Long.MAX_VALUE) return
         val wait = if (next == Double.MAX_VALUE) Double.MAX_VALUE else (next - sessionMs)
         val delay = minOf(maxOf(wait, 1.0), 1000.0, maxDelayMs.toDouble()).toLong()

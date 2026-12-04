@@ -42,13 +42,23 @@ internal data class CueConfig(
      * held after the recording, as ever.
      */
     val holds: List<PauseHold> = emptyList(),
+    /**
+     * Voice (#153): a voice pack's clips, as paths in the order this sit plays
+     * them, one at each interval. Dart sends them for a timer sit only.
+     */
+    val spokenLines: List<String> = emptyList(),
+    val spokenVolume: Double = 0.6,
 ) {
     val countdownMs: Long get() = countdownSeconds.coerceIn(0, 10) * 1000L
     val interludeMs: Long get() = interludeSeconds.coerceIn(0, 30) * 1000L
     val extensionMs: Long get() = extendMinutes.coerceIn(0, MAX_EXTEND_MINUTES) * 60_000L
-    /** Every-N-minutes bells; never alongside the halfway bell. */
-    val hasInterval: Boolean get() = !intervalHalfway && intervalMinutes > 0 && intervalSound != null
-    val hasHalfway: Boolean get() = intervalHalfway && intervalSound != null
+    /** A voice pack speaks at the intervals: a timer sit only. */
+    val hasSpoken: Boolean get() = isTimer && spokenLines.isNotEmpty()
+    /** The interval has something to do: a bell to ring, a line to speak, or both. */
+    private val fillsInterval: Boolean get() = intervalSound != null || hasSpoken
+    /** Every-N-minutes intervals; never alongside the halfway one. */
+    val hasInterval: Boolean get() = !intervalHalfway && intervalMinutes > 0 && fillsInterval
+    val hasHalfway: Boolean get() = intervalHalfway && fillsInterval
     val hasPulse: Boolean get() = pulseSound != null
 
     companion object {
@@ -81,6 +91,8 @@ internal data class CueConfig(
             interludeSeconds = int(m["interludeSeconds"]).coerceIn(0, 30),
             intervalHalfway = m["intervalHalfway"] as? Boolean ?: false,
             holds = PauseHold.listFrom(m["holds"]),
+            spokenLines = (m["spokenLines"] as? List<*>).orEmpty().mapNotNull { (it as? String)?.takeIf(String::isNotBlank) },
+            spokenVolume = dbl(m["spokenVolume"], 0.6).coerceIn(0.0, 1.0),
         )
     }
 }
@@ -216,6 +228,36 @@ internal object CueMath {
      * excludes anything.
      */
     fun insideSession(deadlineMs: Double, endMs: Double?): Boolean = endMs == null || deadlineMs < endMs
+
+    // ---- Voice (#153) ----------------------------------------------------
+    // Dart's reference: CueSchedule (spokenLead, spokenQuietBeforeEnd).
+
+    /** A line comes this long after its interval bell, as the bell fades. */
+    const val SPOKEN_LEAD_MS = 4000.0
+
+    /** No line starts this close to the end: the last minute is quiet. */
+    const val SPOKEN_QUIET_END_MS = 60_000.0
+
+    /** A line this late (the phone was slow to wake) is dropped, never bunched with the next. */
+    const val SPOKEN_LATE_TOLERANCE_MS = 3000.0
+
+    /** Session time of the line that follows an interval at [intervalMs]: after the bell when it rang. */
+    fun spokenAt(intervalMs: Double, bellRang: Boolean): Double =
+        intervalMs + if (bellRang) SPOKEN_LEAD_MS else 0.0
+
+    /** Whether a line due at [atMs] may start: not in the session's last minute. An unknown end allows it. */
+    fun spokenAllowed(atMs: Double, endMs: Double?): Boolean =
+        endMs == null || atMs <= endMs - SPOKEN_QUIET_END_MS
+
+    /**
+     * Index of the next line to speak: the first at or after [from] in [lines]
+     * not yet [played] this sit, or -1 when every line has been spoken. A
+     * reshuffled list (a mid-sit edit) still repeats nothing.
+     */
+    fun nextSpoken(lines: List<String>, played: Set<String>, from: Int): Int {
+        for (i in from.coerceAtLeast(0) until lines.size) if (lines[i] !in played) return i
+        return -1
+    }
 
     /**
      * Session time of the halfway bell: half of the session end, which already

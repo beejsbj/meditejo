@@ -3276,6 +3276,34 @@
       }
     }
   },
+  "customizeVoice": "Voice",
+  "@customizeVoice": {
+    "description": "Customize › Interval bell: the heading for a voice pack, short spoken lines a timer sit plays at its intervals"
+  },
+  "customizeVoiceCaption": "A short spoken line at each interval, none twice in a sit.",
+  "@customizeVoiceCaption": {
+    "description": "Customize › Interval bell › Voice: what a voice pack does"
+  },
+  "customizeVoiceAdd": "Add",
+  "@customizeVoiceAdd": {
+    "description": "Customize › Interval bell › Voice: the chip that adds a voice pack from a file"
+  },
+  "customizeVoiceAddPack": "Add a voice pack",
+  "@customizeVoiceAddPack": {
+    "description": "Customize › Interval bell › Voice: what a screen reader says for the Add chip"
+  },
+  "customizeVoiceAddFailed": "That file isn't a voice pack.",
+  "@customizeVoiceAddFailed": {
+    "description": "Customize › Interval bell › Voice: shown when the picked file is not a voice pack"
+  },
+  "customizeVoiceVolume": "Voice volume",
+  "@customizeVoiceVolume": {
+    "description": "Customize › Interval bell › Voice: the slider for how loud the spoken lines play"
+  },
+  "customizeVoiceMissing": "Pack missing",
+  "@customizeVoiceMissing": {
+    "description": "Customize › Interval bell: the voice chosen is a pack that is not on this phone"
+  },
   "customizeLengthCountsUp": "Counts up",
   "@customizeLengthCountsUp": {
     "description": "Customize: under the timer dial when it rests on ∞, where a countdown shows when it finishes"

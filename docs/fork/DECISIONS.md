@@ -1920,3 +1920,24 @@ From Burooj's 14 Nov walkthrough (issue comment 6882875033) and his listening no
 - **`staging` stays as the test branch.** It is updated from `develop` by merge and never force-pushed. Sixty branches whose heads are inside `develop` were deleted. #157 lists each with its head, so any one can be restored. Branches with work not in `develop` were kept.
 - **Android backup stays on (Burooj, 2 Dec).** `android:allowBackup="false"` sits on the main `<activity>` in `AndroidManifest.xml`. Android reads that attribute only on `<application>`, so the default applies and Android's device backup includes the app's local data. Burooj chose to keep backup on and leave the attribute where it is. Moving it to `<application>` would turn backup off.
 - **Not a release.** 0.1.5 is unpublished until Burooj gives the go-ahead.
+
+## 2026-12-03 (Voice: spoken lines in a timer sit, #153)
+
+Burooj's shape (2026-12-03): on an ordinary timer, pick a mood and short spoken lines come in at intervals. Building sessions from cues at play time stays parked (#156). The design is in #153's comments.
+
+- **The UI word is "Voice", never "cue".** "Cue" already means the bells and pulses. Voice lives in the timer's Interval bell sheet: Off, the packs on the phone, and Add. A Voice volume slider shows when a pack is on. The Interval tile reads "Every 5 min / Singing bowl · Metta". Recordings have no Voice, because they already speak.
+- **Lines use the interval's schedule.** They follow every N minutes (with its random window) or halfway; there is no second schedule.
+  - A line plays 4 s after the bell, into its fade. With the bell set to Off, the line comes alone at the interval.
+  - Each line plays at most once per sit. The order is shuffled for each sit, and the native engine also skips lines it has already played, so a reshuffle from a mid-sit edit repeats nothing.
+  - Once the lines run out, later intervals ring the bell only.
+  - No line starts in the last 60 s.
+  - Choosing a voice while the interval is off brings back the rhythm it remembers, as choosing a bell does after the bell list's Off. With none remembered, it starts at every 5 min.
+  - A chosen pack that isn't on the phone (gone, or named by a preset from another phone) shows as "Pack missing", never as Off.
+- **Playback is native.** `CueEngine` plays the lines from the same `SoundPool` and session clock as the bells. So they pause with the timer, keep time with the screen off, and need no network. The engine preloads one line ahead and frees the line before. Dart's `CueSchedule` is the reference; `CueMath` holds the same rules with the same constants.
+- **Pack format `meditejo-voice-pack` v1.** It is a manifest (`id`, `title`, `voice`, `lines` of `id`, `text`, `fn`, `duration` and `file`) plus MP3 clips, made by `tmi-guided/cue_packs.py`.
+  - It is imported as one file, `<id>.meditejo-voice.json`, with each clip base64-encoded in its line. `VoicePackStore` unpacks it into `<support>/voice_packs/<id>/`.
+  - Ids and file names are checked, and a line must be 11 s or less with a clip under 1 MiB. `SoundPool` decodes a clip whole and refuses about 1 MiB of PCM.
+- **Levels.** Clips are levelled to -19 LUFS, as the sessions' speech is, and play at Voice volume, 60% by default. At that setting a line's loudest moments sit a few dB under a bell at its default volume, and over a soundscape (loops sit at -27 LUFS). Nothing ducks the soundscape.
+- **Presets** carry the pack in their Bells slot. A bell that is off and a voice that is on still keeps the interval.
+- **Shortcut:** packs come only from a picked file (`FileVoicePackSource`). Hosting is undecided (#163), and the lines are close paraphrase of teachers that wants a wording pass before anything is public. A download source can replace `voicePackSourceProvider` without touching the store or the player.
+- **Not built:** iOS (its scheduler ignores the lines), ducking the soundscape under a line, and removing a pack in the app. Adding a pack again with the same id replaces it.

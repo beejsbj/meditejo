@@ -5068,6 +5068,48 @@ abstract class AppLocalizations {
   /// **'Every {minutes} min'**
   String customizeBellsEvery(int minutes);
 
+  /// Customize › Interval bell: the heading for a voice pack, short spoken lines a timer sit plays at its intervals
+  ///
+  /// In en, this message translates to:
+  /// **'Voice'**
+  String get customizeVoice;
+
+  /// Customize › Interval bell › Voice: what a voice pack does
+  ///
+  /// In en, this message translates to:
+  /// **'A short spoken line at each interval, none twice in a sit.'**
+  String get customizeVoiceCaption;
+
+  /// Customize › Interval bell › Voice: the chip that adds a voice pack from a file
+  ///
+  /// In en, this message translates to:
+  /// **'Add'**
+  String get customizeVoiceAdd;
+
+  /// Customize › Interval bell › Voice: what a screen reader says for the Add chip
+  ///
+  /// In en, this message translates to:
+  /// **'Add a voice pack'**
+  String get customizeVoiceAddPack;
+
+  /// Customize › Interval bell › Voice: shown when the picked file is not a voice pack
+  ///
+  /// In en, this message translates to:
+  /// **'That file isn\'t a voice pack.'**
+  String get customizeVoiceAddFailed;
+
+  /// Customize › Interval bell › Voice: the slider for how loud the spoken lines play
+  ///
+  /// In en, this message translates to:
+  /// **'Voice volume'**
+  String get customizeVoiceVolume;
+
+  /// Customize › Interval bell: the voice chosen is a pack that is not on this phone
+  ///
+  /// In en, this message translates to:
+  /// **'Pack missing'**
+  String get customizeVoiceMissing;
+
   /// Customize: under the timer dial when it rests on ∞, where a countdown shows when it finishes
   ///
   /// In en, this message translates to:

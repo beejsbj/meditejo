@@ -166,6 +166,50 @@ void main() {
     expect(store.read(base).soundscape, 'sound:river');
   });
 
+  group('Voice (#153)', () {
+    test('the pack and its volume are kept, and survive a round trip', () {
+      const s = CueSettings(spokenPack: 'open-awareness', spokenVolume: 0.35);
+      final back = CueSettings.decode(jsonEncode(s.toJson()), CueKind.practice);
+      expect(back.spokenPack, 'open-awareness');
+      expect(back.spokenVolume, 0.35);
+      expect(back.hasSpoken, true);
+      // Settings stored before Voice read as no pack, at the default volume.
+      final old = CueSettings.fromJson(const {'intervalMinutes': 5});
+      expect(old.spokenPack, '');
+      expect(old.spokenVolume, cueDefaultSpokenVolume);
+    });
+
+    test('an id that could not name a pack folder reads as none', () {
+      for (final bad in ['../x', 'Metta', '', ' metta', 3]) {
+        expect(CueSettings.fromJson({'spokenPack': bad}).spokenPack, '');
+      }
+      expect(CueSettings.fromJson(const {'spokenVolume': 4}).spokenVolume, 1);
+    });
+
+    test('a voice keeps a timer interval with the bell off', () {
+      const s = CueSettings(intervalMinutes: 5, intervalSound: '');
+      expect(s.hasTimerInterval, false);
+      expect(s.copyWith(spokenPack: 'metta').hasTimerInterval, true);
+      expect(s.copyWith(spokenPack: 'metta').hasIntervalBell, false);
+      expect(
+        s.copyWith(spokenPack: 'metta', intervalMinutes: 0).hasTimerInterval,
+        false,
+      );
+    });
+
+    test('only a timer sit sends the pack to the engine', () {
+      const s = CueSettings(intervalMinutes: 5, spokenPack: 'metta');
+      expect(
+        s.nativeConfiguration(durationMs: 600000, isTimer: true)['spokenPack'],
+        'metta',
+      );
+      expect(
+        s.nativeConfiguration(durationMs: 600000, isTimer: false)['spokenPack'],
+        isNull,
+      );
+    });
+  });
+
   test('native timer configuration omits extension and off assets', () {
     final map = const CueSettings(
       extendMinutes: 20,

@@ -3,6 +3,7 @@ import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/services/audio/cue_schedule.dart';
 
 void main() {
+  _spokenTests();
   CueSchedule schedule(CueSettings s, {bool timer = false, int seed = 1}) =>
       CueSchedule(
         s,
@@ -221,6 +222,190 @@ void main() {
         )['intervalHalfway'],
         isTrue,
       );
+    });
+  });
+}
+
+/// Voice (#153): a pack's lines at a timer sit's intervals.
+void _spokenTests() {
+  final pack = [for (var i = 0; i < 12; i++) 'line-$i'];
+  CueSchedule sit(CueSettings s, {List<String>? lines, bool timer = true}) =>
+      CueSchedule(
+        s,
+        audioDuration: Duration.zero,
+        isTimer: timer,
+        spokenLines: lines ?? pack,
+      );
+  List<ScheduledCue> spoken(CueSchedule c) => [
+    for (final e in c.events())
+      if (e.type == CueType.spoken) e,
+  ];
+
+  group('voice', () {
+    test('a line follows each interval bell, 4 s after it', () {
+      final c = sit(
+        const CueSettings(
+          durationMinutes: 20,
+          intervalMinutes: 5,
+          spokenPack: 'metta',
+        ),
+      );
+      final bells = [
+        for (final e in c.events())
+          if (e.type == CueType.interval) e.at,
+      ];
+      expect(bells, const [
+        Duration(minutes: 5),
+        Duration(minutes: 10),
+        Duration(minutes: 15),
+      ]);
+      expect(
+        [for (final e in spoken(c)) e.at],
+        [for (final at in bells) at + CueSchedule.spokenLead],
+      );
+      expect(spoken(c).every((e) => e.volume == cueDefaultSpokenVolume), true);
+    });
+
+    test('with the bell off the line comes alone, at the interval', () {
+      final c = sit(
+        const CueSettings(
+          durationMinutes: 20,
+          intervalMinutes: 5,
+          intervalSound: '',
+          spokenPack: 'metta',
+          spokenVolume: 0.3,
+        ),
+      );
+      expect(c.events().where((e) => e.type == CueType.interval), isEmpty);
+      expect(
+        [for (final e in spoken(c)) e.at],
+        const [
+          Duration(minutes: 5),
+          Duration(minutes: 10),
+          Duration(minutes: 15),
+        ],
+      );
+      expect(spoken(c).first.volume, 0.3);
+    });
+
+    test(
+      'no line repeats in a sit, and the bells ring on once they run out',
+      () {
+        final c = sit(
+          const CueSettings(
+            durationMinutes: 60,
+            intervalMinutes: 1,
+            spokenPack: 'metta',
+          ),
+          lines: pack.take(5).toList(),
+        );
+        final said = [for (final e in spoken(c)) e.sound];
+        expect(said, pack.take(5).toList());
+        expect(said.toSet().length, said.length);
+        expect(c.events().where((e) => e.type == CueType.interval).length, 59);
+      },
+    );
+
+    test('random windows keep a line behind every bell it follows', () {
+      final c = CueSchedule(
+        const CueSettings(
+          durationMinutes: 90,
+          intervalMinutes: 6,
+          randomWindowMinutes: 3,
+          spokenPack: 'metta',
+        ),
+        audioDuration: Duration.zero,
+        isTimer: true,
+        seed: 42,
+        spokenLines: pack,
+      );
+      final bells = [
+        for (final e in c.events())
+          if (e.type == CueType.interval) e.at,
+      ];
+      final lines = [for (final e in spoken(c)) e.at];
+      expect(lines.length, bells.length.clamp(0, pack.length));
+      for (var i = 0; i < lines.length; i++) {
+        expect(lines[i], bells[i] + CueSchedule.spokenLead);
+      }
+    });
+
+    test('the last minute of a sit is quiet', () {
+      // 10 min, every 3: bells at 3, 6 and 9 min; the line after 9 min's
+      // bell would start inside the last minute, so it is not spoken.
+      final c = sit(
+        const CueSettings(
+          durationMinutes: 10,
+          intervalMinutes: 3,
+          spokenPack: 'metta',
+        ),
+      );
+      expect(c.events().where((e) => e.type == CueType.interval).length, 3);
+      expect(
+        [for (final e in spoken(c)) e.at],
+        const [
+          Duration(minutes: 3, seconds: 4),
+          Duration(minutes: 6, seconds: 4),
+        ],
+      );
+      for (final e in spoken(c)) {
+        expect(e.at <= c.end - CueSchedule.spokenQuietBeforeEnd, true);
+      }
+    });
+
+    test('a countdown moves the lines with the bells', () {
+      final c = sit(
+        const CueSettings(
+          durationMinutes: 10,
+          countdownSeconds: 10,
+          intervalMinutes: 4,
+          intervalSound: '',
+          spokenPack: 'metta',
+        ),
+      );
+      expect(
+        [for (final e in spoken(c)) e.at],
+        const [
+          Duration(minutes: 4, seconds: 10),
+          Duration(minutes: 8, seconds: 10),
+        ],
+      );
+    });
+
+    test('halfway speaks one line at the midpoint', () {
+      final c = sit(
+        const CueSettings(
+          durationMinutes: 20,
+          intervalHalfway: true,
+          intervalSound: '',
+          spokenPack: 'metta',
+        ),
+      );
+      expect([for (final e in spoken(c)) e.at], const [Duration(minutes: 10)]);
+    });
+
+    test('a recording, or no pack, speaks nothing', () {
+      const s = CueSettings(
+        durationMinutes: 20,
+        intervalMinutes: 5,
+        intervalSound: '',
+        spokenPack: 'metta',
+      );
+      final recording = sit(s, timer: false);
+      expect(spoken(recording), isEmpty);
+      // With no bell either, a recording has no interval at all.
+      expect(recording.intervals(), isEmpty);
+      expect(spoken(sit(s.copyWith(spokenPack: ''))), isEmpty);
+      expect(spoken(sit(s, lines: const [])), isEmpty);
+    });
+
+    test('the order is a shuffle of the pack, the same for the same seed', () {
+      final a = CueSchedule.spokenOrder(pack, 7);
+      expect(a, unorderedEquals(pack));
+      expect(a, isNot(pack));
+      expect(CueSchedule.spokenOrder(pack, 7), a);
+      expect(CueSchedule.spokenOrder(pack, 8), isNot(a));
+      expect(CueSchedule.spokenOrder(const <String>[], 7), isEmpty);
     });
   });
 }

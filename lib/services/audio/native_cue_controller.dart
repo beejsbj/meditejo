@@ -3,7 +3,9 @@ import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/models/pauses/pause_hold.dart';
 import 'package:medito/models/player/playback_request.dart';
 import 'package:medito/models/timer/timer_session.dart';
+import 'package:medito/services/audio/cue_schedule.dart';
 import 'package:medito/services/bells/custom_bell_store.dart';
+import 'package:medito/services/voice_packs/voice_pack_store.dart';
 
 /// Native clocks and preloaded audio own cue execution while Flutter sleeps.
 /// This channel configures them; no Dart timer drives Android cue playback.
@@ -14,6 +16,16 @@ class NativeCueController {
   /// not an id, so the id is swapped for the file's path on the way over.
   static Future<String?> Function(String id) bellFile =
       CustomBellStore.sharedFileFor;
+
+  /// A voice pack's clips by pack id, as paths in the pack's order (#153).
+  static Future<List<String>> Function(String id) spokenFiles =
+      VoicePackStore.sharedLinesFor;
+
+  /// Each configure shuffles the pack's lines afresh, so sits differ. A
+  /// reshuffle mid-sit (a Customize edit) repeats nothing: the native engine
+  /// skips the lines it has already played.
+  static int Function() spokenSeed = () =>
+      DateTime.now().microsecondsSinceEpoch;
 
   // Configurations go to the native engine in the order they were asked for,
   // even when one waits on a bell's file and a later one does not.
@@ -49,6 +61,18 @@ class NativeCueController {
       final sound = config[key];
       if (sound is String) config[key] = await nativeBellSound(sound, bellFile);
     }
+    // Only a timer sit gets a pack (nativeConfiguration says so); a pack no
+    // longer on the device speaks no line, and the bells ring as ever.
+    final pack = config['spokenPack'];
+    if (pack is String) {
+      var files = const <String>[];
+      try {
+        files = await spokenFiles(pack);
+      } catch (_) {
+        // As if the pack were gone.
+      }
+      config['spokenLines'] = CueSchedule.spokenOrder(files, spokenSeed());
+    }
     await channel.invokeMethod<void>('configure', {
       ...config,
       'trackId': request.trackId,
@@ -83,6 +107,6 @@ class NativeCueController {
   static Future<void> sleep(Duration after) =>
       channel.invokeMethod<void>('sleep', {'ms': after.inMilliseconds});
 
-  static Future<void> cancelSleep() => channel.invokeMethod<void>('cancelSleep');
-
+  static Future<void> cancelSleep() =>
+      channel.invokeMethod<void>('cancelSleep');
 }

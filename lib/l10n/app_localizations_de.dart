@@ -2926,6 +2926,28 @@ class AppLocalizationsDe extends AppLocalizations {
   }
 
   @override
+  String get customizeVoice => 'Stimme';
+
+  @override
+  String get customizeVoiceCaption =>
+      'Bei jedem Intervall ein kurzer gesprochener Satz, keiner zweimal pro Sitzung.';
+
+  @override
+  String get customizeVoiceAdd => 'Hinzufügen';
+
+  @override
+  String get customizeVoiceAddPack => 'Stimmpaket hinzufügen';
+
+  @override
+  String get customizeVoiceAddFailed => 'Diese Datei ist kein Stimmpaket.';
+
+  @override
+  String get customizeVoiceVolume => 'Lautstärke der Stimme';
+
+  @override
+  String get customizeVoiceMissing => 'Paket fehlt';
+
+  @override
   String get customizeLengthCountsUp => 'Zählt hoch';
 
   @override

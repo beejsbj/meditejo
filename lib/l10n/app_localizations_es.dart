@@ -2927,6 +2927,28 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String get customizeVoice => 'Voz';
+
+  @override
+  String get customizeVoiceCaption =>
+      'Una frase breve hablada en cada intervalo, ninguna dos veces por sesión.';
+
+  @override
+  String get customizeVoiceAdd => 'Añadir';
+
+  @override
+  String get customizeVoiceAddPack => 'Añadir un paquete de voz';
+
+  @override
+  String get customizeVoiceAddFailed => 'Ese archivo no es un paquete de voz.';
+
+  @override
+  String get customizeVoiceVolume => 'Volumen de la voz';
+
+  @override
+  String get customizeVoiceMissing => 'Falta el paquete';
+
+  @override
   String get customizeLengthCountsUp => 'Cuenta hacia arriba';
 
   @override
