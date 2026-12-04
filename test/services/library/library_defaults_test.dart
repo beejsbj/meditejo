@@ -1,8 +1,13 @@
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:medito/providers/guided/guided_providers.dart';
 import 'package:medito/services/dharma_seed/dharma_seed_database.dart';
 import 'package:medito/services/dharma_seed/dharma_seed_source.dart';
+import 'package:medito/services/guided/guided_catalogue.dart';
+import 'package:medito/services/guided/guided_source.dart';
 import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_migration.dart';
 import 'package:medito/services/library/library_models.dart';
@@ -80,6 +85,23 @@ const _since2 = [
   'yt-playlist-PLbmYHvGI-YStGL1bzkuxj_xqFvHzvjxEY',
 ];
 
+/// What #163 added: Meditejo's own courses and shelves, in the set's order.
+const _since3 = [
+  'mg-course-start-here',
+  'mg-course-tmi',
+  'mg-course-jhana-burbea',
+  'mg-course-hard-moments',
+  'mg-course-rest-sleep',
+  'mg-course-five-minutes',
+  'mg-course-all',
+];
+
+/// Describes Meditejo's courses from the bundled manifest, as the app does.
+final _guided = GuidedSource(
+  loadManifest: () async =>
+      GuidedCatalogue.decode(File(guidedManifestAsset).readAsStringSync()),
+);
+
 void main() {
   late LibraryDatabase db;
   late DharmaSeedDatabase ds;
@@ -100,8 +122,12 @@ void main() {
       prepare: (d) async {
         await migrateDharmaSeedSaves(d, ds);
         await reclassifyLibraryDefaults(d);
-        await seedStarterSet(d, ds);
-        await addNewStarterItems(d, ds);
+        await seedStarterSet(d, ds, describeBuiltIn: _guided.libraryDraft);
+        await addNewStarterItems(
+          d,
+          ds,
+          describeBuiltIn: _guided.libraryDraft,
+        );
       },
     );
     addTearDown(store.dispose);
@@ -214,13 +240,14 @@ void main() {
       expect(entries.map((e) => e.sourceId).toSet(), {
         for (final item in starterSet) item.id,
       });
-      expect(entries.take(5).map((e) => e.sourceId), [
+      expect(entries.take(12).map((e) => e.sourceId), [
+        ..._since3,
         'ds-retreat-4496',
         'ds-retreat-1084',
         'ds-retreat-1183',
         'ds-retreat-1308',
         'ds-talk-60864',
-      ], reason: 'the first starter item leads the library');
+      ], reason: "Meditejo's own courses lead the library, then the rest");
       for (final id in [
         'ds-retreat-4496',
         'ds-retreat-1084',
@@ -392,7 +419,7 @@ void main() {
       ];
 
       test('the set holds the new courses and the single', () {
-        expect(starterSetVersion, 2);
+        expect(starterSetVersion, 3);
         expect([
           for (final i in starterSet)
             if (i.since == 2) i.id,
@@ -403,14 +430,14 @@ void main() {
       });
 
       test(
-        'a fresh install seeds them, opens the single, records v2',
+        'a fresh install seeds them, opens the single, records v3',
         () async {
           final store = await openStore();
           final entries = await store.entries();
           final ids = entries.map((e) => e.sourceId).toList();
           expect(ids, containsAll(_since2));
           expect(ids.toSet(), hasLength(ids.length), reason: 'no doubles');
-          expect(await db.metaValue('starter_version'), '2');
+          expect(await db.metaValue('starter_version'), '3');
 
           // The single has a placeholder row, so it opens before any lookup.
           final source = YoutubeSource(
@@ -447,13 +474,13 @@ void main() {
 
         final store = await openStore();
         final entries = await store.entries();
-        expect(entries, hasLength(before + _since2.length));
+        expect(entries, hasLength(before + _since2.length + _since3.length));
         expect(
-          entries.take(3).map((e) => e.sourceId),
-          _since2,
+          entries.take(10).map((e) => e.sourceId),
+          [..._since3, ..._since2],
           reason: 'new items lead the library, in the set\'s order',
         );
-        expect(await db.metaValue('starter_version'), '2');
+        expect(await db.metaValue('starter_version'), '3');
 
         // Removed, it stays removed.
         await store.remove(_since2.last);
@@ -504,12 +531,15 @@ void main() {
       });
 
       test(
-        'without YouTube nothing is added, and it does not ask again',
+        'without YouTube only the rest is added, and it does not ask again',
         () async {
           await seedStarterSet(db, ds, items: firstSet, version: 1);
           await addNewStarterItems(db, ds, includeYoutube: false);
-          expect(await db.allEntries(), hasLength(firstSet.length));
-          expect(await db.metaValue('starter_version'), '2');
+          expect(
+            (await db.allEntries()).map((e) => e.sourceId),
+            unorderedEquals([for (final i in firstSet) i.id, ..._since3]),
+          );
+          expect(await db.metaValue('starter_version'), '3');
         },
       );
 
@@ -548,6 +578,54 @@ void main() {
           expect(entry.coverUrl, 'https://i.ytimg.com/vi/$id/hqdefault.jpg');
         },
       );
+    });
+
+    group("Meditejo's own courses (#163)", () {
+      test('a fresh install leads with Start here, described offline', () async {
+        final entries = await (await openStore()).entries();
+        expect(entries.first.sourceId, 'mg-course-start-here');
+        final start = entries.first;
+        expect(start.kind, LibraryKind.course);
+        expect(start.group, LibraryGroup.practice);
+        expect(start.title, 'Start here');
+        expect(start.itemCount, 15);
+        expect(start.durationMs, greaterThan(0), reason: 'from the manifest');
+      });
+
+      test('an install seeded before them gets them once, leading', () async {
+        final before = [
+          for (final item in starterSet)
+            if (item.since < 3) item,
+        ];
+        await seedStarterSet(
+          db,
+          ds,
+          items: before,
+          version: 2,
+          clock: () => DateTime.now().subtract(const Duration(days: 30)),
+        );
+        final store = await openStore();
+        final entries = await store.entries();
+        expect(entries.take(7).map((e) => e.sourceId), _since3);
+        expect(await db.metaValue('starter_version'), '3');
+
+        await store.remove('mg-course-all');
+        final again = await openStore();
+        expect(
+          (await again.entries()).map((e) => e.sourceId),
+          isNot(contains('mg-course-all')),
+          reason: 'removed, it stays removed',
+        );
+      });
+
+      test('without the manifest it uses the listed titles', () async {
+        await seedStarterSet(db, ds);
+        final row = (await db.allEntries()).firstWhere(
+          (e) => e.sourceId == 'mg-course-hard-moments',
+        );
+        expect(row.title, 'For hard moments');
+        expect(row.itemCount, 11);
+      });
     });
   });
 }

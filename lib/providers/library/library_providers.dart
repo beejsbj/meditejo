@@ -10,7 +10,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:medito/providers/dharma_seed/dharma_seed_providers.dart';
 import 'package:medito/providers/dhammatalks/dhammatalks_providers.dart';
+import 'package:medito/providers/guided/guided_providers.dart';
 import 'package:medito/providers/pack/pack_provider.dart';
+import 'package:medito/services/guided/guided_source.dart';
 import 'package:medito/services/library/feed_refresher.dart';
 import 'package:medito/services/library/import_http.dart';
 import 'package:medito/services/library/import_service.dart';
@@ -44,8 +46,20 @@ final libraryStoreProvider = Provider<LibraryStore>((ref) {
       await migrateDharmaSeedSaves(db, dharmaSeed);
       await reclassifyLibraryDefaults(db);
       final includeYoutube = ref.read(youtubeAvailableProvider);
-      await seedStarterSet(db, dharmaSeed, includeYoutube: includeYoutube);
-      await addNewStarterItems(db, dharmaSeed, includeYoutube: includeYoutube);
+      // Its own reader, not the provider: that one depends on this store.
+      final guided = GuidedSource(loadManifest: loadBundledGuided);
+      await seedStarterSet(
+        db,
+        dharmaSeed,
+        describeBuiltIn: guided.libraryDraft,
+        includeYoutube: includeYoutube,
+      );
+      await addNewStarterItems(
+        db,
+        dharmaSeed,
+        describeBuiltIn: guided.libraryDraft,
+        includeYoutube: includeYoutube,
+      );
     },
   );
   ref.onDispose(store.dispose);
