@@ -116,11 +116,18 @@ class CategoryService {
     required this.catalogue,
     required this.library,
     this.dharmaSeed,
+    this.builtInSessions,
   });
 
   final CategoryCatalogue catalogue;
   final LibraryStore library;
   final DharmaSeedDatabase? dharmaSeed;
+
+  /// The rows a built-in catalogue (Meditejo's own sessions) holds for the
+  /// hand-picked IDs given, in their order; IDs it does not own are skipped.
+  /// Null lists none.
+  final Future<List<PackItemsModel>> Function(List<String> ids)?
+  builtInSessions;
 
   /// How many guessed courses (the model pass's and the keyword rules',
   /// newest first) and keyword-matched sessions a page lists. Hand-picked
@@ -277,13 +284,29 @@ class CategoryService {
   /// The categories with a Dharma Seed retreat or talk on their page. It does
   /// not depend on the library, so it is worked out once per catalogue
   /// edition, not on every library change.
+  ///
+  /// A category with a built-in session hand-picked for it counts too: those
+  /// are as fixed as the catalogue.
   Future<Set<String>> dharmaSeedCategories() async {
     final db = dharmaSeed;
-    if (db == null) return const {};
     return {
+      if (db != null)
+        for (final category in catalogue.categories)
+          if (await _dharmaSeedHas(category, db)) category.id,
       for (final category in catalogue.categories)
-        if (await _dharmaSeedHas(category, db)) category.id,
+        if ((await _builtIn(category.id)).isNotEmpty) category.id,
     };
+  }
+
+  /// The built-in sessions hand-picked for [categoryId].
+  Future<List<PackItemsModel>> _builtIn(String categoryId) async {
+    final read = builtInSessions;
+    if (read == null) return const [];
+    final ids = [
+      for (final id in catalogue.curatedIn(categoryId))
+        if (!id.startsWith(dharmaSeedPrefix)) id,
+    ];
+    return ids.isEmpty ? const [] : read(ids);
   }
 
   Future<bool> _dharmaSeedHas(
@@ -347,6 +370,12 @@ class CategoryService {
       practice = found.practice;
       talks = found.talks;
     }
+    // Meditejo's own sessions lead the practice ones.
+    practice = [
+      for (final item in await _builtIn(categoryId))
+        if (!owned.contains(item.id)) item,
+      ...practice,
+    ];
 
     return CategoryListing(
       category: category,

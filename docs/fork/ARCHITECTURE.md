@@ -246,6 +246,34 @@ built-in catalogue (BRIEF decision 3; research in `content-sources.md`).
   such a link previews and adds the built-in item with no request. A link it
   does not hold imports as before (a feed stays a feed).
 
+### Meditejo's own guided sessions (`mg-`)
+
+`lib/services/guided/`. The sessions Meditejo made (TMI stages, the go-to
+practices, DBT skills, flows and five-minute versions), shipped to every user
+as built-in defaults (#163).
+
+- **Manifest** (`assets/guided/manifest.json`, **in git**, metadata only):
+  every session (title, length, description, a sources line, its asset name),
+  the Dharma Seed talks a bundle lists (described here so the bundle reads
+  offline; they play through Dharma Seed), and the bundles in library order.
+  It is generated outside this repo from the sessions' own recipes; the audio
+  is always the public cut, with no line marked personal.
+- **Audio** is one file per session in a GitHub *prerelease* of this repo
+  (`release` in the manifest, `guided-<date>`), never bundled. The in-app
+  updater reads `/releases/latest`, which skips prereleases. A build can point
+  elsewhere with `--dart-define=MEDITEJO_GUIDED_AUDIO_BASE=<base url>/`
+  (`guided_ids.dart`), for testing before the release exists.
+- **IDs**: `mg-session-<slug>`, one per session whatever lists it, so finishing
+  one counts in every bundle; `mg-course-<slug>` for a bundle.
+- **Courses and shelves.** A bundle is a course (in order, with progress) or a
+  shelf (`PackModel.isShelf`): no progress, no play-next button, and never in
+  Continue (`continue_provider.dart`). A bundle item may carry a section heading.
+- **Starter set.** The bundles lead the library (`starter_set.dart`, version 3)
+  and are described offline when seeded (`seedStarterSet(describeBuiltIn:)`).
+  Start here comes first, so it is what Continue offers a fresh install.
+- **Practice labels** for the sessions are hand-picked in
+  `assets/categories/categories.json`; a practice's page lists them first.
+
 ### Hermes Amāra (`ha-`, off)
 
 See DECISIONS.md, 2026-10-27 (slice 8). The adapter exists but

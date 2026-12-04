@@ -8,6 +8,7 @@ import 'package:medito/models/explore/track_search_model.dart';
 import 'package:medito/models/pack/pack_model.dart';
 import 'package:medito/models/track/track.dart';
 import 'package:medito/services/content/content_source.dart';
+import 'package:medito/services/guided/guided_ids.dart';
 import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
@@ -279,6 +280,7 @@ class MyCourseSource implements ContentSource, CourseMembershipSource {
   static String sourceLabel(String id) {
     if (id.startsWith('ds-')) return 'Dharma Seed';
     if (id.startsWith('yt-')) return 'YouTube';
+    if (id.startsWith(guidedPrefix)) return guidedName;
     return importedLabel;
   }
 
