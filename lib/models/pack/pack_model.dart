@@ -15,6 +15,10 @@ abstract class PackModel with _$PackModel {
     String? path,
     String? description,
     @Default(false) bool isPublished,
+
+    /// A shelf to pick from, not a course to follow: no progress, no next
+    /// session, and never in Continue.
+    @Default(false) bool isShelf,
     @Default(<PackItemsModel>[]) List<PackItemsModel> items,
 
     /// The course's lead teacher, for the Teacher section.

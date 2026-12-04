@@ -500,6 +500,41 @@ void main() {
     expect(items.single.group, LibraryGroup.practice);
   });
 
+  group('a shelf (#163)', () {
+    PackModel shelf(String name) => _course(name).copyWith(isShelf: true);
+
+    test('with some sessions done offers nothing next', () async {
+      await addCourse('sleep', played: true);
+
+      final items = await read(checked: ['x-sleep-1'], packs: [shelf('sleep')]);
+
+      expect(items, isEmpty);
+    });
+
+    test('is never the fallback, even pinned or first', () async {
+      await addCourse('sleep');
+      await addCourse('a');
+      await prefs.setStringList('pinned_course_ids', ['x-course-sleep']);
+
+      final items = await read(packs: [shelf('sleep'), _course('a')]);
+
+      expect(items.single.trackId, 'x-a-1');
+    });
+
+    test('a session left partway in it resumes, without "N of M"', () async {
+      await addCourse('sleep', played: true);
+      await leftAt('x-sleep-2', DateTime(2026, 10, 18));
+
+      final items = await read(packs: [shelf('sleep')]);
+
+      expect(items.single.trackId, 'x-sleep-2');
+      expect(items.single.resume?.positionMs, 120000);
+      expect(items.single.sessionNumber, isNull);
+      expect(items.single.sessionTotal, isNull);
+      expect(items.single.completedSessions, 0);
+    });
+  });
+
   group('with nothing in progress', () {
     test('the next session of a pinned course', () async {
       await addCourse('a');

@@ -98,7 +98,11 @@ class _PackViewState extends ConsumerState<PackView>
       // Play is the bottom-most thing, always on screen: the next session a
       // thumb's reach away however long the course.
       bottomNavigationBar:
-          shown && pack != null && PackPlayButton.isPlayable(pack)
+          // A shelf is picked from, so it has no next session to play.
+          shown &&
+              pack != null &&
+              !pack.isShelf &&
+              PackPlayButton.isPlayable(pack)
           ? PackPlayButton(pack: pack, maxWidth: 960)
           : null,
       body: AdaptivePageBody(
@@ -262,7 +266,9 @@ class _PackViewState extends ConsumerState<PackView>
                 ),
               // Shown once a session is played: a course not yet begun has
               // nothing to measure.
-              if (pack.playableTracks.any((i) => i.isCompleted == true)) ...[
+              // A shelf has nothing to measure either.
+              if (!pack.isShelf &&
+                  pack.playableTracks.any((i) => i.isCompleted == true)) ...[
                 const SizedBox(height: 16),
                 _progress(pack),
               ],
