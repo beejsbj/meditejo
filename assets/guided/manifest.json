@@ -1,0 +1,739 @@
+{
+ "format": 1,
+ "edition": "2026-12-04",
+ "release": "guided-2026-12-04",
+ "sessions": [
+  {
+   "id": "mg-session-pranayama",
+   "asset": "pranayama.mp3",
+   "title": "Calming breath (prāṇāyāma)",
+   "durationMs": 872120,
+   "description": "Lengthen the out-breath, then breathe in for four and out for six, then let the breath go.",
+   "sources": "McKay, Wood and Brantley, The Dialectical Behavior Therapy Skills Workbook; Jon Kabat-Zinn; Thich Nhat Hanh; Vidyamala Burch; Bessel van der Kolk; davidji; Maria Baltazzi; Andrew Weil; Wilber, Patten, Leonard and Morelli, Integral Life Practice"
+  },
+  {
+   "id": "mg-session-body-scan",
+   "asset": "body-scan.mp3",
+   "title": "Body scan",
+   "durationMs": 921240,
+   "description": "Lying down, toe to crown. The aim is to fall awake, not asleep.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Kabat-Zinn; Tara Brach; Vidyamala Burch; Barbara Faison"
+  },
+  {
+   "id": "mg-session-vipassana",
+   "asset": "vipassana.mp3",
+   "title": "Noting (vipassanā)",
+   "durationMs": 816800,
+   "description": "Watch the breath, then name whatever is loudest with a soft word.",
+   "sources": "Tara Brach; Joseph Goldstein; Mahasi Sayadaw; Daniel Ingram; Shinzen Young; Sam Harris; Annaka Harris, Conscious; Pema Chödrön; the Satipaṭṭhāna Sutta"
+  },
+  {
+   "id": "mg-session-metta",
+   "asset": "metta.mp3",
+   "title": "Loving-kindness (mettā)",
+   "durationMs": 929320,
+   "description": "Wishing someone well, then yourself, then everyone.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Kabat-Zinn; Tara Brach; Ajahn Brahm; Stephen Batchelor, Buddhism Without Beliefs; Diana Winston; Sam Harris; Kristin Neff; Loch Kelly; Rick Hanson; the Dalai Lama; Jack Kornfield; Chris Gagné; the Karaṇīya Metta Sutta; Neil Tranter"
+  },
+  {
+   "id": "mg-session-open-awareness",
+   "asset": "open-awareness.mp3",
+   "title": "Open awareness",
+   "durationMs": 814820,
+   "description": "From one anchor, to whatever calls, to everything at once.",
+   "sources": "Jon Kabat-Zinn; Ajahn Brahm; Stephen Batchelor, Buddhism Without Beliefs; Diana Winston; Joseph Goldstein; Kelly Boys; Pema Chödrön; Loch Kelly; Henry Shukman; Adyashanti; Philip Kapleau"
+  },
+  {
+   "id": "mg-session-walking",
+   "asset": "walking.mp3",
+   "title": "Walking meditation (caṅkama)",
+   "durationMs": 813700,
+   "description": "Eyes open, phone in your pocket, on a route you know.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Kabat-Zinn; Thich Nhat Hanh; Sam Harris"
+  },
+  {
+   "id": "mg-session-humming",
+   "asset": "humming.mp3",
+   "title": "Humming breath (bhrāmarī)",
+   "durationMs": 654180,
+   "description": "A long low hum on each out-breath.",
+   "sources": "Thich Nhat Hanh; Anodea Judith, Eastern Body, Western Mind; Bessel van der Kolk; Jane McGonigal; davidji; John Henny"
+  },
+  {
+   "id": "mg-session-mantra",
+   "asset": "mantra.mp3",
+   "title": "Mantra (japa)",
+   "durationMs": 854080,
+   "description": "A word to rest on: aloud, then a whisper, then silent.",
+   "sources": "Swami Satyananda Saraswati, Yoga Nidra; Ajahn Brahm; Thich Nhat Hanh; davidji; Wilber, Patten, Leonard and Morelli, Integral Life Practice"
+  },
+  {
+   "id": "mg-session-yoga-nidra",
+   "asset": "yoga-nidra.mp3",
+   "title": "Deep rest (yoga nidrā)",
+   "durationMs": 1038840,
+   "description": "Lying down, following the voice, then coming back refreshed.",
+   "sources": "Swami Satyananda Saraswati, Yoga Nidra; Jon Kabat-Zinn; Thich Nhat Hanh; Kelly Boys"
+  },
+  {
+   "id": "mg-session-yoga-nidra-sleep",
+   "asset": "yoga-nidra-sleep.mp3",
+   "title": "Deep rest for sleep (yoga nidrā)",
+   "durationMs": 1063360,
+   "description": "The same deep rest, ending in sleep instead of waking.",
+   "sources": "Swami Satyananda Saraswati, Yoga Nidra; Jon Kabat-Zinn; Thich Nhat Hanh; Kelly Boys; Sebene Selassie"
+  },
+  {
+   "id": "mg-session-radical-acceptance",
+   "asset": "radical-acceptance.mp3",
+   "title": "Meeting a hard feeling",
+   "durationMs": 887280,
+   "description": "Recognise, allow and be kind to whatever is hard right now.",
+   "sources": "Culadasa, The Mind Illuminated; Tara Brach; Ajahn Brahm; Thich Nhat Hanh; Joseph Goldstein; Sam Harris; Kelly Boys; Vidyamala Burch; Kristin Neff; Pema Chödrön; Loch Kelly; Adyashanti; The Dalai Lama and Desmond Tutu, The Book of Joy; Sarah Blondin; Lidia Zylowska"
+  },
+  {
+   "id": "mg-session-radical-acceptance-pocket",
+   "asset": "radical-acceptance-pocket.mp3",
+   "title": "Meeting a hard feeling, short",
+   "durationMs": 463520,
+   "description": "The same steps, in under eight minutes.",
+   "sources": "Culadasa, The Mind Illuminated; Tara Brach; Ajahn Brahm; Thich Nhat Hanh; Joseph Goldstein; Sam Harris; Kelly Boys; Vidyamala Burch; Kristin Neff; Loch Kelly; The Dalai Lama and Desmond Tutu, The Book of Joy; Sarah Blondin; Lidia Zylowska"
+  },
+  {
+   "id": "mg-session-settle",
+   "asset": "settle.mp3",
+   "title": "Settling the nervous system",
+   "durationMs": 683960,
+   "description": "Lying down: a longer out-breath, a hand, a remembered safe moment.",
+   "sources": "Kelly Boys; Vidyamala Burch; Kristin Neff; Bessel van der Kolk; Peter Levine"
+  },
+  {
+   "id": "mg-session-metta-full",
+   "asset": "metta-full.mp3",
+   "title": "Loving-kindness, forgiveness and tonglen (mettā)",
+   "durationMs": 1208320,
+   "description": "Loving-kindness, then forgiveness, then tonglen.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Kabat-Zinn; Tara Brach; Ajahn Brahm; Stephen Batchelor, Buddhism Without Beliefs; Diana Winston; Sam Harris; Kristin Neff; Pema Chödrön; Loch Kelly; Rick Hanson; the Dalai Lama; The Dalai Lama and Desmond Tutu, The Book of Joy; Jack Kornfield; Chris Gagné; the Karaṇīya Metta Sutta; Neil Tranter"
+  },
+  {
+   "id": "mg-session-walking-street",
+   "asset": "walking-street.mp3",
+   "title": "Walking on a street",
+   "durationMs": 953780,
+   "description": "Walking practice for a busy street, with stops at the chimes.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Kabat-Zinn; Thich Nhat Hanh; Joseph Goldstein; Sam Harris; Douglas Harding; Richard Lang; the Dalai Lama"
+  },
+  {
+   "id": "mg-session-humming-chakra",
+   "asset": "humming-chakra.mp3",
+   "title": "Humming up the body (cakra)",
+   "durationMs": 942740,
+   "description": "Six places from the base to the brow, each with a seed sound.",
+   "sources": "Thich Nhat Hanh; Anodea Judith, Eastern Body, Western Mind; Daniel Ingram; davidji; John Henny"
+  },
+  {
+   "id": "mg-session-non-dual",
+   "asset": "non-dual.mp3",
+   "title": "Looking for the looker",
+   "durationMs": 858940,
+   "description": "Turn attention back on itself and look for who is looking.",
+   "sources": "Tara Brach; Sam Harris; Kelly Boys; Henry Shukman; Douglas Harding; Richard Lang"
+  },
+  {
+   "id": "mg-session-death",
+   "asset": "death.mp3",
+   "title": "Death contemplation (maraṇasati)",
+   "durationMs": 878440,
+   "description": "Death is certain and its time is not. What matters, then?",
+   "sources": "Stephen Batchelor, Buddhism Without Beliefs; Sam Harris; Adyashanti; Oliver Burkeman, Four Thousand Weeks; Marcus Aurelius, Meditations; Epictetus, Discourses; The Dalai Lama and Desmond Tutu, The Book of Joy; Jon Brooks; Jan Chozen Bays"
+  },
+  {
+   "id": "mg-session-death-above",
+   "asset": "death-above.mp3",
+   "title": "Death: the view from above",
+   "durationMs": 579040,
+   "description": "Seeing a life, and its end, at their true size.",
+   "sources": "Stephen Batchelor, Buddhism Without Beliefs; Oliver Burkeman, Four Thousand Weeks; Marcus Aurelius, Meditations; Donald Robertson, How to Think Like a Roman Emperor"
+  },
+  {
+   "id": "mg-session-energising-breath",
+   "asset": "energising-breath.mp3",
+   "title": "Energising breath",
+   "durationMs": 708380,
+   "description": "Three rounds of deep quick breaths and relaxed holds. Safety comes first.",
+   "sources": "McKay, Wood and Brantley, The Dialectical Behavior Therapy Skills Workbook; Wim Hof"
+  },
+  {
+   "id": "mg-session-jhana-breath",
+   "asset": "jhana-breath.mp3",
+   "title": "Jhāna with the breath",
+   "durationMs": 895400,
+   "description": "A long settle on the breath until attention starts to flow by itself.",
+   "sources": "Culadasa, The Mind Illuminated; Ajahn Brahm; Ajahn Chah; Leigh Brasington, Right Concentration; Daniel Ingram; Jon Brooks; davidji"
+  },
+  {
+   "id": "mg-session-jhana-pleasant",
+   "asset": "jhana-pleasant.mp3",
+   "title": "Jhāna through a pleasant feeling",
+   "durationMs": 946320,
+   "description": "The same, resting on something pleasant in the body.",
+   "sources": "Culadasa, The Mind Illuminated; Ajahn Brahm; Ajahn Chah; Leigh Brasington, Right Concentration; Daniel Ingram; Jon Brooks; davidji"
+  },
+  {
+   "id": "mg-session-dbt-listening",
+   "asset": "dbt-listening.mp3",
+   "title": "Listening to now",
+   "durationMs": 216760,
+   "description": "Sounds, here and now, when the mind is off somewhere else.",
+   "sources": "McKay, Wood and Brantley, The Dialectical Behavior Therapy Skills Workbook"
+  },
+  {
+   "id": "mg-session-dbt-sos",
+   "asset": "dbt-sos.mp3",
+   "title": "SOS: four steps for a hard moment",
+   "durationMs": 351840,
+   "description": "Stop, relax, check what's going on, choose one next step.",
+   "sources": "McKay, Wood and Brantley, The Dialectical Behavior Therapy Skills Workbook; Joseph Goldstein; Sam Harris"
+  },
+  {
+   "id": "mg-session-dbt-sos-eyes",
+   "asset": "dbt-sos-eyes.mp3",
+   "title": "SOS with eye movements",
+   "durationMs": 494600,
+   "description": "The same four steps, with slow side-to-side eye movements.",
+   "sources": "McKay, Wood and Brantley, The Dialectical Behavior Therapy Skills Workbook; Joseph Goldstein; Sam Harris"
+  },
+  {
+   "id": "mg-session-dbt-leaves",
+   "asset": "dbt-leaves.mp3",
+   "title": "Leaves on the stream",
+   "durationMs": 335040,
+   "description": "Put each thought on a leaf and let the water take it.",
+   "sources": "McKay, Wood and Brantley, The Dialectical Behavior Therapy Skills Workbook; Pema Chödrön"
+  },
+  {
+   "id": "mg-session-dbt-emotions",
+   "asset": "dbt-emotions.mp3",
+   "title": "Being with an emotion",
+   "durationMs": 471480,
+   "description": "Feel one emotion in the body without acting on it or pushing it away.",
+   "sources": "McKay, Wood and Brantley, The Dialectical Behavior Therapy Skills Workbook; Joseph Goldstein"
+  },
+  {
+   "id": "mg-session-dbt-wise-mind",
+   "asset": "dbt-wise-mind.mp3",
+   "title": "Wise mind",
+   "durationMs": 399600,
+   "description": "Find the place where feeling and reasoning agree, for a decision.",
+   "sources": "McKay, Wood and Brantley, The Dialectical Behavior Therapy Skills Workbook"
+  },
+  {
+   "id": "mg-session-dbt-safe-place",
+   "asset": "dbt-safe-place.mp3",
+   "title": "Safe place",
+   "durationMs": 606840,
+   "description": "Build a calm place in your mind, to come back to later.",
+   "sources": "McKay, Wood and Brantley, The Dialectical Behavior Therapy Skills Workbook"
+  },
+  {
+   "id": "mg-session-pranayama-5min",
+   "asset": "pranayama-5min.mp3",
+   "title": "Calming breath, five minutes",
+   "durationMs": 301720,
+   "description": "A five-minute Calming breath.",
+   "sources": "McKay, Wood and Brantley, The Dialectical Behavior Therapy Skills Workbook; Thich Nhat Hanh; Vidyamala Burch; davidji; Maria Baltazzi; Wilber, Patten, Leonard and Morelli, Integral Life Practice"
+  },
+  {
+   "id": "mg-session-body-scan-5min",
+   "asset": "body-scan-5min.mp3",
+   "title": "Body scan, five minutes",
+   "durationMs": 304640,
+   "description": "A five-minute Body scan.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Kabat-Zinn; Vidyamala Burch; Barbara Faison"
+  },
+  {
+   "id": "mg-session-vipassana-5min",
+   "asset": "vipassana-5min.mp3",
+   "title": "Noting, five minutes",
+   "durationMs": 312880,
+   "description": "A five-minute Noting.",
+   "sources": "Joseph Goldstein; Mahasi Sayadaw; Daniel Ingram; Shinzen Young; Sam Harris; the Satipaṭṭhāna Sutta"
+  },
+  {
+   "id": "mg-session-metta-5min",
+   "asset": "metta-5min.mp3",
+   "title": "Loving-kindness, five minutes",
+   "durationMs": 322440,
+   "description": "A five-minute Loving-kindness.",
+   "sources": "Culadasa, The Mind Illuminated; Tara Brach; Ajahn Brahm; Sam Harris; Kristin Neff; Loch Kelly; Jack Kornfield; the Karaṇīya Metta Sutta; Neil Tranter"
+  },
+  {
+   "id": "mg-session-open-awareness-5min",
+   "asset": "open-awareness-5min.mp3",
+   "title": "Open awareness, five minutes",
+   "durationMs": 306060,
+   "description": "A five-minute Open awareness.",
+   "sources": "Diana Winston; Pema Chödrön"
+  },
+  {
+   "id": "mg-session-walking-5min",
+   "asset": "walking-5min.mp3",
+   "title": "Walking, five minutes",
+   "durationMs": 309960,
+   "description": "A five-minute Walking meditation.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Kabat-Zinn; Thich Nhat Hanh"
+  },
+  {
+   "id": "mg-session-humming-5min",
+   "asset": "humming-5min.mp3",
+   "title": "Humming, five minutes",
+   "durationMs": 334880,
+   "description": "A five-minute Humming breath.",
+   "sources": "Thich Nhat Hanh; Anodea Judith, Eastern Body, Western Mind; John Henny"
+  },
+  {
+   "id": "mg-session-mantra-5min",
+   "asset": "mantra-5min.mp3",
+   "title": "Mantra, five minutes",
+   "durationMs": 324840,
+   "description": "A five-minute Mantra.",
+   "sources": "Swami Satyananda Saraswati, Yoga Nidra; davidji; Wilber, Patten, Leonard and Morelli, Integral Life Practice"
+  },
+  {
+   "id": "mg-session-radical-acceptance-5min",
+   "asset": "radical-acceptance-5min.mp3",
+   "title": "Meeting a hard feeling, five minutes",
+   "durationMs": 320040,
+   "description": "Recognise it, let it be, be kind to it.",
+   "sources": "Culadasa, The Mind Illuminated; Tara Brach; Ajahn Brahm; Thich Nhat Hanh; Joseph Goldstein; Kelly Boys; Vidyamala Burch; Kristin Neff; Loch Kelly; Sarah Blondin; Lidia Zylowska"
+  },
+  {
+   "id": "mg-session-non-dual-5min",
+   "asset": "non-dual-5min.mp3",
+   "title": "Looking for the looker, five minutes",
+   "durationMs": 307720,
+   "description": "A five-minute Looking for the looker.",
+   "sources": "Tara Brach; Sam Harris; Henry Shukman"
+  },
+  {
+   "id": "mg-session-death-5min",
+   "asset": "death-5min.mp3",
+   "title": "Death contemplation, five minutes",
+   "durationMs": 302240,
+   "description": "A five-minute Death contemplation.",
+   "sources": "Stephen Batchelor, Buddhism Without Beliefs; Sam Harris; Oliver Burkeman, Four Thousand Weeks; The Dalai Lama and Desmond Tutu, The Book of Joy; Jan Chozen Bays"
+  },
+  {
+   "id": "mg-session-tmi-stage-1",
+   "asset": "tmi-stage-1.mp3",
+   "title": "Stage 1: Preparing and arriving",
+   "durationMs": 840080,
+   "description": "Stage one. Establishing a practice. The goal is simple: sit every day, and learn to come into a sit gradually. You're in the right place if sitting isn't yet a settled daily habit, or if the preparation and the four steps aren't yet your own. What gets in the way: no time, putting it off, planning on the cushion, and doubt. You've finished with this stage when you don't miss a day unless you truly can't help it, and you rarely spend the sit planning. This sit walks through the preparation and the four steps in full. They're yours to learn by heart. In time, you'll run them yourself.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Brooks"
+  },
+  {
+   "id": "mg-session-tmi-stage-2",
+   "asset": "tmi-stage-2.mp3",
+   "title": "Stage 2: Waking up, returning, engaging",
+   "durationMs": 768520,
+   "description": "Stage two. Interrupted attention, and overcoming mind-wandering. You're in the right place if most of a sit goes to being lost in thought, with short stretches on the breath in between. That's the normal starting point, not failure. It happens in a chain. Something distracts you, you forget the breath, and the mind wanders. At this stage you work only on the last link: wandering for less time, and staying a little longer. What gets in the way: forgetting, a restless, jumping mind, and impatience. You've finished with this stage when you can stay with the breath for minutes, and wandering lasts only seconds.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Brooks"
+  },
+  {
+   "id": "mg-session-tmi-stage-3",
+   "asset": "tmi-stage-3.mp3",
+   "title": "Stage 3: Catching it sooner",
+   "durationMs": 819040,
+   "description": "Stage three. Extended attention, and overcoming forgetting. You're in the right place if you can stay with the breath for minutes and wandering is short, but the breath still drops out altogether. Forgetting works like this. Something in the background moves to the centre, the breath slips behind it, and then it's gone. Sleepiness shows up at this stage too. You've finished with this stage when the breath stays in awareness for the whole sit. No more forgetting, no more mind-wandering, no nodding off. That's the first milestone: continuous attention.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Brooks"
+  },
+  {
+   "id": "mg-session-tmi-stage-4",
+   "asset": "tmi-stage-4.mp3",
+   "title": "Stage 4: Watching the mind while it watches the breath",
+   "durationMs": 819360,
+   "description": "Stage four. Continuous attention, and overcoming gross distraction and strong dullness. You're in the right place if the breath never quite disappears, but attention still flicks away to sounds, thoughts and feelings. There are two things to deal with. Gross distraction: something else takes the centre, and the breath drops to the background. And strong dullness: the breath goes dim, and you drift toward sleep. You've finished with this stage when neither of those takes you away any more, though thoughts and sensations still come and go in the background.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Brooks"
+  },
+  {
+   "id": "mg-session-tmi-stage-5",
+   "asset": "tmi-stage-5.mp3",
+   "title": "Stage 5: Brightening",
+   "durationMs": 838840,
+   "description": "Stage five. Overcoming subtle dullness, and increasing mindfulness. You're in the right place if gross distraction and drowsiness are behind you, and your sits are stable and pleasant. That pleasant stability is the thing to watch. Subtle dullness is like dozing in a lounge chair under a beach umbrella on a warm day. Not asleep, not even sleepy. The breath is a little less vivid, the edges of awareness fade, and all of it is comfortable. Subtle dullness is easy to mistake for deep concentration. An hour can pass like minutes. You've finished with it when attention stays vivid and awareness stays wide for most of a sit, and mindfulness grows as the sit goes on.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Brooks"
+  },
+  {
+   "id": "mg-session-tmi-stage-6",
+   "asset": "tmi-stage-6.mp3",
+   "title": "Stage 6: One scope, everything else ignored",
+   "durationMs": 750120,
+   "description": "Stage six. Subduing subtle distractions. You're in the right place if the breath is vivid and awareness is bright. You may seem to have more background thoughts than before. It's like turning up the light in a dark room: they were always there. The aim is exclusive attention: staying on the breath without flicking to anything else, until thoughts begin to fade by themselves. When the effort stops, they come back. That's expected at this stage. Alongside it, awareness of the mind itself. You've finished with this stage when attention rarely flicks to sounds or sensations, thoughts are few and brief, and you know what the mind is doing all the time. That's the second milestone.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Brooks"
+  },
+  {
+   "id": "mg-session-tmi-stage-7",
+   "asset": "tmi-stage-7.mp3",
+   "title": "Stage 7: Letting the effort go",
+   "durationMs": 677160,
+   "description": "Stage seven. Exclusive attention, and unifying the mind. You're in the right place if you can hold exclusive attention and know what the mind is doing, but it still takes effort, and some days it doesn't come. The task is to keep applying that effort until it's no longer needed, and then to let it go. You've finished with this stage when attention stays stable and mindfulness stays strong with no effort at all. That's the third milestone.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Brooks"
+  },
+  {
+   "id": "mg-session-tmi-stage-8",
+   "asset": "tmi-stage-8.mp3",
+   "title": "Stage 8: Keeping out of the way",
+   "durationMs": 616720,
+   "description": "Stage eight. Mental pliancy, and pacifying the senses. You're in the right place if attention usually becomes effortless during a sit, even if it takes a while to get there. At this stage the senses go quiet. Ordinary body sensation gives way to comfort and pleasure, and joy arises: the joy of a child who has just been promised something long wanted. You've finished with this stage when that full ease of body and intense joy come in almost every sit, not just now and then.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Brooks"
+  },
+  {
+   "id": "mg-session-tmi-stage-9",
+   "asset": "tmi-stage-9.mp3",
+   "title": "Stage 9: Letting the joy settle",
+   "durationMs": 600520,
+   "description": "Stage nine. Calming the intensity of joy. You're in the right place if nearly every sit reaches ease in the body and strong joy, and the joy's own intensity keeps breaking it up. The task is to stay with it, and let it mature into tranquility and equanimity. You've finished with this stage when stable attention, mindfulness, joy and tranquility are there consistently, and equanimity is beginning.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Brooks"
+  },
+  {
+   "id": "mg-session-tmi-stage-10",
+   "asset": "tmi-stage-10.mp3",
+   "title": "Stage 10: Carrying it into the day",
+   "durationMs": 605160,
+   "description": "Stage ten. Tranquility and equanimity. You're in the right place if it all comes quickly when you sit: stable attention, mindfulness, joy, calm. And then it fades when you get up. The aim is for it to last from one sit to the next, until the line between meditating and not meditating mostly disappears. That's the fourth milestone. It isn't the end of the path. Calm is one wing. Insight is the other.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Brooks"
+  },
+  {
+   "id": "mg-session-tmi-stage-1-first",
+   "asset": "tmi-stage-1-first.mp3",
+   "title": "Stage 1: Preparing and arriving (first time)",
+   "durationMs": 901360,
+   "description": "With the stage's spoken opening, for your first sit with it. Stage one. Establishing a practice. The goal is simple: sit every day, and learn to come into a sit gradually. You're in the right place if sitting isn't yet a settled daily habit, or if the preparation and the four steps aren't yet your own. What gets in the way: no time, putting it off, planning on the cushion, and doubt. You've finished with this stage when you don't miss a day unless you truly can't help it, and you rarely spend the sit planning. This sit walks through the preparation and the four steps in full. They're yours to learn by heart. In time, you'll run them yourself.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Brooks"
+  },
+  {
+   "id": "mg-session-full-spectrum",
+   "asset": "full-spectrum.mp3",
+   "title": "Full spectrum: focus to open awareness",
+   "durationMs": 885480,
+   "description": "Focus, then noting, then open awareness, in one sit.",
+   "sources": "Jon Kabat-Zinn; Stephen Batchelor, Buddhism Without Beliefs; Diana Winston; Joseph Goldstein; Mahasi Sayadaw; Daniel Ingram; Sam Harris; Kelly Boys; Loch Kelly; Philip Kapleau; the Satipaṭṭhāna Sutta"
+  },
+  {
+   "id": "mg-session-vipassana-open-headless",
+   "asset": "vipassana-open-headless.mp3",
+   "title": "Noting, open awareness, then the headless look",
+   "durationMs": 1401980,
+   "description": "Eyes open partway through.",
+   "sources": "Stephen Batchelor, Buddhism Without Beliefs; Diana Winston; Joseph Goldstein; Mahasi Sayadaw; Daniel Ingram; Sam Harris; Kelly Boys; Loch Kelly; Douglas Harding; Richard Lang; Philip Kapleau; the Satipaṭṭhāna Sutta"
+  },
+  {
+   "id": "mg-session-breath-metta-looking",
+   "asset": "breath-metta-looking.mp3",
+   "title": "Breath, kindness, then looking",
+   "durationMs": 1530260,
+   "description": "Eyes open partway through.",
+   "sources": "Culadasa, The Mind Illuminated; Jon Kabat-Zinn; Tara Brach; Ajahn Brahm; Stephen Batchelor, Buddhism Without Beliefs; Diana Winston; Sam Harris; Kelly Boys; Kristin Neff; Loch Kelly; Douglas Harding; Richard Lang; Rick Hanson; the Dalai Lama; Jack Kornfield; Chris Gagné; the Karaṇīya Metta Sutta; Neil Tranter"
+  },
+  {
+   "id": "mg-session-breath-metta-body",
+   "asset": "breath-metta-body.mp3",
+   "title": "Breath, kindness, then the body",
+   "durationMs": 2153400,
+   "description": "Ends lying down for a body scan.",
+   "sources": "Culadasa, The Mind Illuminated; McKay, Wood and Brantley, The Dialectical Behavior Therapy Skills Workbook; Jon Kabat-Zinn; Tara Brach; Ajahn Brahm; Thich Nhat Hanh; Stephen Batchelor, Buddhism Without Beliefs; Diana Winston; Sam Harris; Vidyamala Burch; Kristin Neff; Loch Kelly; Rick Hanson; Bessel van der Kolk; the Dalai Lama; Jack Kornfield; Chris Gagné; davidji; Wilber, Patten, Leonard and Morelli, Integral Life Practice; the Karaṇīya Metta Sutta; Neil Tranter; Barbara Faison"
+  },
+  {
+   "id": "mg-session-breath-hum-mantra-open",
+   "asset": "breath-hum-mantra-open.mp3",
+   "title": "Breath, hum, mantra, then open",
+   "durationMs": 2153680,
+   "description": "Each practice hands the next what it needs.",
+   "sources": "McKay, Wood and Brantley, The Dialectical Behavior Therapy Skills Workbook; Swami Satyananda Saraswati, Yoga Nidra; Jon Kabat-Zinn; Ajahn Brahm; Thich Nhat Hanh; Stephen Batchelor, Buddhism Without Beliefs; Anodea Judith, Eastern Body, Western Mind; Diana Winston; Joseph Goldstein; Kelly Boys; Vidyamala Burch; Loch Kelly; Henry Shukman; Adyashanti; Bessel van der Kolk; davidji; John Henny; Philip Kapleau; Wilber, Patten, Leonard and Morelli, Integral Life Practice"
+  }
+ ],
+ "external": [
+  {
+   "id": "ds-talk-60869",
+   "title": "An Introduction to the Jhanas",
+   "teacher": "Rob Burbea",
+   "durationMs": 4231160
+  },
+  {
+   "id": "ds-talk-60863",
+   "title": "Counting Within the Breath (Guided Meditation)",
+   "teacher": "Rob Burbea",
+   "durationMs": 2895010
+  },
+  {
+   "id": "ds-talk-60884",
+   "title": "The Energy Body and the Whole-body breath (Instructions and Guided Meditation)",
+   "teacher": "Rob Burbea",
+   "durationMs": 3152790
+  },
+  {
+   "id": "ds-talk-60862",
+   "title": "Breathing with the Energy Body (Guided Meditation)",
+   "teacher": "Rob Burbea",
+   "durationMs": 2643870
+  },
+  {
+   "id": "ds-talk-60859",
+   "title": "Focusing on One Point (Intensity, Directionality, Subtlety) (Instructions)",
+   "teacher": "Rob Burbea",
+   "durationMs": 1784420
+  },
+  {
+   "id": "ds-talk-60871",
+   "title": "Metta Practice, and a few things about Piti (Instructions)",
+   "teacher": "Rob Burbea",
+   "durationMs": 1577610
+  },
+  {
+   "id": "ds-talk-60864",
+   "title": "Developing Piti, Developing Focus, Developing Wellbeing",
+   "teacher": "Rob Burbea",
+   "durationMs": 5324960
+  },
+  {
+   "id": "ds-talk-60867",
+   "title": "A Hidden Treasure: The Relationship with the Hindrances",
+   "teacher": "Rob Burbea",
+   "durationMs": 3771800
+  },
+  {
+   "id": "ds-talk-60861",
+   "title": "Attitude, Effort, Achievement, and View",
+   "teacher": "Rob Burbea",
+   "durationMs": 4187020
+  },
+  {
+   "id": "ds-talk-60882",
+   "title": "The First Jhana, and Playing and Working in (and out of) any Jhana",
+   "teacher": "Rob Burbea",
+   "durationMs": 5425430
+  },
+  {
+   "id": "ds-talk-60880",
+   "title": "The Second Jhana",
+   "teacher": "Rob Burbea",
+   "durationMs": 5465600
+  },
+  {
+   "id": "ds-talk-60891",
+   "title": "The Third Jhana",
+   "teacher": "Rob Burbea",
+   "durationMs": 4928570
+  },
+  {
+   "id": "ds-talk-60881",
+   "title": "The Fourth Jhana",
+   "teacher": "Rob Burbea",
+   "durationMs": 5495990
+  },
+  {
+   "id": "ds-talk-60870",
+   "title": "Jhanas and Insight",
+   "teacher": "Rob Burbea",
+   "durationMs": 5773160
+  },
+  {
+   "id": "ds-talk-60860",
+   "title": "Going Forwards",
+   "teacher": "Rob Burbea",
+   "durationMs": 2986430
+  }
+ ],
+ "bundles": [
+  {
+   "id": "mg-course-start-here",
+   "title": "Start here",
+   "description": "Fifteen sessions for a first month. Five minutes a day for a week, then the same practices at about fifteen minutes, ending on the first stage of The Mind Illuminated. One a day; repeat any you like.",
+   "shelf": false,
+   "items": [
+    {
+     "section": "Five minutes a day"
+    },
+    "mg-session-pranayama-5min",
+    "mg-session-body-scan-5min",
+    "mg-session-vipassana-5min",
+    "mg-session-metta-5min",
+    "mg-session-dbt-leaves",
+    "mg-session-open-awareness-5min",
+    "mg-session-walking-5min",
+    {
+     "section": "About fifteen minutes"
+    },
+    "mg-session-pranayama",
+    "mg-session-body-scan",
+    "mg-session-vipassana",
+    "mg-session-metta",
+    "mg-session-radical-acceptance",
+    "mg-session-walking",
+    "mg-session-open-awareness",
+    "mg-session-tmi-stage-1-first"
+   ]
+  },
+  {
+   "id": "mg-course-tmi",
+   "title": "The Mind Illuminated",
+   "description": "The ten stages, after Culadasa's book, with walking, loving-kindness and jhāna where the book points to them. Stay on a stage, sitting daily, until the next one describes your sits. Each stage's description says who it is for. Extend makes any of them longer.",
+   "shelf": true,
+   "items": [
+    {
+     "section": "Novice: Stages 1–3"
+    },
+    "mg-session-tmi-stage-1",
+    "mg-session-tmi-stage-2",
+    "mg-session-tmi-stage-3",
+    "mg-session-walking",
+    "mg-session-walking-street",
+    {
+     "section": "Skilled: Stages 4–6"
+    },
+    "mg-session-tmi-stage-4",
+    "mg-session-metta",
+    "mg-session-tmi-stage-5",
+    "mg-session-tmi-stage-6",
+    "mg-session-jhana-breath",
+    {
+     "section": "Transition: Stage 7"
+    },
+    "mg-session-tmi-stage-7",
+    "mg-session-jhana-pleasant",
+    {
+     "section": "Adept: Stages 8–10"
+    },
+    "mg-session-tmi-stage-8",
+    "mg-session-tmi-stage-9",
+    "mg-session-tmi-stage-10"
+   ]
+  },
+  {
+   "id": "mg-course-jhana-burbea",
+   "title": "Jhāna, with Rob Burbea",
+   "description": "A home pace through Rob Burbea's Practising the Jhānas retreat. Sit one of the two jhāna sessions daily, and every day or two listen to one of his recordings, in order: grounding, pīti and well-being, then the four jhānas. Move on to the four jhānas only when pīti comes in most sits.",
+   "shelf": false,
+   "items": [
+    {
+     "section": "Grounding"
+    },
+    "mg-session-jhana-breath",
+    "ds-talk-60869",
+    "ds-talk-60863",
+    "ds-talk-60884",
+    "ds-talk-60862",
+    "ds-talk-60859",
+    {
+     "section": "Pīti and well-being"
+    },
+    "mg-session-jhana-pleasant",
+    "ds-talk-60871",
+    "ds-talk-60864",
+    "ds-talk-60867",
+    "ds-talk-60861",
+    {
+     "section": "The four jhānas"
+    },
+    "ds-talk-60882",
+    "ds-talk-60880",
+    "ds-talk-60891",
+    "ds-talk-60881",
+    "ds-talk-60870",
+    "ds-talk-60860"
+   ]
+  },
+  {
+   "id": "mg-course-hard-moments",
+   "title": "For hard moments",
+   "description": "Short practices for when it's bad, fastest relief first. Safe place and Wise mind are best learned while calm. This is practice, not crisis care: if you are in danger, call someone or a crisis line first.",
+   "shelf": true,
+   "items": [
+    "mg-session-dbt-listening",
+    "mg-session-dbt-sos",
+    "mg-session-dbt-sos-eyes",
+    "mg-session-radical-acceptance-5min",
+    "mg-session-dbt-leaves",
+    "mg-session-dbt-emotions",
+    "mg-session-radical-acceptance-pocket",
+    "mg-session-dbt-wise-mind",
+    "mg-session-dbt-safe-place",
+    "mg-session-settle",
+    "mg-session-radical-acceptance"
+   ]
+  },
+  {
+   "id": "mg-course-rest-sleep",
+   "title": "Rest and sleep",
+   "description": "For lying down at night. Deep rest for sleep is the one written to end in sleep.",
+   "shelf": true,
+   "items": [
+    "mg-session-yoga-nidra-sleep",
+    "mg-session-settle",
+    "mg-session-yoga-nidra",
+    "mg-session-body-scan-5min",
+    "mg-session-pranayama-5min"
+   ]
+  },
+  {
+   "id": "mg-course-five-minutes",
+   "title": "Five minutes",
+   "description": "Each practice, cut to about five minutes, in the same words and voice.",
+   "shelf": true,
+   "items": [
+    "mg-session-pranayama-5min",
+    "mg-session-body-scan-5min",
+    "mg-session-vipassana-5min",
+    "mg-session-metta-5min",
+    "mg-session-open-awareness-5min",
+    "mg-session-walking-5min",
+    "mg-session-humming-5min",
+    "mg-session-mantra-5min",
+    "mg-session-radical-acceptance-5min",
+    "mg-session-non-dual-5min",
+    "mg-session-death-5min"
+   ]
+  },
+  {
+   "id": "mg-course-all",
+   "title": "All guided practices",
+   "description": "Every Meditejo practice, gentle to demanding, then five longer flows that join several into one sit.",
+   "shelf": true,
+   "items": [
+    {
+     "section": "Practices"
+    },
+    "mg-session-pranayama",
+    "mg-session-body-scan",
+    "mg-session-vipassana",
+    "mg-session-metta",
+    "mg-session-open-awareness",
+    "mg-session-walking",
+    "mg-session-humming",
+    "mg-session-mantra",
+    "mg-session-yoga-nidra",
+    "mg-session-yoga-nidra-sleep",
+    "mg-session-radical-acceptance",
+    "mg-session-radical-acceptance-pocket",
+    "mg-session-settle",
+    "mg-session-metta-full",
+    "mg-session-walking-street",
+    "mg-session-humming-chakra",
+    "mg-session-non-dual",
+    "mg-session-death",
+    "mg-session-death-above",
+    "mg-session-energising-breath",
+    "mg-session-jhana-breath",
+    "mg-session-jhana-pleasant",
+    {
+     "section": "Flows"
+    },
+    "mg-session-full-spectrum",
+    "mg-session-vipassana-open-headless",
+    "mg-session-breath-metta-looking",
+    "mg-session-breath-metta-body",
+    "mg-session-breath-hum-mantra-open"
+   ]
+  }
+ ]
+}

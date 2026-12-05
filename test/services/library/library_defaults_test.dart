@@ -355,12 +355,13 @@ void main() {
       );
       final store = await openStore();
       final entries = await store.entries();
-      // Pass 4: an install from before the starter set still gets the items
-      // added since (their `since` is 2), as an update brings them to every
-      // install; the first set stays out.
+      // Pass 4 and #163: an install from before the starter set still gets
+      // the items added since (their `since` is 2 or 3), as an update brings
+      // them to every install; the first set stays out.
       expect(entries.map((e) => e.sourceId).toSet(), {
         'ds-retreat-4496',
         ..._since2,
+        ..._since3,
       });
 
       for (final e in await store.entries()) {
