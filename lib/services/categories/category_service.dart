@@ -1,4 +1,5 @@
 import 'package:drift/drift.dart' show Variable;
+import 'package:medito/constants/types/type_constants.dart';
 import 'package:medito/models/pack/pack_model.dart';
 import 'package:medito/services/categories/category_catalogue.dart';
 import 'package:medito/services/categories/entry_labels.dart';
@@ -116,18 +117,17 @@ class CategoryService {
     required this.catalogue,
     required this.library,
     this.dharmaSeed,
-    this.builtInSessions,
+    this.builtInItems,
   });
 
   final CategoryCatalogue catalogue;
   final LibraryStore library;
   final DharmaSeedDatabase? dharmaSeed;
 
-  /// The rows a built-in catalogue (Meditejo's own sessions) holds for the
-  /// hand-picked IDs given, in their order; IDs it does not own are skipped.
-  /// Null lists none.
-  final Future<List<PackItemsModel>> Function(List<String> ids)?
-  builtInSessions;
+  /// The rows a built-in catalogue (Meditejo's own bundles and sessions)
+  /// holds for the hand-picked IDs given, in their order; IDs it does not own
+  /// are skipped. A bundle's row has type pack. Null lists none.
+  final Future<List<PackItemsModel>> Function(List<String> ids)? builtInItems;
 
   /// How many guessed courses (the model pass's and the keyword rules',
   /// newest first) and keyword-matched sessions a page lists. Hand-picked
@@ -298,9 +298,9 @@ class CategoryService {
     };
   }
 
-  /// The built-in sessions hand-picked for [categoryId].
+  /// The built-in bundles and sessions hand-picked for [categoryId].
   Future<List<PackItemsModel>> _builtIn(String categoryId) async {
-    final read = builtInSessions;
+    final read = builtInItems;
     if (read == null) return const [];
     final ids = [
       for (final id in catalogue.curatedIn(categoryId))
@@ -370,10 +370,19 @@ class CategoryService {
       practice = found.practice;
       talks = found.talks;
     }
-    // Meditejo's own sessions lead the practice ones.
-    practice = [
+    // Meditejo's own bundles lead the courses, its sessions the practice ones.
+    final builtIn = [
       for (final item in await _builtIn(categoryId))
         if (!owned.contains(item.id)) item,
+    ];
+    courses = [
+      for (final item in builtIn)
+        if (item.type == TypeConstants.pack) item,
+      ...courses,
+    ];
+    practice = [
+      for (final item in builtIn)
+        if (item.type != TypeConstants.pack) item,
       ...practice,
     ];
 

@@ -180,13 +180,16 @@ class GuidedSource
   Future<bool> courseLists(String courseId, String trackId) async =>
       (await catalogue()).bundle(courseId)?.items.contains(trackId) ?? false;
 
-  /// The rows for [ids] that are this catalogue's sessions, in that order;
-  /// for a practice's page.
-  Future<List<PackItemsModel>> sessionItems(Iterable<String> ids) async {
+  /// The rows for [ids] that are this catalogue's bundles or sessions, in
+  /// that order; for a practice's page. A bundle's row is a pack.
+  Future<List<PackItemsModel>> curatedItems(Iterable<String> ids) async {
     final cat = await catalogue();
     return [
       for (final id in ids)
-        if (cat.sessions[id] case final session?) _sessionItem(session),
+        if (cat.bundle(id) case final bundle?)
+          _bundleItem(cat, bundle)
+        else if (cat.sessions[id] case final session?)
+          _sessionItem(session),
     ];
   }
 

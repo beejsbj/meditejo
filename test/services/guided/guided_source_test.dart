@@ -200,13 +200,23 @@ void main() {
       expect(await source().libraryDraft('ds-talk-1'), isNull);
     });
 
-    test('sessionItems keeps its own sessions, in the order asked', () async {
-      final rows = await source().sessionItems([
+    test('curatedItems keeps its own bundles and sessions, in order', () async {
+      final rows = await source().curatedItems([
         'mg-session-nidra',
         'ds-retreat-1',
+        'mg-course-start',
         'mg-session-breath',
       ]);
-      expect(rows.map((r) => r.id), ['mg-session-nidra', 'mg-session-breath']);
+      expect(rows.map((r) => r.id), [
+        'mg-session-nidra',
+        'mg-course-start',
+        'mg-session-breath',
+      ]);
+      expect(rows.map((r) => r.type), [
+        TypeConstants.track,
+        TypeConstants.pack,
+        TypeConstants.track,
+      ]);
     });
   });
 

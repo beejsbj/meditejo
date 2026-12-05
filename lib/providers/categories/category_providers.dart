@@ -17,7 +17,7 @@ final categoryServiceProvider = FutureProvider<CategoryService>((ref) async {
     catalogue: await ref.watch(categoryCatalogueProvider.future),
     library: ref.watch(libraryStoreProvider),
     dharmaSeed: ref.watch(dharmaSeedDatabaseProvider),
-    builtInSessions: ref.watch(guidedSourceProvider).sessionItems,
+    builtInItems: ref.watch(guidedSourceProvider).curatedItems,
   );
 });
 
