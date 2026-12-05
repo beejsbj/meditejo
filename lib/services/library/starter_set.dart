@@ -46,6 +46,9 @@ const starterSetVersion = 3;
 const starterSet = <StarterItem>[
   // Meditejo's own sessions (#163): the paths first, then the shelves.
   // Start here leads, so it is what Home's Continue offers a fresh install.
+  // shortcut: Start here ends on Stage 1 with its opening as a session of its
+  // own (`mg-session-tmi-stage-1-first`), so it does not tick Stage 1 on the
+  // TMI shelf; fold it into Stage 1 once a session has versions (#163 item 8).
   StarterItem(
     id: 'mg-course-start-here',
     kind: LibraryKind.course,
@@ -53,6 +56,8 @@ const starterSet = <StarterItem>[
     itemCount: 15,
     since: 3,
   ),
+  // shortcut: a shelf in the manifest (no progress, not in Continue) until
+  // TMI has a "stay on your stage" pace (#163 item 5); then make it a course.
   StarterItem(
     id: 'mg-course-tmi',
     kind: LibraryKind.course,
