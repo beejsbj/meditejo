@@ -29,8 +29,7 @@ void main() {
       expect(find.text('Mixed Weekend'), findsOneWidget);
       expect(find.text('Jhana Retreat', skipOffstage: false), findsOneWidget);
       expect(find.text('Teachers'), findsOneWidget);
-      // The name is also a search suggestion beside the field.
-      expect(find.text('Rob Burbea'), findsNWidgets(2));
+      expect(find.text('Rob Burbea'), findsOneWidget);
       // With no chip, practice leads (decision 11).
       expect(find.text('Latest talks'), findsNothing);
       expect(find.text('Latest guided practice'), findsOneWidget);
@@ -419,7 +418,9 @@ void main() {
     testWidgets('suggestions run the search when tapped', (tester) async {
       final app = await DharmaSeedTestApp.create(tester);
       await app.pump(tester, const ExploreView());
-      await tester.tap(find.byKey(const ValueKey('suggestion_jhana')));
+      final jhana = find.byKey(const ValueKey('suggestion_jhana'));
+      await tester.ensureVisible(jhana);
+      await tester.tap(jhana);
       await DharmaSeedTestApp.settle(tester);
       expect(find.widgetWithText(TextField, 'jhana'), findsOneWidget);
       expect(find.text('Jhana basics'), findsOneWidget);
@@ -431,15 +432,15 @@ void main() {
       final app = await DharmaSeedTestApp.create(tester);
       await app.pump(tester, const ExploreView());
 
-      await tester.tap(find.byKey(const ValueKey('suggestion_Rob Burbea')));
+      for (final term in searchSuggestions) {
+        expect(find.byKey(ValueKey('suggestion_$term')), findsOneWidget);
+      }
+      final metta = find.byKey(const ValueKey('suggestion_metta'));
+      await tester.ensureVisible(metta);
+      await tester.tap(metta);
       await DharmaSeedTestApp.settle(tester);
 
-      expect(find.widgetWithText(TextField, 'Rob Burbea'), findsOneWidget);
-      expect(find.text('Teachers'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('teacher_row_ds-teacher-1')),
-        findsOneWidget,
-      );
+      expect(find.widgetWithText(TextField, 'metta'), findsOneWidget);
     });
 
     testWidgets('groups teachers, courses and talks in that order', (

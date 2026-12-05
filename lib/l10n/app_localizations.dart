@@ -4387,7 +4387,7 @@ abstract class AppLocalizations {
   /// First-launch intro: where the content comes from
   ///
   /// In en, this message translates to:
-  /// **'Dharma Seed is built in. Add podcasts, YouTube or your own files.'**
+  /// **'Guided sessions and Dharma Seed are built in. Add podcasts, YouTube or your own files.'**
   String get introSources;
 
   /// First-launch intro: no account, data stays on the device

@@ -122,8 +122,9 @@ void main() {
       final retreat = RegExp(r'^ds-retreat-(\d+)$').firstMatch(id);
       final talk = RegExp(r'^ds-talk-(\d+)$').firstMatch(id);
       if (retreat == null && talk == null) {
-        // A starter-set item from another source (a YouTube playlist).
-        expect(id, matches(RegExp(r'^(yt|lib)-')), reason: id);
+        // A starter-set item from another source (a YouTube playlist), or
+        // Meditejo's own (checked against its manifest in guided_test).
+        expect(id, matches(RegExp(r'^(yt|lib|mg)-')), reason: id);
         continue;
       }
       final table = retreat != null ? 'ds_retreats' : 'ds_talks';

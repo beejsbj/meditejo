@@ -439,13 +439,15 @@ Future<void> _run(
 
 /// The session a course's Play starts: the shared "next session" rule
 /// (partway first, else the first unfinished), or the first session again
-/// for a finished course. [played] is the global finished set.
+/// for a finished course. [played] is the global finished set. A shelf has
+/// none: it is not played as a unit, so its Play opens it.
 @visibleForTesting
 PackItemsModel? nextSessionIn(
   PackModel pack,
   Set<String> played, {
   Map<String, DateTime> partial = const {},
 }) {
+  if (pack.isShelf) return null;
   final done = {
     ...played,
     for (final i in pack.items)

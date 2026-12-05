@@ -4,8 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/providers/categories/category_providers.dart';
 import 'package:medito/providers/dharma_seed/dharma_seed_providers.dart';
+import 'package:medito/providers/guided/guided_providers.dart';
 import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/services/categories/category_catalogue.dart';
+import 'package:medito/services/guided/guided_catalogue.dart';
+import 'package:medito/services/guided/guided_source.dart';
 import 'package:medito/services/library/library_models.dart';
 
 import '../../helpers/library_fixtures.dart';
@@ -28,6 +31,14 @@ void main() {
           libraryStoreProvider.overrideWithValue(h.store),
           dharmaSeedDatabaseProvider.overrideWithValue(h.dsDb),
           categoryCatalogueProvider.overrideWith((ref) async => catalogue),
+          // The bundled manifest, read from disk: no Flutter binding here.
+          guidedSourceProvider.overrideWithValue(
+            GuidedSource(
+              loadManifest: () async => GuidedCatalogue.decode(
+                File(guidedManifestAsset).readAsStringSync(),
+              ),
+            ),
+          ),
         ],
       );
       addTearDown(container.dispose);

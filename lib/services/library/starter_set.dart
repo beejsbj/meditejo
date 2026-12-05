@@ -35,14 +35,71 @@ class StarterItem {
 
 /// Raised whenever items join [starterSet], with their `since` set to it.
 /// 1: the set as first shipped. 2: pass 4 (Qualia Mastery II, Vervaeke's
-/// After Socrates practices and its missing practice #1).
-const starterSetVersion = 2;
+/// After Socrates practices and its missing practice #1). 3: Meditejo's own
+/// guided courses and shelves (#163), leading the library.
+const starterSetVersion = 3;
 
 /// Burooj's built-in starter set (docs/fork/BRIEF.md, decision 13), in the
 /// order it should lead the library. Seeded once, on the first run with an
 /// empty library; see `seedStarterSet`. Items added later carry `since`, so
 /// existing installs get them once too; see `addNewStarterItems`.
 const starterSet = <StarterItem>[
+  // Meditejo's own sessions (#163): the paths first, then the shelves.
+  // Start here leads, so it is what Home's Continue offers a fresh install.
+  // shortcut: Start here ends on Stage 1 with its opening as a session of its
+  // own (`mg-session-tmi-stage-1-first`), so it does not tick Stage 1 on the
+  // TMI shelf; fold it into Stage 1 once a session has versions (#163 item 8).
+  StarterItem(
+    id: 'mg-course-start-here',
+    kind: LibraryKind.course,
+    title: 'Start here',
+    itemCount: 15,
+    since: 3,
+  ),
+  // shortcut: a shelf in the manifest (no progress, not in Continue) until
+  // TMI has a "stay on your stage" pace (#163 item 5); then make it a course.
+  StarterItem(
+    id: 'mg-course-tmi',
+    kind: LibraryKind.course,
+    title: 'The Mind Illuminated',
+    itemCount: 15,
+    since: 3,
+  ),
+  StarterItem(
+    id: 'mg-course-jhana-burbea',
+    kind: LibraryKind.course,
+    title: 'Jhāna, with Rob Burbea',
+    itemCount: 17,
+    since: 3,
+  ),
+  StarterItem(
+    id: 'mg-course-hard-moments',
+    kind: LibraryKind.course,
+    title: 'For hard moments',
+    itemCount: 11,
+    since: 3,
+  ),
+  StarterItem(
+    id: 'mg-course-rest-sleep',
+    kind: LibraryKind.course,
+    title: 'Rest and sleep',
+    itemCount: 5,
+    since: 3,
+  ),
+  StarterItem(
+    id: 'mg-course-five-minutes',
+    kind: LibraryKind.course,
+    title: 'Five minutes',
+    itemCount: 11,
+    since: 3,
+  ),
+  StarterItem(
+    id: 'mg-course-all',
+    kind: LibraryKind.course,
+    title: 'All guided practices',
+    itemCount: 27,
+    since: 3,
+  ),
   StarterItem(
     id: 'ds-retreat-4496',
     kind: LibraryKind.course,

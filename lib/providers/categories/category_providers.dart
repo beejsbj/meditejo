@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:medito/providers/dharma_seed/dharma_seed_providers.dart';
+import 'package:medito/providers/guided/guided_providers.dart';
 import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/services/categories/category_catalogue.dart';
 import 'package:medito/services/categories/category_service.dart';
@@ -16,6 +17,7 @@ final categoryServiceProvider = FutureProvider<CategoryService>((ref) async {
     catalogue: await ref.watch(categoryCatalogueProvider.future),
     library: ref.watch(libraryStoreProvider),
     dharmaSeed: ref.watch(dharmaSeedDatabaseProvider),
+    builtInItems: ref.watch(guidedSourceProvider).curatedItems,
   );
 });
 

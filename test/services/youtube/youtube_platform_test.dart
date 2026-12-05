@@ -46,6 +46,8 @@ void main() {
         await ds.close();
       });
       expect(container.read(contentSourcesProvider).map((s) => s.prefix), [
+        // Meditejo's own guided sessions: bundled, on every platform.
+        'mg-',
         'ds-',
         'dt-',
         'lib-',
@@ -56,7 +58,8 @@ void main() {
       ]);
       await seedStarterSet(db, ds, includeYoutube: false);
       final entries = await db.allEntries();
-      expect(entries, hasLength(5));
+      // The seven guided bundles and the five Dharma Seed items.
+      expect(entries, hasLength(12));
       expect(entries.any((e) => e.sourceId.startsWith('yt-')), isFalse);
       expect(await db.youtubeCourses(), isEmpty);
     },

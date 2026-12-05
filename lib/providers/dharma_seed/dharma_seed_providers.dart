@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:medito/providers/audiobookshelf/abs_providers.dart';
 import 'package:medito/providers/dhammatalks/dhammatalks_providers.dart';
+import 'package:medito/providers/guided/guided_providers.dart';
 import 'package:medito/providers/hermes_amara/hermes_amara_providers.dart';
 import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/services/content/content_source.dart';
@@ -47,6 +48,8 @@ final dharmaSeedSourceProvider = Provider<DharmaSeedSource>(
 /// built-in catalogues come first, in the order their results are merged.
 final Provider<List<ContentSource>> contentSourcesProvider = Provider(
   (ref) => [
+    // Meditejo's own sessions lead Explore's merged lists.
+    ref.watch(guidedSourceProvider),
     ref.watch(dharmaSeedSourceProvider),
     ref.watch(dhammatalksSourceProvider),
     // Dormant until the foundation gives permission (DECISIONS.md, 2026-10-27).

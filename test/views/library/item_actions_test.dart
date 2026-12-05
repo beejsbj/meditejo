@@ -216,6 +216,23 @@ void main() {
       );
     });
 
+    test('Play on a shelf starts nothing, so it opens the shelf', () {
+      final shelf = PackModel(
+        id: 'mg-course-shelf',
+        title: 'S',
+        isShelf: true,
+        items: [
+          PackItemsModel(
+            type: TypeConstants.track,
+            id: 't1',
+            title: 't1',
+            path: '/tracks/t1',
+          ),
+        ],
+      );
+      expect(nextSessionIn(shelf, const {}), isNull);
+    });
+
     test('a downloaded session does not offer Download again', () {
       final actions = itemActionsFor(
         const ItemActionsSpec(id: 'ds-talk-1'),

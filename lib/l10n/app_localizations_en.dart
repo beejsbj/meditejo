@@ -1,6 +1,5 @@
 // ignore: unused_import
 import 'package:intl/intl.dart' as intl;
-
 import 'app_localizations.dart';
 
 // ignore_for_file: type=lint
@@ -2374,7 +2373,8 @@ class AppLocalizationsEn extends AppLocalizations {
       locale: localeName,
       other:
           'It is also in $count of your playlists, where it will show as unavailable.',
-      one: 'It is also in one of your playlists, where it will show as unavailable.',
+      one:
+          'It is also in one of your playlists, where it will show as unavailable.',
     );
     return '$_temp0';
   }
@@ -2502,7 +2502,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get introSources =>
-      'Dharma Seed is built in. Add podcasts, YouTube or your own files.';
+      'Guided sessions and Dharma Seed are built in. Add podcasts, YouTube or your own files.';
 
   @override
   String get introPrivate =>

@@ -32,10 +32,10 @@ import 'package:medito/widgets/cards/section_title.dart';
 import 'package:medito/widgets/widgets.dart';
 import 'package:medito/views/library/library_add_sheet.dart';
 
-/// A few starting points shown beside the empty search field. They are
-/// Burooj's own material (see docs/fork/BRIEF.md), not a ranking of Dharma
-/// Seed.
-const searchSuggestions = ['Rob Burbea', 'metta', 'jhana', 'emptiness'];
+/// A few starting points shown beside the empty search field: what a
+/// newcomer looks for first, then the practices Meditejo is built around
+/// (#163). Search terms, so not translated: the catalogues are English.
+const searchSuggestions = ['sleep', 'body scan', 'metta', 'jhana'];
 
 /// The Explore tab: find something to add. A search field sits at the top.
 /// With nothing typed it browses: Practice and Talks chips, the ways to

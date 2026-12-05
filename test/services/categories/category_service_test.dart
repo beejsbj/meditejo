@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:medito/constants/types/type_constants.dart';
+import 'package:medito/models/pack/pack_model.dart';
 import 'package:medito/services/categories/category_catalogue.dart';
 import 'package:medito/services/categories/category_service.dart';
 import 'package:medito/services/categories/entry_labels.dart';
@@ -123,6 +125,36 @@ void main() {
         ]);
       },
     );
+  });
+
+  group('built-in items', () {
+    test('a curated bundle lists as a course, a session as practice', () async {
+      final curated = CategoryCatalogue.parse('''
+{"format": 1, "version": 99, "updated": "2027-01-01",
+ "categories": [{"id": "tmi", "name": "TMI"}],
+ "curated": [{"id": "mg-course-a", "categories": ["tmi"]},
+             {"id": "mg-session-b", "categories": ["tmi"]}],
+ "rules": []}''');
+      PackItemsModel row(String id, String type) =>
+          PackItemsModel(type: type, id: id, title: id, path: '/$id');
+      final service = CategoryService(
+        catalogue: curated,
+        library: store,
+        builtInItems: (ids) async => [
+          for (final id in ids)
+            row(
+              id,
+              id.startsWith('mg-course')
+                  ? TypeConstants.pack
+                  : TypeConstants.track,
+            ),
+        ],
+      );
+      final listing = await service.listing('tmi', entries: const []);
+      expect(listing.courses.map((c) => c.id), ['mg-course-a']);
+      expect(listing.practiceSessions.map((s) => s.id), ['mg-session-b']);
+      expect(await service.dharmaSeedCategories(), contains('tmi'));
+    });
   });
 
   group('labels of an entry', () {

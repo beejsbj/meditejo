@@ -2748,7 +2748,7 @@
   "@introPractice": {
     "description": "First-launch intro: what you can do (courses, talks, timer)"
   },
-  "introSources": "Dharma Seed is built in. Add podcasts, YouTube or your own files.",
+  "introSources": "Guided sessions and Dharma Seed are built in. Add podcasts, YouTube or your own files.",
   "@introSources": {
     "description": "First-launch intro: where the content comes from"
   },

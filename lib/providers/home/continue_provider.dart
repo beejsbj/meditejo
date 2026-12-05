@@ -75,12 +75,15 @@ Future<List<ContinueItem>> _readContinue(
     for (final place in places.values) place.trackId: place.updatedAt,
   };
 
-  // The same rule as the course page's play button.
-  NextSession? nextIn(PackModel pack) =>
-      nextSessionFor(pack, partial: partial, completedIds: checked);
+  // The same rule as the course page's play button. A shelf has no next
+  // session: it is picked from, never followed.
+  NextSession? nextIn(PackModel pack) => pack.isShelf
+      ? null
+      : nextSessionFor(pack, partial: partial, completedIds: checked);
 
   int? numberIn(PackModel? pack, String trackId) {
-    final index = pack?.playableTracks.indexWhere((i) => i.id == trackId) ?? -1;
+    if (pack == null || pack.isShelf) return null;
+    final index = pack.playableTracks.indexWhere((i) => i.id == trackId);
     return index < 0 ? null : index + 1;
   }
 
@@ -155,8 +158,10 @@ Future<List<ContinueItem>> _readContinue(
               : (pack?.coverUrl ?? ''),
           resume: place.point,
           sessionNumber: numberIn(pack, place.trackId),
-          sessionTotal: pack?.playableTracks.length,
-          completedSessions: pack == null ? 0 : doneIn(pack),
+          sessionTotal: pack == null || pack.isShelf
+              ? null
+              : pack.playableTracks.length,
+          completedSessions: pack == null || pack.isShelf ? 0 : doneIn(pack),
         ),
       );
     } catch (e) {

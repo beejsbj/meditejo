@@ -94,6 +94,7 @@ const _starterVersionKey = 'starter_version';
 Future<void> seedStarterSet(
   LibraryDatabase library,
   DharmaSeedDatabase dharmaSeed, {
+  StarterDescriber? describeBuiltIn,
   List<StarterItem> items = starterSet,
   bool includeYoutube = true,
   int version = starterSetVersion,
@@ -115,6 +116,7 @@ Future<void> seedStarterSet(
           await _starterDraft(
             item,
             describe,
+            describeBuiltIn,
             now.subtract(Duration(seconds: i)),
           ),
         );
@@ -158,6 +160,7 @@ Future<void> seedStarterSet(
 Future<void> addNewStarterItems(
   LibraryDatabase library,
   DharmaSeedDatabase dharmaSeed, {
+  StarterDescriber? describeBuiltIn,
   List<StarterItem> items = starterSet,
   bool includeYoutube = true,
   int version = starterSetVersion,
@@ -185,6 +188,7 @@ Future<void> addNewStarterItems(
         await _starterDraft(
           fresh[i],
           describe,
+          describeBuiltIn,
           now.subtract(Duration(seconds: i)),
         ),
       ));
@@ -203,16 +207,29 @@ Future<void> addNewStarterItems(
   }
 }
 
+/// Describes a built-in starter item (Meditejo's own courses) offline, or
+/// null when it cannot.
+typedef StarterDescriber = Future<LibraryDraft?> Function(String id);
+
 /// The library row for a starter [item], described from the catalogue
-/// where it can be, else from the data file.
+/// where it can be (Dharma Seed's, or a built-in one through
+/// [describeBuiltIn]), else from the data file.
 Future<LibraryEntriesCompanion> _starterDraft(
   StarterItem item,
   DharmaSeedSource describe,
+  StarterDescriber? describeBuiltIn,
   DateTime addedAt,
 ) async {
-  final draft = item.id.startsWith(dharmaSeedPrefix)
-      ? await describe.libraryDraft(item.id)
-      : null;
+  LibraryDraft? draft;
+  if (item.id.startsWith(dharmaSeedPrefix)) {
+    draft = await describe.libraryDraft(item.id);
+  } else if (describeBuiltIn != null) {
+    try {
+      draft = await describeBuiltIn(item.id);
+    } catch (e) {
+      AppLogger.w('LIBRARY', 'Could not describe ${item.id}: $e');
+    }
+  }
   return LibraryEntriesCompanion.insert(
     sourceId: item.id,
     kind: item.kind.name,
