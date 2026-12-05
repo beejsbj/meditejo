@@ -203,7 +203,7 @@ class GuidedSource
     return CatalogueExplore(
       courses: [for (final bundle in cat.bundles) _bundleItem(cat, bundle)],
       talks: [for (final session in cat.sessions.values) _sessionItem(session)],
-      hasCatalogue: true,
+      hasCatalogue: cat.bundles.isNotEmpty || cat.sessions.isNotEmpty,
     );
   }
 

@@ -13,6 +13,7 @@ import 'package:medito/l10n/app_localizations.dart';
 import 'package:medito/models/local_all_stats.dart';
 import 'package:medito/providers/dharma_seed/dharma_seed_providers.dart';
 import 'package:medito/providers/dhammatalks/dhammatalks_providers.dart';
+import 'package:medito/providers/guided/guided_providers.dart';
 import 'package:medito/services/dhammatalks/dhammatalks_source.dart';
 import 'package:medito/providers/library/import_providers.dart';
 import 'package:medito/providers/library/library_providers.dart';
@@ -28,6 +29,7 @@ import 'package:medito/services/library/share_intake.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'dhammatalks_fixtures.dart';
+import 'guided_fixtures.dart';
 import 'dharma_seed_app.dart';
 import 'library_fixtures.dart';
 
@@ -172,6 +174,9 @@ class LibraryTestApp {
           dharmaSeedDatabaseProvider.overrideWithValue(harness.dsDb),
           dhammatalksSourceProvider.overrideWithValue(
             DhammatalksSource(loadSnapshot: () async => emptyDhammatalks()),
+          ),
+          guidedSourceProvider.overrideWithValue(
+            emptyGuidedSource(library: harness.store),
           ),
           ...overrides,
         ],

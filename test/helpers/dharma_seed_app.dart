@@ -6,6 +6,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:medito/providers/guided/guided_providers.dart';
 import 'package:medito/constants/theme/app_theme.dart';
 import 'package:medito/l10n/app_localizations.dart';
 import 'package:medito/models/local_all_stats.dart';
@@ -28,6 +29,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'dhammatalks_fixtures.dart';
 import 'dharma_seed_catalogue.dart';
 import 'dharma_seed_fake_api.dart';
+import 'guided_fixtures.dart';
 import 'library_fixtures.dart';
 
 class _Stats extends StatsNotifier {
@@ -140,6 +142,10 @@ class DharmaSeedTestApp {
                   loadSnapshot: () async => emptyDhammatalks(),
                   library: library,
                 ),
+          ),
+          // Meditejo's own guided catalogue: empty here for the same reason.
+          guidedSourceProvider.overrideWithValue(
+            emptyGuidedSource(library: library),
           ),
           libraryDatabaseProvider.overrideWithValue(libraryDb),
           libraryStoreProvider.overrideWithValue(library),
