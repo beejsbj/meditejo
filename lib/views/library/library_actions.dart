@@ -107,6 +107,18 @@ Future<void> removeFromLibrary(
     return;
   }
 
+  if (entry.sourceId.startsWith('yt-playlist-')) {
+    final undo = await store.removePlaylistWithUndo(entry.sourceId);
+    if (undo == null || !context.mounted) return;
+    showSnackBar(
+      context,
+      l10n.libraryRemovedSnack,
+      actionLabel: l10n.undo,
+      onActionPressed: undo,
+    );
+    return;
+  }
+
   await store.remove(entry.sourceId);
   if (!context.mounted) return;
   showSnackBar(

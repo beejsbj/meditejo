@@ -245,6 +245,38 @@ void main() {
       expect(find.text('Evening sits'), findsOneWidget);
     });
 
+    testWidgets('Undo restores a YouTube playlist with its progress', (
+      tester,
+    ) async {
+      final app = await LibraryTestApp.create(tester);
+      final store = app.harness.store;
+      const playlist = 'yt-playlist-PLone';
+      const track = 'yt-video-aaaaaaaaaaa';
+      const repeat = (courseId: playlist, trackId: track, ordinal: 1);
+      await add(tester, store, playlist, 'Evening sits');
+      await tester.runAsync(() async {
+        await store.noteSessionOccurrence(repeat);
+        await store.db.setOccurrenceCompleted(repeat, completed: true);
+      });
+      await app.pump(tester, const LibraryView());
+      await tester.tap(find.byIcon(Icons.more_vert_rounded));
+      await settle(tester);
+      await tester.tap(find.text('Remove from library'));
+      await settle(tester);
+      expect(find.text('Your library is empty'), findsOneWidget);
+      await tester.tap(find.text('Undo'));
+      await settle(tester);
+      expect(find.text('Evening sits'), findsOneWidget);
+      expect(
+        await tester.runAsync(() => store.sessionOccurrence(track)),
+        repeat,
+      );
+      expect(
+        await tester.runAsync(() => store.db.completedOccurrences(playlist)),
+        {repeat},
+      );
+    });
+
     testWidgets('removing an import asks first, and deletes its audio', (
       tester,
     ) async {

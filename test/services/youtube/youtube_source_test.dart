@@ -1395,6 +1395,17 @@ void main() {
       expect((await source.track(shared)).hasBackgroundSound, isTrue);
     });
 
+    test('Undo restores the shared video’s original group and sound', () async {
+      await played(two, DateTime(2031));
+      await store.noteSessionOrigin(shared, one);
+      expect((await source.track(shared)).hasBackgroundSound, isFalse);
+      final undo = (await store.removePlaylistWithUndo(one))!;
+      expect((await source.track(shared)).hasBackgroundSound, isTrue);
+      await undo();
+      expect(await source.parentOf(shared), two);
+      expect((await source.track(shared)).hasBackgroundSound, isFalse);
+    });
+
     test('with no context, the most recently active course decides', () async {
       await played(two, DateTime(2031));
       expect(await source.parentOf(shared), two);

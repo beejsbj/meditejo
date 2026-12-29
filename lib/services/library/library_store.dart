@@ -85,6 +85,20 @@ class LibraryStore {
     if (await db.deleteEntry(sourceId) > 0) _changed();
   }
 
+  /// Library's Undo restores the saved playlist and its progress together.
+  /// Ordinary removals have no undo state.
+  Future<Future<void> Function()?> removePlaylistWithUndo(
+    String sourceId,
+  ) async {
+    await _ready();
+    final restore = await db.deletePlaylistWithUndo(sourceId);
+    if (restore == null) return null;
+    _changed();
+    return () async {
+      if (await restore()) _changed();
+    };
+  }
+
   /// Overrides the Practice/Talks classification; null returns to what the
   /// app detected.
   Future<void> setGroup(String sourceId, LibraryGroup? group) async {
@@ -319,11 +333,7 @@ class LibraryStore {
   /// Record a particular playlist row when the caller knows the occurrence.
   Future<void> noteSessionOccurrence(PlaylistOccurrence key) async {
     await _ready();
-    await db.saveSessionContext(
-      key.trackId,
-      key.courseId,
-      ordinal: key.ordinal,
-    );
+    await db.saveSessionOccurrence(key);
   }
 
   /// Forgets the course [trackId] was opened from, so a session started from

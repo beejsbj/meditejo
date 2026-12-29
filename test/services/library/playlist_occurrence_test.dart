@@ -52,6 +52,129 @@ void main() {
     });
 
     test(
+      'a delayed playlist origin cannot displace a newer saved course',
+      () async {
+        const other = (courseId: _two, trackId: _a, ordinal: 1);
+        await store.remove(_one);
+        await store.noteSessionOccurrence(other);
+        await store.noteSessionOccurrence(_repeat);
+        await store.add(_course(_one));
+        expect(await store.sessionOccurrence(_a), other);
+      },
+    );
+
+    test(
+      'Undo restores the exact entry, contexts and checks in one revision',
+      () async {
+        await store.setTitle(_one, 'My series');
+        await store.setGroup(_one, LibraryGroup.talks);
+        await store.touchPlayed([_one]);
+        await store.noteSessionOccurrence(_repeat);
+        await store.noteSessionOrigin(_b, _one);
+        await db.setOccurrenceCompleted(_repeat, completed: true);
+        final entry = await db.entryById(_one);
+        final origin = await db.sessionContextOf(_a);
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        expect(await store.contains(_one), isFalse);
+        expect(await store.sessionContext(_a), isNull);
+        expect(await store.sessionContext(_b), isNull);
+        expect(await db.completedOccurrences(_one), isEmpty);
+        final revision = store.revision.value;
+        await undo();
+        expect(store.revision.value, revision + 1);
+        expect(await db.entryById(_one), entry);
+        expect(await db.sessionContextOf(_a), origin);
+        expect(await store.sessionOccurrence(_b), (
+          courseId: _one,
+          trackId: _b,
+          ordinal: 0,
+        ));
+        expect(await db.completedOccurrences(_one), {_repeat});
+        await store.remove(_one);
+        await undo();
+        expect(await store.contains(_one), isFalse);
+      },
+    );
+
+    test('Undo respects both a new origin and a direct start', () async {
+      await store.noteSessionOccurrence(_repeat);
+      await store.noteSessionOrigin(_b, _one);
+      final undo = (await store.removePlaylistWithUndo(_one))!;
+      await store.noteSessionOrigin(_a, _two);
+      await store.noteSessionOrigin(_b, null);
+      await undo();
+      expect(await store.sessionContext(_a), _two);
+      expect(await store.sessionContext(_b), isNull);
+    });
+
+    test(
+      'Undo preserves the title, group and progress of a later re-add',
+      () async {
+        await store.setTitle(_one, 'Old name');
+        await store.setGroup(_one, LibraryGroup.talks);
+        await store.noteSessionOccurrence(_repeat);
+        await db.setOccurrenceCompleted(_repeat, completed: true);
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        await store.add(_course(_one));
+        await store.setTitle(_one, 'New name');
+        final revision = store.revision.value;
+        await undo();
+        expect(store.revision.value, revision);
+        expect((await store.entry(_one))!.displayTitle, 'New name');
+        expect((await store.entry(_one))!.groupOverride, isNull);
+        expect(await store.sessionOccurrence(_a), isNull);
+        expect(await db.completedOccurrences(_one), isEmpty);
+      },
+    );
+
+    test('an older Undo cannot reverse a second removal', () async {
+      final undo = (await store.removePlaylistWithUndo(_one))!;
+      await store.add(_course(_one));
+      await store.remove(_one);
+      await undo();
+      expect(await store.contains(_one), isFalse);
+    });
+
+    test('failed Undo restores nothing and can be retried', () async {
+      await store.noteSessionOccurrence(_repeat);
+      await db.setOccurrenceCompleted(_repeat, completed: true);
+      final undo = (await store.removePlaylistWithUndo(_one))!;
+      final revision = store.revision.value;
+      await db.customStatement('''
+        CREATE TRIGGER block_origin BEFORE INSERT ON session_contexts
+        BEGIN SELECT RAISE(ABORT, 'blocked'); END
+      ''');
+      await expectLater(undo(), throwsA(isA<SqliteException>()));
+      expect(store.revision.value, revision);
+      expect(await store.contains(_one), isFalse);
+      expect(await store.sessionContext(_a), isNull);
+      expect(await db.completedOccurrences(_one), isEmpty);
+      await db.customStatement('DROP TRIGGER block_origin');
+      await undo();
+      expect(await store.sessionOccurrence(_a), _repeat);
+      expect(await db.completedOccurrences(_one), {_repeat});
+    });
+
+    test(
+      'SQLite defaults a missing context ordinal to zero and rejects invalid values',
+      () async {
+        await db.customStatement(
+          'INSERT INTO session_contexts (track_id, course_id, updated_at) VALUES (?, ?, 0)',
+          [_a, _one],
+        );
+        expect((await db.sessionContextOf(_a))!.ordinal, 0);
+        for (final ordinal in [null, -1]) {
+          await expectLater(
+            db.customStatement('UPDATE session_contexts SET ordinal = ?', [
+              ordinal,
+            ]),
+            throwsA(isA<SqliteException>()),
+          );
+        }
+      },
+    );
+
+    test(
       'a later open resets the ordinal, and a direct start clears it',
       () async {
         await store.noteSessionOccurrence(_repeat);
@@ -184,6 +307,32 @@ void main() {
       old.execute('PRAGMA user_version = 6');
       old.dispose();
     });
+
+    for (final staleVersion in [1, 3]) {
+      test(
+        'retry after migration committed with the old v$staleVersion stamp',
+        () async {
+          final first = LibraryDatabase(NativeDatabase(file));
+          await first.saveSessionOccurrence(_repeat);
+          await first.setOccurrenceCompleted(_repeat, completed: true);
+          await first.close();
+
+          // An interruption between onUpgrade committing and Drift's stamp.
+          final old = sqlite3.open(file.path);
+          old.userVersion = staleVersion;
+          old.dispose();
+          final db = LibraryDatabase(NativeDatabase(file));
+          addTearDown(db.close);
+          expect((await db.sessionContextOf(_a))!.ordinal, 1);
+          expect(await db.completedOccurrences(_one), {_repeat});
+          expect((await db.entryById(_one))!.title, _one);
+          final version = await db
+              .customSelect('PRAGMA user_version')
+              .getSingle();
+          expect(version.read<int>('user_version'), 7);
+        },
+      );
+    }
 
     test(
       'existing saves, positions and origins survive and use ordinal zero',

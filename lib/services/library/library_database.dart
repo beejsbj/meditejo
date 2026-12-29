@@ -276,7 +276,7 @@ class SessionContexts extends Table {
   DateTimeColumn get updatedAt => dateTime()();
   IntColumn get ordinal => integer()
       .withDefault(const Constant(0))
-      .check(ordinal.isBiggerOrEqual(const Constant(0)))();
+      .check(const CustomExpression<bool>('ordinal >= 0'))();
 
   @override
   Set<Column> get primaryKey => {trackId};
@@ -289,7 +289,7 @@ class OccurrenceCompletions extends Table {
   TextColumn get courseId => text()();
   TextColumn get trackId => text()();
   IntColumn get ordinal =>
-      integer().check(ordinal.isBiggerThan(const Constant(0)))();
+      integer().check(const CustomExpression<bool>('ordinal > 0'))();
 
   @override
   Set<Column> get primaryKey => {courseId, trackId, ordinal};
@@ -319,6 +319,17 @@ class LibraryLabels extends Table {
 
   @override
   Set<Column> get primaryKey => {sourceId, label};
+}
+
+/// Owned by the Undo callback until the snackbar expires. A later re-add or
+/// session start can supersede the saved state even if it was cleared again.
+class _PlaylistRemoval {
+  _PlaylistRemoval(this.entry, this.origins, this.checks);
+
+  final LibraryEntryRow entry;
+  final Map<String, SessionContextRow> origins;
+  final List<OccurrenceCompletionRow> checks;
+  bool superseded = false;
 }
 
 @DriftDatabase(
@@ -362,13 +373,19 @@ class LibraryDatabase extends _$LibraryDatabase {
       if (from < 3) {
         await m.createTable(myCourses);
         await m.createTable(myCourseItems);
-        await m.createIndex(myCourseItemsOrder);
-        await m.createIndex(myCourseItemsItem);
+        // Drift stamps the version after this transaction commits. Retry
+        // safely if an interruption left the previous version on disk.
+        for (final index in [myCourseItemsOrder, myCourseItemsItem]) {
+          if (!await _hasIndex(index.entityName)) await m.createIndex(index);
+        }
         await m.createTable(sessionContexts);
       }
       if (from < 4) {
-        await m.addColumn(libTracks, libTracks.licenseName);
-        await m.addColumn(libTracks, libTracks.licenseUrl);
+        for (final column in [libTracks.licenseName, libTracks.licenseUrl]) {
+          if (!await _hasColumn(libTracks.actualTableName, column.name)) {
+            await m.addColumn(libTracks, column);
+          }
+        }
       }
       if (from < 5 && !await _hasTable('library_labels')) {
         // A file that already has the table (a build of this branch from
@@ -431,6 +448,11 @@ class LibraryDatabase extends _$LibraryDatabase {
     variables: [Variable.withString(name)],
   ).get()).isNotEmpty;
 
+  Future<bool> _hasIndex(String name) async => (await customSelect(
+    "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+    variables: [Variable.withString(name)],
+  ).get()).isNotEmpty;
+
   Future<YoutubeVideoRow?> youtubeVideo(String id) => (select(
     youtubeVideos,
   )..where((v) => v.videoId.equals(id))).getSingleOrNull();
@@ -467,25 +489,84 @@ class LibraryDatabase extends _$LibraryDatabase {
     libraryEntries,
   )..where((e) => e.sourceId.equals(sourceId))).getSingleOrNull();
 
-  Future<void> insertEntry(LibraryEntriesCompanion entry) =>
-      into(libraryEntries).insert(entry, mode: InsertMode.insertOrIgnore);
+  Future<void> insertEntry(LibraryEntriesCompanion entry) async {
+    await into(libraryEntries).insert(entry, mode: InsertMode.insertOrIgnore);
+    for (final ref in _removals) {
+      final removal = ref.target;
+      if (removal != null && removal.entry.sourceId == entry.sourceId.value) {
+        removal.superseded = true;
+      }
+    }
+  }
 
   Future<int> deleteEntry(String sourceId) {
-    Future<int> remove() => (delete(
-      libraryEntries,
-    )..where((e) => e.sourceId.equals(sourceId))).go();
+    if (!sourceId.startsWith('yt-playlist-')) return _deleteEntry(sourceId);
+    return transaction(() => _deletePlaylist(sourceId));
+  }
 
-    if (!sourceId.startsWith('yt-playlist-')) return remove();
-    return transaction(() async {
-      final removed = await remove();
-      if (removed > 0) {
-        await (delete(
-          occurrenceCompletions,
-        )..where((c) => c.courseId.equals(sourceId))).go();
-        await clearSessionContextsOf(sourceId);
-      }
-      return removed;
+  Future<int> _deleteEntry(String sourceId) =>
+      (delete(libraryEntries)..where((e) => e.sourceId.equals(sourceId))).go();
+
+  Future<int> _deletePlaylist(String sourceId) async {
+    final removed = await _deleteEntry(sourceId);
+    if (removed > 0) {
+      await (delete(
+        occurrenceCompletions,
+      )..where((c) => c.courseId.equals(sourceId))).go();
+      await clearSessionContextsOf(sourceId);
+    }
+    return removed;
+  }
+
+  final _removals = <WeakReference<_PlaylistRemoval>>[];
+
+  /// Capture exactly the rows removed by this transaction. Only the UI's
+  /// callback owns them, so dismissing Undo leaves no persistent backup.
+  Future<Future<bool> Function()?> deletePlaylistWithUndo(String id) async {
+    if (!id.startsWith('yt-playlist-')) throw ArgumentError.value(id);
+    final removal = await transaction(() async {
+      final entry = await entryById(id);
+      if (entry == null) return null;
+      final origins = await (select(
+        sessionContexts,
+      )..where((c) => c.courseId.equals(id))).get();
+      final checks = await (select(
+        occurrenceCompletions,
+      )..where((c) => c.courseId.equals(id))).get();
+      if (await _deletePlaylist(id) == 0) return null;
+      return _PlaylistRemoval(entry, {
+        for (final row in origins) row.trackId: row,
+      }, checks);
     });
+    if (removal == null) return null;
+    _removals.removeWhere((ref) => ref.target?.superseded ?? true);
+    _removals.add(WeakReference(removal));
+    return () async {
+      final restored = await transaction(() async {
+        if (removal.superseded || await entryById(id) != null) return false;
+        await into(libraryEntries).insert(removal.entry);
+        await batch((b) {
+          b.insertAll(occurrenceCompletions, removal.checks);
+          b.insertAll(
+            sessionContexts,
+            removal.origins.values,
+            mode: InsertMode.insertOrIgnore,
+          );
+        });
+        return true;
+      });
+      // Consume Undo only after a successful commit.
+      removal.superseded = true;
+      return restored;
+    };
+  }
+
+  // A direct start explicitly clears the origin. Checking for a conflicting
+  // row on Undo alone would silently reinstate the old course in that case.
+  void _forgetRemovedOrigin(String trackId) {
+    for (final ref in _removals) {
+      ref.target?.origins.remove(trackId);
+    }
   }
 
   Future<void> updateEntry(String sourceId, LibraryEntriesCompanion changes) =>
@@ -545,11 +626,29 @@ class LibraryDatabase extends _$LibraryDatabase {
     sessionContexts,
   )..where((c) => c.trackId.equals(trackId))).getSingleOrNull();
 
-  Future<void> saveSessionContext(
+  Future<void> saveSessionContext(String trackId, String courseId) async {
+    await _writeSessionContext(trackId, courseId, 0);
+    _forgetRemovedOrigin(trackId);
+  }
+
+  Future<void> saveSessionOccurrence(PlaylistOccurrence key) async {
+    if (!key.courseId.startsWith('yt-playlist-') ||
+        !key.trackId.startsWith('yt-video-')) {
+      throw ArgumentError.value(key);
+    }
+    final saved = await transaction(() async {
+      if ((await entryById(key.courseId))?.kind != 'course') return false;
+      await _writeSessionContext(key.trackId, key.courseId, key.ordinal);
+      return true;
+    });
+    if (saved) _forgetRemovedOrigin(key.trackId);
+  }
+
+  Future<void> _writeSessionContext(
     String trackId,
-    String courseId, {
-    int ordinal = 0,
-  }) => into(sessionContexts).insertOnConflictUpdate(
+    String courseId,
+    int ordinal,
+  ) => into(sessionContexts).insertOnConflictUpdate(
     SessionContextsCompanion.insert(
       trackId: trackId,
       courseId: courseId,
@@ -559,8 +658,12 @@ class LibraryDatabase extends _$LibraryDatabase {
     ),
   );
 
-  Future<void> clearSessionContextOfTrack(String trackId) =>
-      (delete(sessionContexts)..where((c) => c.trackId.equals(trackId))).go();
+  Future<void> clearSessionContextOfTrack(String trackId) async {
+    await (delete(
+      sessionContexts,
+    )..where((c) => c.trackId.equals(trackId))).go();
+    _forgetRemovedOrigin(trackId);
+  }
 
   Future<void> clearSessionContextsOf(String courseId) =>
       (delete(sessionContexts)..where((c) => c.courseId.equals(courseId))).go();
