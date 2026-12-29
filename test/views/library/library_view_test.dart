@@ -302,7 +302,12 @@ void main() {
         await tester.tap(find.text('Undo'));
         await settle(tester);
         expect(tester.takeException(), isNull);
-        expect(find.text('Something went wrong'), findsOneWidget);
+        final error = find.text('Something went wrong');
+        expect(error, findsOneWidget);
+        expect(
+          tester.widget<Text>(error).style?.color,
+          ColorConstants.greyIsTheNewBlack,
+        );
         expect(find.text('Your library is empty'), findsOneWidget);
         await tester.runAsync(
           () => store.db.customStatement('DROP TRIGGER block_origin'),

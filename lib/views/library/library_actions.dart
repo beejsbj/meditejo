@@ -121,7 +121,7 @@ Future<void> removeFromLibrary(
       } catch (_) {
         restoring = false;
         showSnackBar(
-          null,
+          scaffoldMessengerKey.currentContext,
           l10n.someThingWentWrong,
           actionLabel: l10n.retry,
           onActionPressed: restore,
