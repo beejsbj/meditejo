@@ -1,14 +1,15 @@
-import 'package:medito/models/cues/cue_settings.dart';
-import 'package:medito/providers/cues/cue_settings_provider.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/models/local_all_stats.dart';
 import 'package:medito/models/player/playback_request.dart';
 import 'package:medito/providers/background_sounds/background_sounds_notifier.dart';
+import 'package:medito/providers/cues/cue_settings_provider.dart';
+import 'package:medito/providers/player/android_playback_start.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/providers/review_service_provider.dart';
 import 'package:medito/providers/stats_provider.dart';
@@ -86,6 +87,22 @@ class _FakePlayer extends PlayerProvider {
   void setSpeed(double speed) {}
 }
 
+class _RetryPlayer extends _FakePlayer {
+  final requests = <PlaybackRequest>[];
+  var accepted = false;
+
+  @override
+  Future<void> play(PlaybackRequest request) {
+    requests.add(request);
+    return AndroidPlaybackStart().run(
+      startService: () async {},
+      isServiceReady: () async => true,
+      configure: () async {},
+      playAudio: () async => accepted,
+    );
+  }
+}
+
 class _SilentBackgroundSounds extends BackgroundSoundsNotifier {
   @override
   void applyCueSettings(CueSettings settings) {}
@@ -113,7 +130,7 @@ class _Review implements ReviewService {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUpAll(() async {
+  setUp(() async {
     SharedPreferences.setMockInitialValues({});
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -214,4 +231,45 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     },
   );
+
+  testWidgets('Android rejection shows Retry for the same session', (
+    tester,
+  ) async {
+    final player = _RetryPlayer();
+    await tester.pumpWidget(
+      PreviewShell(
+        prefs: prefsDark,
+        overrides: [
+          playerProvider.overrideWith(() => player),
+          cueScopeForRequestProvider.overrideWith(
+            (ref, request) async => const CueScope(CueKind.practice),
+          ),
+          audioStateProvider.overrideWith(AudioStateNotifier.new),
+          backgroundSoundsNotifierProvider.overrideWith(
+            _SilentBackgroundSounds.new,
+          ),
+          statsProvider.overrideWith(_Stats.new),
+          reviewServiceProvider.overrideWithValue(_Review()),
+        ],
+        child: const PlayerView(skipCustomize: true),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.byType(PlayerScreenLayout), findsNothing);
+    expect(player.requests, [_welcome]);
+
+    player.accepted = true;
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    await tester.pump();
+    expect(player.requests, [_welcome, _welcome]);
+    expect(find.text('Retry'), findsNothing);
+    expect(find.byType(PlayerScreenLayout), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
 }

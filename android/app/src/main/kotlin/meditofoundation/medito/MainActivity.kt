@@ -26,12 +26,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import android.os.Handler
-import android.os.Looper
-import android.os.Build
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
@@ -374,117 +370,16 @@ class MainActivity : FlutterFragmentActivity(), MeditoAndroidAudioServiceManager
     }
 
     override fun startService() {
-        // Ensure notification channel exists before starting service
         createAudioServiceNotificationChannel()
         val intent = Intent(this, AudioPlayerService::class.java)
-        
-        try {
-            // Use the appropriate method based on Android version
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                ContextCompat.startForegroundService(this, intent)
-            } else {
-                startService(intent)
-            }
-            // Log successful service start attempt
-            println("🔊 Service start requested")
-        } catch (e: Exception) {
-            println("❌ Error starting service: ${e.message}")
-            e.printStackTrace()
-        }
+        // Pigeon forwards a failed request to the player so it can offer retry.
+        checkNotNull(startForegroundService(intent)) { "Audio service unavailable" }
     }
 
     override fun isServiceReady(callback: (Result<Boolean>) -> Unit) {
-        println("🔊 [Native] isServiceReady called")
-        val intent = Intent(this, AudioPlayerService::class.java)
-        intent.action = AudioPlayerService.ACTION_BIND_SERVICE
-        
-        // Add a timeout handler
-        val timeoutHandler = Handler(Looper.getMainLooper())
-        val timeoutRunnable = Runnable {
-            println("❌ [Native] Service binding timeout occurred")
-            try {
-                callback(Result.success(false))
-            } catch (e: Exception) {
-                println("❌ [Native] Error handling timeout: ${e.message}")
-            }
-        }
-        // Set a 5-second timeout
-        timeoutHandler.postDelayed(timeoutRunnable, 5000)
-        
-        val serviceConnection = object : android.content.ServiceConnection {
-            override fun onServiceConnected(name: android.content.ComponentName?, service: android.os.IBinder?) {
-                // Cancel the timeout since we connected
-                timeoutHandler.removeCallbacks(timeoutRunnable)
-                
-                println("🔊 [Native] onServiceConnected called")
-                try {
-                    val binder = service as? AudioPlayerService.LocalBinder
-                    val audioService = binder?.service
-                    
-                    if (audioService != null) {
-                        println("🔊 [Native] Service connected, calling audioService.checkReadiness")
-                        audioService.checkReadiness { isReady ->
-                            println("🔊 [Native] audioService.checkReadiness callback: isReady = $isReady")
-                            callback(Result.success(isReady))
-                            println("🔊 [Native] Unbinding service after readiness check")
-                            try {
-                                unbindService(this)
-                            } catch (e: Exception) {
-                                println("❌ [Native] Error unbinding service: ${e.message}")
-                            }
-                        }
-                    } else {
-                        println("❌ [Native] Service connected but binder is null or wrong type")
-                        callback(Result.success(false))
-                        println("🔊 [Native] Unbinding service due to binder issue")
-                        try {
-                            unbindService(this)
-                        } catch (e: Exception) {
-                            println("❌ [Native] Error unbinding service: ${e.message}")
-                        }
-                    }
-                } catch (e: Exception) {
-                    println("❌ [Native] Error in onServiceConnected: ${e.message}")
-                    callback(Result.success(false))
-                    try {
-                        println("🔊 [Native] Unbinding service due to error in onServiceConnected")
-                        unbindService(this)
-                    } catch (e: Exception) {
-                        println("❌ [Native] Error unbinding service: ${e.message}")
-                    }
-                }
-            }
-
-            override fun onServiceDisconnected(name: android.content.ComponentName?) {
-                // Cancel timeout if disconnected
-                timeoutHandler.removeCallbacks(timeoutRunnable)
-                
-                println("❌ [Native] onServiceDisconnected called")
-                callback(Result.success(false))
-            }
-        }
-        
-        try {
-            println("🔊 [Native] Attempting to bind service...")
-            val bound = bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
-            if (!bound) {
-                // Cancel the timeout since binding failed immediately
-                timeoutHandler.removeCallbacks(timeoutRunnable)
-                
-                println("❌ [Native] bindService returned false")
-                callback(Result.success(false))
-            }
-            else {
-                println("🔊 [Native] bindService returned true")
-                // Keep timeout handler running as we're waiting for connection
-            }
-        } catch (e: Exception) {
-            // Cancel the timeout since there was an exception
-            timeoutHandler.removeCallbacks(timeoutRunnable)
-            
-            println("❌ [Native] Error binding to service: ${e.message}")
-            callback(Result.success(false))
-        }
+        // Like the cue channel, we run in the service's process on the main
+        // thread. Reply once from a snapshot. Dart owns the polling deadline.
+        callback(runCatching { AudioPlayerService.instance?.isReady() == true })
     }
 
     override fun pinWidget(widgetType: String, callback: (Result<Boolean>) -> Unit) {

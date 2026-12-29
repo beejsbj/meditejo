@@ -346,7 +346,8 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     try {
       _playRequested = true;
       await ref.read(playerProvider.notifier).play(request);
-      if (!mounted || _isClosing) return;
+      // Back can cancel a pending start while this route is still mounted.
+      if (!mounted || _isClosing || !_playRequested) return;
       _completionGate.trackLoaded(
         isCompleted: ref.read(audioStateProvider).isCompleted,
       );
@@ -394,12 +395,14 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       // The native service must be ready before restoring background audio.
       if (mounted && !_isClosing) unawaited(_initializePlayer());
     } catch (e, st) {
+      if (!mounted || _isClosing || !_playRequested) return;
       AppLogger.e('PLAYER', 'Failed to start playback', e, st);
+      _playRequested = false;
+      _countdownPoll?.cancel();
+      _countdownPoll = null;
       _countdownExpected = false;
       _skipCountdownPending = false;
-      if (mounted) {
-        setState(() => _startError = e is AppError ? e : const UnknownError());
-      }
+      setState(() => _startError = e is AppError ? e : const UnknownError());
     }
   }
 
@@ -417,6 +420,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   }
 
   void _retryPlayback() {
+    if (_startError == null) return;
     setState(() {
       _startError = null;
       _playbackStarted = false;

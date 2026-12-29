@@ -45,8 +45,6 @@ import android.media.AudioFocusRequest
 import android.content.Context
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
-import android.os.Binder
-import android.os.IBinder
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.app.ForegroundServiceStartNotAllowedException
@@ -57,13 +55,6 @@ import meditofoundation.medito.pigeon.*
 @UnstableApi
 class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioServiceApi {
 
-    // Inner class that allows binding to this service
-    inner class LocalBinder : Binder() {
-        val service: AudioPlayerService
-            get() = this@AudioPlayerService
-    }
-    
-    private val binder = LocalBinder()
     private lateinit var notification: Notification
     private var backgroundMusicVolume: Float = 0.0F
     private var backgroundSoundUri: String? = null
@@ -111,9 +102,6 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     // Full play-throughs of the current track, counting repeats. The first is
     // recorded as the session; each later one only adds its listening time.
     private var completedPlaythroughs = 0
-
-    // Result callback when service is ready
-    private var readinessCallback: ((Boolean) -> Unit)? = null
 
     private val serviceJob = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.Main + serviceJob)
@@ -726,20 +714,10 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             primaryMediaSession = createMediaSession()
             Log.d(TAG, "🔊 Media session created successfully")
             
-            // Mark service as fully initialized
             isServiceFullyInitialized = true
-            
-            // Notify any waiting callbacks that service is ready
-            readinessCallback?.invoke(true)
-            readinessCallback = null
-            
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error initializing players: ${e.message}")
             e.printStackTrace()
-            
-            // Notify any waiting callbacks of failure
-            readinessCallback?.invoke(false)
-            readinessCallback = null
         }
         println("🔊 [AudioPlayerService] onCreate finished")
     }
@@ -763,6 +741,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             abandonAudioFocus()
         }
 
+        isServiceFullyInitialized = false
         if (instance === this) instance = null
         if (noisyReceiverRegistered) {
             try { unregisterReceiver(noisyReceiver) } catch (_: Exception) {}
@@ -1005,12 +984,11 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             return START_NOT_STICKY
         }
 
-        // Move initialization off main thread
-        CoroutineScope(Dispatchers.Default).launch {
+        // A destroyed service must not install its channels over a new one.
+        backgroundScope.launch {
             try {
                 FlutterEngineCache.getInstance().get(MainActivity.ENGINE_ID)?.let { engine ->
                     Log.d(TAG, "🔊 Found Flutter engine in cache")
-                    flutterEngine = engine // Save engine reference
                     withContext(Dispatchers.Main) {
                         MeditoAudioServiceApi.setUp(
                             engine.dartExecutor.binaryMessenger,
@@ -1018,6 +996,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                         )
                         meditoAudioApi =
                             MeditoAudioServiceCallbackApi(engine.dartExecutor.binaryMessenger)
+                        flutterEngine = engine
                         Log.d(TAG, "🔊 Set up API communication with Flutter")
                     }
                 } ?: run {
@@ -1115,7 +1094,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
     override fun playAudio(audioData: AudioData): Boolean {
         Log.d(TAG, "🔊 playAudio called, trackId: ${audioData.track.id}")
-        if (!isServiceFullyInitialized || !::primaryPlayer.isInitialized || !::backgroundMusicPlayer.isInitialized) {
+        if (!isReady()) {
             Log.e(TAG, "❌ Players not initialized or service not ready")
             return false
         }
@@ -1762,29 +1741,11 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         }
     }
 
-    // Check if service is fully initialized and components are ready
-    fun isReady(): Boolean {
-        return isServiceFullyInitialized && ::primaryPlayer.isInitialized && ::backgroundMusicPlayer.isInitialized
-    }
-    
-    // Allow setting a callback to be notified when service is ready
-    fun checkReadiness(callback: (Boolean) -> Unit) {
-        if (isServiceFullyInitialized) {
-            callback(true)
-        } else {
-            readinessCallback = callback
-        }
-    }
-
-    override fun onBind(intent: Intent?): IBinder? {
-        println("🔊 [AudioPlayerService] onBind called with intent action: ${intent?.action}")
-        if (intent?.action == ACTION_BIND_SERVICE) {
-            println("🔊 [AudioPlayerService] Returning binder")
-            return binder
-        }
-        println("🔊 [AudioPlayerService] Calling super.onBind")
-        return super.onBind(intent)
-    }
+    // Player creation in onCreate precedes channel registration in
+    // onStartCommand. Only report ready for the current Flutter engine.
+    fun isReady(): Boolean =
+        isServiceFullyInitialized && meditoAudioApi != null &&
+            flutterEngine === FlutterEngineCache.getInstance().get(MainActivity.ENGINE_ID)
 
     // ---- Cue system (meditejo/cues channel) ----------------------------------
 
@@ -1893,14 +1854,13 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         private const val SLEEP_FADE_MS = 10_000L
         private const val SLEEP_STEP_MS = 200L
 
-        /** The live service, for the cue channel. Main thread only. */
+        /** The live service, for the cue and readiness channels. Main thread only. */
         @Volatile var instance: AudioPlayerService? = null
             private set
 
         const val CHANNEL_ID = "medito_reminder_channel"
         const val NOTIFICATION_ID = 101011
         private const val TAG = "MeditoAudioService"
-        const val ACTION_BIND_SERVICE = "io.github.beejsbj.meditejo.BIND_SERVICE"
         const val ACTION_PLAY_PAUSE = "io.github.beejsbj.meditejo.ACTION_PLAY_PAUSE"
         const val ACTION_SKIP_FORWARD = "io.github.beejsbj.meditejo.ACTION_SKIP_FORWARD"
         const val ACTION_SKIP_BACKWARD = "io.github.beejsbj.meditejo.ACTION_SKIP_BACKWARD"
