@@ -874,7 +874,12 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       _cancelAutoplay = true;
       _releaseInterlude();
     }
-    ref.read(playerProvider.notifier).stop();
+    final player = ref.read(playerProvider.notifier);
+    final session = player.positionSession;
+    if (session != null && ref.exists(playbackPositionTrackerProvider)) {
+      unawaited(ref.read(playbackPositionTrackerProvider).onStop(session));
+    }
+    player.stop();
     unawaited(ref.read(sleepTimerProvider.notifier).cancel());
     ref.read(backgroundSoundsNotifierProvider.notifier).stopBackgroundSound();
   }

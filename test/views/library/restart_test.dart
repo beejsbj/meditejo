@@ -49,7 +49,9 @@ void main() {
           title: 'A quiet sit',
           group: LibraryGroup.practice,
           lastPlayed: DateTime(2026),
-          resume: await tester.runAsync(() => store.resumePoint(id)),
+          resume: await tester.runAsync<ResumePoint?>(
+            () => store.resumePoint(id),
+          ),
         );
         await app.pump(
           tester,

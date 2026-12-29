@@ -635,6 +635,61 @@ void main() {
     },
   );
 
+  test('a new source never inherits a cached playing state on iOS', () async {
+    final streams = _Streams();
+    final player = streams.player();
+    const path = '/documents/file.mp3';
+    const duration = Duration(hours: 1);
+    when(() => player.speedStream).thenAnswer((_) => Stream.value(1.0));
+    when(
+      () => player.bufferedPositionStream,
+    ).thenAnswer((_) => Stream.value(Duration.zero));
+    when(() => player.durationStream).thenAnswer((_) => Stream.value(duration));
+    when(() => player.playing).thenReturn(true);
+    when(() => player.processingState).thenReturn(ProcessingState.ready);
+    when(() => player.setFilePath(path)).thenAnswer((_) async => duration);
+    when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
+    final handler = _Handler(player);
+    final events = <IosStateData>[];
+    final subscription = handler.iosStateStream.listen(events.add);
+    addTearDown(subscription.cancel);
+    pigeon.Track attempt(int id) => pigeon.Track(
+      id: _guided.trackId,
+      fileId: _guided.fileId,
+      title: _guided.title,
+      description: '',
+      imageUrl: '',
+      playbackId: id,
+    );
+
+    await handler.setUrl(path, _guided, attempt(1));
+    streams.position.add(const Duration(seconds: 754));
+    streams.playerState.add(PlayerState(true, ProcessingState.ready));
+    await _settle();
+    expect(events.last.isRecordingPlaying, isTrue);
+
+    // Keep the old playing sample cached across a same-file restart.
+    final loading = Completer<Duration?>();
+    when(() => player.setFilePath(path)).thenAnswer((_) => loading.future);
+    final replacement = handler.setUrl(path, _guided, attempt(2));
+    await _settle();
+    streams.position.add(Duration.zero);
+    await _settle();
+    expect(events.map((e) => e.track.playbackId), everyElement(1));
+
+    loading.complete(duration);
+    await replacement;
+    await _settle();
+    expect(events.last.track.playbackId, 2);
+    expect(events.last.playerState.playing, isFalse);
+    expect(events.last.isRecordingPlaying, isFalse);
+
+    streams.playerState.add(PlayerState(true, ProcessingState.ready));
+    await _settle();
+    expect(events.last.track.playbackId, 2);
+    expect(events.last.isRecordingPlaying, isTrue);
+  });
+
   test(
     'downloaded audio loads from its filesystem path, not the asset bundle',
     () async {

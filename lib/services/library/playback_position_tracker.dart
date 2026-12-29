@@ -46,6 +46,27 @@ class PlaybackPositionTracker {
   var _wasPlaying = false;
   var _touched = false;
 
+  // The last matching tick can be newer than the last periodic save.
+  ({int id, int positionMs, int durationMs})? _playing;
+
+  /// Closing the player retires its id before the native pause arrives.
+  /// Queue that pause now, behind any earlier saves for this same play.
+  Future<void> onStop(PlaybackPositionSession session) {
+    final last = _playing;
+    if (last == null || last.id != session.id) return Future.value();
+    return onState(
+      session: session,
+      playbackId: last.id,
+      trackId: session.trackId,
+      fileId: session.fileId,
+      positionMs: last.positionMs,
+      durationMs: last.durationMs,
+      isPlaying: false,
+      isRecordingPlaying: false,
+      isCompleted: false,
+    );
+  }
+
   /// One player state: the session's ID, the position and length in
   /// milliseconds, and whether it is playing or has finished.
   ///
@@ -72,6 +93,14 @@ class PlaybackPositionTracker {
         ignore(trackId)) {
       return Future.value();
     }
+    // Capture on receipt so even an in-flight periodic write cannot hide
+    // the latest tick. A countdown alone has no recording position to save.
+    _playing =
+        isPlaying &&
+            !isCompleted &&
+            (isRecordingPlaying || _playing?.id == session.id)
+        ? (id: session.id, positionMs: positionMs, durationMs: durationMs)
+        : null;
     final turn = _queue.then(
       (_) => _handle(
         session: session,

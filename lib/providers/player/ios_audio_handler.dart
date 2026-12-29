@@ -402,7 +402,7 @@ class IosAudioHandler extends BaseAudioHandler {
   Stream<IosStateData> get iosStateStream =>
       Rx.combineLatest7<
         double,
-        PlayerState,
+        ({PlayerState state, Track? owner}),
         Track,
         Duration,
         Duration,
@@ -411,13 +411,29 @@ class IosAudioHandler extends BaseAudioHandler {
         IosStateData
       >(
         _player.speedStream,
-        _player.playerStateStream,
+        // setUrl publishes its track only after the source loads. Keep the
+        // owner of each transport sample so combineLatest cannot replay the
+        // last source's playing state against the new id in the meantime.
+        _player.playerStateStream.map(
+          (state) => (state: state, owner: _trackStateSubject.valueOrNull),
+        ),
         _trackStateStream,
         _player.positionStream,
         _player.bufferedPositionStream,
         _player.durationStream,
         _sessionCompleted.stream,
-        (speed, state, track, position, bufferedPosition, duration, completed) {
+        (
+          speed,
+          transport,
+          track,
+          position,
+          bufferedPosition,
+          duration,
+          completed,
+        ) {
+          final state = identical(transport.owner, track)
+              ? transport.state
+              : PlayerState(false, ProcessingState.ready);
           return IosStateData(
             speed,
             (_nativeCountdown || _nativeExtending)
@@ -433,7 +449,9 @@ class IosAudioHandler extends BaseAudioHandler {
             !_nativeCountdown &&
                 !_nativeExtending &&
                 state.playing &&
-                state.processingState == ProcessingState.ready,
+                state.processingState == ProcessingState.ready &&
+                _player.playing &&
+                _player.processingState == ProcessingState.ready,
           );
         },
       );

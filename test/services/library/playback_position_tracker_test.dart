@@ -122,6 +122,30 @@ void main() {
     expect(store.positionsRevision.value, greaterThan(before));
   });
 
+  test(
+    'closing saves the last playing tick once and refreshes Resume',
+    () async {
+      const track = 'lib-track-1';
+      final session = PlaybackPositionSession(
+        id: track.hashCode,
+        trackId: track,
+        fileId: '',
+        restart: false,
+      );
+      await play(30000);
+      final before = store.positionsRevision.value;
+      // Close while the final tick is still queued, without a native pause.
+      final finalTick = play(33500);
+      await tracker.onStop(session);
+      await finalTick;
+      expect((await store.resumePoint(track))!.positionMs, 33500);
+      expect(store.positionsRevision.value, before + 1);
+
+      await tracker.onStop(session);
+      expect(store.positionsRevision.value, before + 1);
+    },
+  );
+
   test('finishing forgets the place', () async {
     await play(30000);
     await play(600000, playing: false, done: true);
@@ -214,6 +238,7 @@ void main() {
         final before = store.positionsRevision.value;
         await report(0, playing: false);
         await report(0, recording: false);
+        await tracker.onStop(current);
         await report(0, playing: false, recording: false);
         await report(3600000, playing: false, completed: true);
         await report(0, session: null);
@@ -244,6 +269,15 @@ void main() {
         expect((await store.resumePoint(current.trackId))!.fileId, 'file1');
       },
     );
+
+    test('close uses the last matching tick after a stale callback', () async {
+      await report(0);
+      await report(30000);
+      await report(33500);
+      await report(754000, playbackId: 1);
+      await tracker.onStop(current);
+      expect(await position(), 33500);
+    });
 
     test('keeps progress when the first playing state arrives late', () async {
       await report(17000);
