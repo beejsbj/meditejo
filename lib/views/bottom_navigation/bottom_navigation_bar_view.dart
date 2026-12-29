@@ -68,6 +68,9 @@ class _BottomNavigationBarViewState
     final tracker = ref.read(playbackPositionTrackerProvider);
     ref.listenManual(audioStateProvider, (_, state) {
       tracker.onState(
+        session: ref.read(playerProvider.notifier).positionSession,
+        playbackId: state.track.playbackId,
+        isRecordingPlaying: state.isRecordingPlaying == true,
         trackId: state.track.id,
         fileId: state.track.fileId,
         positionMs: state.position,

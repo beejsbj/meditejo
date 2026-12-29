@@ -37,9 +37,7 @@ Future<void> startSession(
   required String path,
   String? courseId,
 
-  /// Play from the beginning: the saved place is forgotten right before the
-  /// player is prepared, after the last wait, so a session that never starts
-  /// (offline) keeps it.
+  /// Request a restart. The position tracker keeps the old place until play.
   bool fromStart = false,
 }) async {
   await noteSessionOrigin(ref.read(libraryStoreProvider), trackId, courseId);
@@ -85,9 +83,7 @@ Future<void> startSession(
     final player = ref.read(playerProvider.notifier);
     final navigator = Navigator.of(context);
     if (fromStart) {
-      // Forgetting the place may rebuild the list this was started from and
-      // unmount its card, so nothing below reads the context or ref.
-      await ref.read(libraryStoreProvider).clearPosition(trackId);
+      request = request.copyWith(startPositionMs: 0, restart: true);
     } else {
       request = await withResumePosition(ref, request);
       if (!context.mounted) return;

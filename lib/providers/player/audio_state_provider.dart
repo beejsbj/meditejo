@@ -93,18 +93,12 @@ class AudioStateNotifier extends Notifier<PlaybackState> {
       var mediaDurationMs = 0;
       // As on Android, a guided session reads as if the recording were longer
       // by its Extend; on iOS all of it comes after the recording.
-      void extend() {
-        final extended = extendedIosPlayback(
-          positionMs: mediaPositionMs,
-          mediaDurationMs: mediaDurationMs,
-          extensionMs: iosAudioHandler.extensionMs,
-          extensionRemainingMs: iosAudioHandler.extensionRemainingMs,
-        );
-        state = state.copyWith(
-          position: extended.positionMs,
-          duration: extended.durationMs,
-        );
-      }
+      ({int positionMs, int durationMs}) extended() => extendedIosPlayback(
+        positionMs: mediaPositionMs,
+        mediaDurationMs: mediaDurationMs,
+        extensionMs: iosAudioHandler.extensionMs,
+        extensionRemainingMs: iosAudioHandler.extensionRemainingMs,
+      );
 
       iosAudioHandler.iosStateStream.listen((event) {
         var playerState = event.playerState;
@@ -112,17 +106,27 @@ class AudioStateNotifier extends Notifier<PlaybackState> {
             playerState.processingState == ProcessingState.completed;
         mediaPositionMs = event.position.inMilliseconds;
         mediaDurationMs = event.duration.inMilliseconds;
+        // Publish the matching recording and position in the same event.
+        final timeline = extended();
         state = state.copyWith(
+          position: timeline.positionMs,
+          duration: timeline.durationMs,
           speed: Speed(speed: event.speed),
-          track: iosAudioHandler.trackState,
+          track: event.track,
+          isRecordingPlaying: event.isRecordingPlaying,
           isPlaying: event.playerState.playing,
           isBuffering: playerState.processingState == ProcessingState.buffering,
           isSeeking: false,
           isCompleted: isCompleted,
         );
-        extend();
       });
-      iosAudioHandler.extensionRemainingStream.listen((_) => extend());
+      iosAudioHandler.extensionRemainingStream.listen((_) {
+        final timeline = extended();
+        state = state.copyWith(
+          position: timeline.positionMs,
+          duration: timeline.durationMs,
+        );
+      });
     }
 
     return initialState;
@@ -166,6 +170,7 @@ extension PlaybackStateExt on PlaybackState {
   PlaybackState copyWith({
     int? position,
     bool? isPlaying,
+    bool? isRecordingPlaying,
     bool? isBuffering,
     bool? isSeeking,
     bool? isCompleted,
@@ -177,6 +182,7 @@ extension PlaybackStateExt on PlaybackState {
     return PlaybackState(
       position: position ?? this.position,
       isPlaying: isPlaying ?? this.isPlaying,
+      isRecordingPlaying: isRecordingPlaying ?? this.isRecordingPlaying,
       isBuffering: isBuffering ?? this.isBuffering,
       isSeeking: isSeeking ?? this.isSeeking,
       isCompleted: isCompleted ?? this.isCompleted,

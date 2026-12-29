@@ -1,5 +1,20 @@
 import 'package:medito/services/library/library_store.dart';
 
+/// A single play attempt. A retry or a replay of the same file has a new id.
+class PlaybackPositionSession {
+  const PlaybackPositionSession({
+    required this.id,
+    required this.trackId,
+    required this.fileId,
+    required this.restart,
+  });
+
+  final int id;
+  final String trackId;
+  final String fileId;
+  final bool restart;
+}
+
 /// Remembers where the user is in a session, so it can be resumed, and brings
 /// the course it belongs to to the front of the library.
 ///
@@ -25,7 +40,8 @@ class PlaybackPositionTracker {
 
   static bool _neverIgnore(String _) => false;
 
-  String? _trackId;
+  int? _sessionId;
+  var _waitingForRestart = false;
   var _lastSavedMs = 0;
   var _wasPlaying = false;
   var _touched = false;
@@ -36,6 +52,9 @@ class PlaybackPositionTracker {
   /// States are handled one at a time, in the order they arrive, so a slow
   /// save can never land after, and overwrite, a later one.
   Future<void> onState({
+    required PlaybackPositionSession? session,
+    required int? playbackId,
+    required bool isRecordingPlaying,
     required String trackId,
     required int positionMs,
     required int durationMs,
@@ -43,8 +62,20 @@ class PlaybackPositionTracker {
     required bool isCompleted,
     String fileId = '',
   }) {
+    // Check the attempt at receipt. Earlier valid writes already in the queue
+    // finish before this attempt can replace them, even on a same-file retry.
+    if (session == null ||
+        session.id != playbackId ||
+        session.trackId != trackId ||
+        session.fileId != fileId ||
+        trackId.isEmpty ||
+        ignore(trackId)) {
+      return Future.value();
+    }
     final turn = _queue.then(
       (_) => _handle(
+        session: session,
+        isRecordingPlaying: isRecordingPlaying,
         trackId: trackId,
         positionMs: positionMs,
         durationMs: durationMs,
@@ -61,6 +92,8 @@ class PlaybackPositionTracker {
   Future<void> _queue = Future<void>.value();
 
   Future<void> _handle({
+    required PlaybackPositionSession session,
+    required bool isRecordingPlaying,
     required String trackId,
     required int positionMs,
     required int durationMs,
@@ -68,15 +101,23 @@ class PlaybackPositionTracker {
     required bool isCompleted,
     required String fileId,
   }) async {
-    if (trackId.isEmpty || ignore(trackId)) {
-      _trackId = null;
-      return;
-    }
-    if (trackId != _trackId) {
-      _trackId = trackId;
+    if (session.id != _sessionId) {
+      _sessionId = session.id;
+      _waitingForRestart = session.restart;
       _lastSavedMs = 0;
       _wasPlaying = false;
       _touched = false;
+    }
+
+    if (_waitingForRestart) {
+      // Both engines also report the countdown as playing. A countdown,
+      // pause, failed preparation or old completion keeps the existing mark.
+      if (!isPlaying || !isRecordingPlaying || isCompleted) return;
+      // In the opening seconds savePosition clears the prior place. If the
+      // first state arrived later, keep the progress it already contains.
+      await store.savePosition(trackId, positionMs, durationMs, fileId: fileId);
+      _lastSavedMs = positionMs;
+      _waitingForRestart = false;
     }
 
     if (isCompleted) {

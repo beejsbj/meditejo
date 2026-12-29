@@ -103,6 +103,8 @@ class PlaybackState {
   int volume;
   Track track;
   BackgroundSound? backgroundSound;
+  // Unlike isPlaying, excludes countdowns and silent holds.
+  bool? isRecordingPlaying;
 
   PlaybackState({
     required this.isPlaying,
@@ -115,6 +117,7 @@ class PlaybackState {
     required this.volume,
     required this.track,
     this.backgroundSound,
+    this.isRecordingPlaying,
   });
 }
 
@@ -139,6 +142,8 @@ class Track {
   String imageUrl;
   String? artist;
   String? artistUrl;
+  // Identifies a particular play attempt, even for the same file.
+  int? playbackId;
 
   Track({
     required this.id,
@@ -148,6 +153,7 @@ class Track {
     required this.imageUrl,
     this.artist,
     this.artistUrl,
+    this.playbackId,
   });
 }
 

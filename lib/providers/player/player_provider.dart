@@ -4,6 +4,7 @@ import 'package:medito/providers/cues/cue_settings_provider.dart';
 import 'package:medito/services/audio/native_cue_controller.dart';
 import 'package:medito/models/pauses/pause_hold.dart';
 import 'package:medito/services/pauses/pause_map_service.dart';
+import 'package:medito/services/library/playback_position_tracker.dart';
 import 'package:medito/services/stats/session_label.dart';
 import 'package:medito/providers/library/library_providers.dart';
 
@@ -75,6 +76,9 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   /// Compares the whole request (not just trackId) so switching voice or
   /// duration on the same track still updates the pending file.
   void prepare(PlaybackRequest request) {
+    // Until play is requested, even a callback for this exact file belongs
+    // to an earlier session. Customize can still be dismissed.
+    _positionSession = null;
     if (state == request) return;
     state = request;
   }
@@ -169,7 +173,36 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     return const [];
   }
 
+  // A native service can outlive its Flutter engine. Start the id sequence
+  // afresh for each provider and invalidate it on stop or replacement.
+  final _positionEpoch = DateTime.now().microsecondsSinceEpoch;
+  PlaybackPositionSession? _positionSession;
+  PlaybackPositionSession? get positionSession =>
+      _positionSession?.id == _positionEpoch + _generation
+      ? _positionSession
+      : null;
+
   Future<void> _playTrack(PlaybackRequest request, int generation) async {
+    final session = PlaybackPositionSession(
+      id: _positionEpoch + generation,
+      trackId: request.trackId,
+      fileId: request.fileId,
+      restart: request.restart,
+    );
+    _positionSession = session;
+    try {
+      await _loadTrack(request, generation, session.id);
+    } catch (_) {
+      if (identical(_positionSession, session)) _positionSession = null;
+      rethrow;
+    }
+  }
+
+  Future<void> _loadTrack(
+    PlaybackRequest request,
+    int generation,
+    int playbackId,
+  ) async {
     final scope = await ref.read(cueScopeForRequestProvider(request).future);
     if (generation != _generation) return;
     // The stats page counts this session as the same kind, in the same
@@ -224,6 +257,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
         : ref.read(repeatStateProvider);
 
     final trackData = pigeon.Track(
+      playbackId: playbackId,
       id: request.trackId,
       title: request.title,
       fileId: request.fileId,

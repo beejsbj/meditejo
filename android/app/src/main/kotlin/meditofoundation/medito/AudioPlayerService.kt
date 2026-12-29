@@ -159,6 +159,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 // A guided session reads as if the recording were longer by Extend.
                 PlaybackState(
                     isPlaying = sessionRunning,
+                    isRecordingPlaying = primaryPlayer.isPlaying,
                     position = sessionPositionMs(),
                     volume = primaryPlayer.volume.toLong(),
                     speed = Speed(primaryPlayer.playbackParameters.speed.toDouble()),
@@ -202,6 +203,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 id = mediaItem.mediaId,
                 title = mediaItem.mediaMetadata.title?.toString() ?: "",
                 fileId = mediaItem.mediaMetadata.extras?.getString(KEY_FILE_ID) ?: "",
+                playbackId = mediaItem.mediaMetadata.extras?.getLong(KEY_PLAYBACK_ID),
                 description = mediaItem.mediaMetadata.description?.toString() ?: "",
                 imageUrl = mediaItem.mediaMetadata.artworkUri?.toString() ?: "",
                 artist = mediaItem.mediaMetadata.artist?.toString() ?: "",
@@ -1071,6 +1073,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                     .setExtras(android.os.Bundle().apply {
                         putString(KEY_ARTIST_URL, audioData.track.artistUrl)
                         putString(KEY_FILE_ID, audioData.track.fileId)
+                        audioData.track.playbackId?.let { putLong(KEY_PLAYBACK_ID, it) }
                     })
                     .build()
             )
@@ -1906,6 +1909,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         const val ACTION_SKIP_BACKWARD = "io.github.beejsbj.meditejo.ACTION_SKIP_BACKWARD"
         private const val KEY_ARTIST_URL = "artistUrl"
         private const val KEY_FILE_ID = "fileId"
+        private const val KEY_PLAYBACK_ID = "playbackId"
         private const val SEEK_INTERVAL_MS = 15_000L
     }
 }

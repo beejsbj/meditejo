@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
@@ -5,6 +7,34 @@ import 'package:medito/services/library/library_store.dart';
 import 'package:medito/services/library/playback_position_tracker.dart';
 
 import '../../helpers/library_fixtures.dart';
+
+class _SlowStore extends LibraryStore {
+  _SlowStore(super.db);
+
+  final writing = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> savePosition(
+    String trackId,
+    int positionMs,
+    int durationMs, {
+    String fileId = '',
+    bool notify = true,
+  }) async {
+    if (!writing.isCompleted) {
+      writing.complete();
+      await release.future;
+    }
+    await super.savePosition(
+      trackId,
+      positionMs,
+      durationMs,
+      fileId: fileId,
+      notify: notify,
+    );
+  }
+}
 
 void main() {
   late LibraryDatabase db;
@@ -44,6 +74,14 @@ void main() {
     bool done = false,
     String id = 'lib-track-1',
   }) => tracker.onState(
+    session: PlaybackPositionSession(
+      id: id.hashCode,
+      trackId: id,
+      fileId: '',
+      restart: false,
+    ),
+    playbackId: id.hashCode,
+    isRecordingPlaying: playing,
     trackId: id,
     positionMs: position,
     durationMs: 600000,
@@ -127,6 +165,111 @@ void main() {
       (await store.resumePoint('lib-track-1'))!.positionMs,
       33500,
       reason: 'the later pause is the last word',
+    );
+  });
+
+  group('Restart', () {
+    const current = PlaybackPositionSession(
+      id: 2,
+      trackId: 'lib-track-1',
+      fileId: 'file1',
+      restart: true,
+    );
+    Future<void> report(
+      int position, {
+      PlaybackPositionSession? session = current,
+      int playbackId = 2,
+      String trackId = 'lib-track-1',
+      String fileId = 'file1',
+      bool playing = true,
+      bool recording = true,
+      bool completed = false,
+    }) => tracker.onState(
+      session: session,
+      playbackId: playbackId,
+      trackId: trackId,
+      fileId: fileId,
+      positionMs: position,
+      durationMs: 3600000,
+      isPlaying: playing,
+      isRecordingPlaying: recording,
+      isCompleted: completed,
+    );
+
+    Future<int?> position() async =>
+        (await store.resumePoint(current.trackId))?.positionMs;
+
+    setUp(() async {
+      await store.savePosition(
+        current.trackId,
+        754000,
+        3600000,
+        fileId: current.fileId,
+      );
+    });
+
+    test(
+      'preserves 12:34 through preparation, countdown and cancellation',
+      () async {
+        final before = store.positionsRevision.value;
+        await report(0, playing: false);
+        await report(0, recording: false);
+        await report(0, playing: false, recording: false);
+        await report(3600000, playing: false, completed: true);
+        await report(0, session: null);
+        expect(await position(), 754000);
+        expect(store.positionsRevision.value, before);
+      },
+    );
+
+    test(
+      'requires the exact attempt, track and file before replacing a place',
+      () async {
+        await report(0, playbackId: 1);
+        await report(0, trackId: 'different');
+        await report(0, fileId: 'different');
+        expect(await position(), 754000);
+        final before = store.positionsRevision.value;
+        await report(350);
+        expect(await position(), isNull);
+        expect(store.positionsRevision.value, before + 1);
+        await report(400);
+        await report(15500);
+        expect(await position(), 15500);
+        expect(store.positionsRevision.value, before + 1);
+        await report(15800, playing: false);
+        await report(928000, playbackId: 1);
+        await report(3600000, playbackId: 1, completed: true);
+        expect(await position(), 15800);
+        expect((await store.resumePoint(current.trackId))!.fileId, 'file1');
+      },
+    );
+
+    test('keeps progress when the first playing state arrives late', () async {
+      await report(17000);
+      expect(await position(), 17000);
+    });
+
+    test(
+      'a delayed previous write cannot overtake a same-file restart',
+      () async {
+        final slow = _SlowStore(db);
+        addTearDown(slow.dispose);
+        tracker = PlaybackPositionTracker(slow, parentsOf: (_) async => []);
+        const old = PlaybackPositionSession(
+          id: 1,
+          trackId: 'lib-track-1',
+          fileId: 'file1',
+          restart: false,
+        );
+        final previous = report(755000, session: old, playbackId: 1);
+        await slow.writing.future;
+        final restarted = report(0);
+        final progress = report(19000);
+        slow.release.complete();
+        await Future.wait([previous, restarted, progress]);
+        expect(await position(), 19000);
+      },
     );
   });
 }

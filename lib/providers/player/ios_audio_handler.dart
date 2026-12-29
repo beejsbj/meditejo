@@ -430,6 +430,10 @@ class IosAudioHandler extends BaseAudioHandler {
             position,
             bufferedPosition,
             duration ?? Duration.zero,
+            !_nativeCountdown &&
+                !_nativeExtending &&
+                state.playing &&
+                state.processingState == ProcessingState.ready,
           );
         },
       );
@@ -923,6 +927,7 @@ class IosStateData {
   final Duration position;
   final Duration bufferedPosition;
   final Duration duration;
+  final bool isRecordingPlaying;
 
   IosStateData(
     this.speed,
@@ -931,5 +936,6 @@ class IosStateData {
     this.position,
     this.bufferedPosition,
     this.duration,
+    this.isRecordingPlaying,
   );
 }

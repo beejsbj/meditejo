@@ -29,6 +29,8 @@ class _Engine extends IosAudioHandler {
 
   /// Set to make the engine refuse a speed.
   bool speedFails = false;
+  bool rejectPlay = false;
+  int? playbackId;
 
   @override
   Future<void> setSpeed(double speed) async {
@@ -45,7 +47,10 @@ class _Engine extends IosAudioHandler {
     String? downloadPath,
     PlaybackRequest request,
     pigeon.Track trackData,
-  ) async => order.add('url');
+  ) async {
+    playbackId = trackData.playbackId;
+    order.add('url');
+  }
 
   @override
   Future<void> configureCues(
@@ -54,7 +59,13 @@ class _Engine extends IosAudioHandler {
   ) async {}
 
   @override
-  Future<void> play() async => order.add('play');
+  Future<void> play() async {
+    if (rejectPlay) throw StateError('engine rejected playback');
+    order.add('play');
+  }
+
+  @override
+  Future<void> stop() async {}
 }
 
 /// Nothing downloaded. The lookup waits for [_lookup] when one is set: the
@@ -191,4 +202,35 @@ void main() {
     expect(engine.order, ['url', 'play']);
     expect(c.read(playerProvider), _talk);
   });
+
+  test(
+    'only the current play attempt may report progress for a restart',
+    () async {
+      final c = await container({});
+      final player = c.read(playerProvider.notifier);
+      await player.play(_talk);
+      final old = player.positionSession!;
+      expect(engine.playbackId, old.id);
+
+      final restart = _talk.copyWith(restart: true);
+      player.prepare(restart);
+      expect(player.positionSession, isNull, reason: 'Customize is still open');
+      engine.rejectPlay = true;
+      await expectLater(player.play(restart), throwsStateError);
+      final rejected = engine.playbackId;
+      expect(rejected, isNot(old.id));
+      expect(player.positionSession, isNull);
+
+      engine.rejectPlay = false;
+      await player.play(restart);
+      final current = player.positionSession!;
+      expect(current.id, engine.playbackId);
+      expect(current.id, isNot(rejected));
+      expect(current.trackId, restart.trackId);
+      expect(current.fileId, restart.fileId);
+      expect(current.restart, isTrue);
+      player.stop();
+      expect(player.positionSession, isNull);
+    },
+  );
 }

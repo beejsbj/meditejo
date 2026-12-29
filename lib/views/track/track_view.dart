@@ -634,11 +634,10 @@ class _TrackViewState extends ConsumerState<TrackView>
     // Prepare the request (sets player state synchronously) then open the
     // player immediately. PlayerView starts playback and shows its own loading
     // state, so there's no wait on this screen and no double-tap window.
-    // Where the user left off is read first (a quick local read); "from the
-    // beginning" forgets it.
+    // A restart bypasses the saved place without changing it during Customize.
     var request = PlaybackRequest.fromTrack(track, voice, file);
     if (fromStart) {
-      await ref.read(libraryStoreProvider).clearPosition(track.id);
+      request = request.copyWith(startPositionMs: 0, restart: true);
     } else {
       request = await withResumePosition(ref, request);
     }
