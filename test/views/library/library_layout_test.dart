@@ -199,11 +199,13 @@ void main() {
       await app.pump(
         tester,
         const LibraryView(),
-        downloaded: const {'q-2', 'lib-track-a'},
+        downloaded: const {'q-2', 'lib-track-a', 'unsaved'},
         overrides: _overrides,
       );
       await tapFilter(tester, 'downloads');
 
+      expect(find.text('Go to Downloads'), findsOneWidget);
+      expect(find.text('Downloads 2'), findsOneWidget);
       expect(_visibleText('Qualia Mastery'), findsOneWidget);
       expect(_visibleText('Body scan'), findsOneWidget);
       expect(_visibleText('Practising the Jhānas'), findsNothing);
@@ -217,6 +219,7 @@ void main() {
       await app.pump(tester, const LibraryView(), overrides: _overrides);
 
       // Nothing downloaded: no Downloads chip.
+      expect(find.text('Go to Downloads'), findsNothing);
       expect(
         find.byKey(const ValueKey('library_filter_downloads')),
         findsNothing,
