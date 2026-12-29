@@ -1827,6 +1827,45 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('Rhythm stops in the background and checks the session on '
+        'return', (tester) async {
+      final pulse = _FakePulse();
+      final c = await pumpWith(tester, ramp, pulse: pulse);
+      await _open(tester, 'rhythm');
+      expect(pulse.playing?.$2, 60);
+      final transition = tester.binding.handleAppLifecycleStateChanged;
+      addTearDown(() => transition(AppLifecycleState.resumed));
+
+      transition(AppLifecycleState.inactive);
+      expect(pulse.playing, isNull);
+      // Rebuilding the sheet while inactive cannot start a new audition.
+      await c
+          .read(cueSettingsProvider(_practice).notifier)
+          .update(ramp.copyWith(pulseBpm: 70));
+      await tester.pumpAndSettle();
+      transition(AppLifecycleState.hidden);
+      transition(AppLifecycleState.paused);
+      expect(pulse.playing, isNull);
+
+      transition(AppLifecycleState.hidden);
+      transition(AppLifecycleState.inactive);
+      expect(pulse.playing, isNull);
+      transition(AppLifecycleState.resumed);
+      expect(pulse.playing?.$2, 70);
+
+      transition(AppLifecycleState.inactive);
+      c
+          .read(audioStateProvider.notifier)
+          .updatePlaybackState(
+            c.read(audioStateProvider).copyWith(isPlaying: true),
+          );
+      transition(AppLifecycleState.resumed);
+      expect(pulse.playing, isNull);
+      expect(c.read(audioStateProvider).isPlaying, isTrue);
+      expect(_read(c).pulseBpm, 70);
+      await _unmount(tester);
+    });
+
     testWidgets('a session already playing keeps its own pulse: nothing is '
         'added over it', (tester) async {
       final pulse = _FakePulse();
