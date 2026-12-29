@@ -47,6 +47,18 @@ void main() {
     }
   }
 
+  // 01:30 occurs twice. Start at the earliest copy still ahead, including
+  // when the current clock reads 01:55 but will turn back in five minutes.
+  DateTime utc(int hour, int minute) => DateTime.utc(2026, 11, 1, hour, minute);
+  for (final (h, m, expected) in [(5, 5, 5), (5, 55, 6), (6, 5, 6)]) {
+    final series = ReminderSeries.next(utc(h, m).toLocal(), 1, 30);
+    assert(series.onDay(1).toUtc() == utc(expected, 30));
+    assert(series.onDay(2) == DateTime(2026, 11, 2, 1, 30));
+    assert(series.onDay(30) == DateTime(2026, 11, 30, 1, 30));
+  }
+  final late = ReminderSeries.next(utc(6, 45).toLocal(), 1, 30);
+  assert(late.onDay(1) == DateTime(2026, 11, 2, 1, 30));
+
   final gap = ReminderSeries.next(DateTime(2026, 3, 7, 12), 2, 30);
   assert(gap.onDay(1) == DateTime(2026, 3, 8, 3, 30));
   assert(gap.hour == 2 && gap.minute == 30);

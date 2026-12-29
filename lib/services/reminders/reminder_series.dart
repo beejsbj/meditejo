@@ -7,13 +7,31 @@ class ReminderSeries {
   // minute -5. Converting this value with toLocal would change the clock.
   final DateTime _wallTime;
 
-  ReminderSeries._(this._wallTime);
+  // Only the first delivery can need the second copy of a repeated hour.
+  final DateTime? _first;
+
+  ReminderSeries._(this._wallTime, [this._first]);
 
   factory ReminderSeries.next(DateTime now, int hour, int minute) {
     final today = DateTime(now.year, now.month, now.day, hour, minute);
-    final day = now.day + (today.isBefore(now) ? 1 : 0);
+    final wall = DateTime.utc(now.year, now.month, now.day, hour, minute);
+    final tomorrow = DateTime(now.year, now.month, now.day + 1, hour, minute);
+    DateTime? first = today.isBefore(now) ? null : today;
+
+    // A local constructor selects just one copy of a repeated time. Check
+    // the offsets on both sides of a possible change. The change need not
+    // be a full hour. Keep the constructor's normalization for a spring gap.
+    for (final offset in {now.timeZoneOffset, tomorrow.timeZoneOffset}) {
+      if (offset == today.timeZoneOffset) continue;
+      final candidate = wall.subtract(offset).toLocal();
+      if (candidate.timeZoneOffset != offset || candidate.isBefore(now)) {
+        continue;
+      }
+      if (first == null || candidate.isBefore(first)) first = candidate;
+    }
+    if (first != null) return ReminderSeries._(wall, first);
     return ReminderSeries._(
-      DateTime.utc(now.year, now.month, day, hour, minute),
+      DateTime.utc(now.year, now.month, now.day + 1, hour, minute),
     );
   }
 
@@ -44,15 +62,18 @@ class ReminderSeries {
   int get minute => _wallTime.minute;
 
   /// One-based day of the series, including the final reminder on day 30.
-  DateTime onDay(int day) => DateTime(
-    _wallTime.year,
-    _wallTime.month,
-    _wallTime.day + day - 1,
-    hour,
-    minute,
-    _wallTime.second,
-    _wallTime.millisecond,
-  );
+  DateTime onDay(int day) {
+    if (day == 1 && _first != null) return _first;
+    return DateTime(
+      _wallTime.year,
+      _wallTime.month,
+      _wallTime.day + day - 1,
+      hour,
+      minute,
+      _wallTime.second,
+      _wallTime.millisecond,
+    );
+  }
 }
 
 /// Re-anchor the series to the session's date without moving the chosen time.
