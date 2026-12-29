@@ -62,21 +62,56 @@ class LibraryStore {
   Future<bool> add(LibraryDraft draft) async {
     await _ready();
     if (await db.entryById(draft.sourceId) != null) return false;
-    await db.insertEntry(
-      LibraryEntriesCompanion.insert(
-        sourceId: draft.sourceId,
-        kind: draft.kind.name,
-        detectedGroup: Value(draft.group.name),
-        title: draft.title,
-        subtitle: Value(draft.subtitle),
-        coverUrl: Value(draft.coverUrl),
-        itemCount: Value(draft.itemCount),
-        durationMs: Value(draft.durationMs),
-        addedAt: draft.addedAt ?? _clock(),
-      ),
-    );
+    await db.insertEntry(_newEntry(draft));
     _changed();
     return true;
+  }
+
+  LibraryEntriesCompanion _newEntry(
+    LibraryDraft draft, {
+    LibraryGroup? groupOverride,
+    String? titleOverride,
+  }) => LibraryEntriesCompanion.insert(
+    sourceId: draft.sourceId,
+    kind: draft.kind.name,
+    detectedGroup: Value(draft.group.name),
+    groupOverride: Value(groupOverride?.name),
+    title: draft.title,
+    titleOverride: Value(titleOverride),
+    subtitle: Value(draft.subtitle),
+    coverUrl: Value(draft.coverUrl),
+    itemCount: Value(draft.itemCount),
+    durationMs: Value(draft.durationMs),
+    addedAt: draft.addedAt ?? _clock(),
+  );
+
+  /// Commits newly imported content and its library entries together. Finish
+  /// first-use preparation before opening the transaction, and notify readers
+  /// once, only after every entry is visible.
+  Future<void> addImport({
+    required Future<void> Function(LibraryDatabase db) storeContent,
+    required List<LibraryDraft> drafts,
+    required LibraryGroup group,
+    String? title,
+  }) async {
+    await _ready();
+    final wanted = title?.trim();
+    await db.transaction(() async {
+      await storeContent(db);
+      for (final draft in drafts) {
+        final entry = _newEntry(
+          draft,
+          groupOverride: group == draft.group ? null : group,
+          titleOverride:
+              wanted == null || wanted.isEmpty || wanted == draft.title
+              ? null
+              : wanted,
+        );
+        // Local imports have fresh IDs. A conflict must abort the import.
+        await db.into(db.libraryEntries).insert(entry);
+      }
+    });
+    _changed();
   }
 
   Future<void> remove(String sourceId) async {
