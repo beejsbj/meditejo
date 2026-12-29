@@ -21,6 +21,21 @@ class PendingCompletionsTest {
 
     private fun replay() = PendingCompletions.read(entries.toMap(), legacy)
 
+    @Test fun coldResumeWaitsForTheListenerBeforeDeliveringMultipleReceipts() {
+        save(first)
+        save(second)
+        val delivered = mutableListOf<Long>()
+        val gate = CompletionReplay { delivered.addAll(replay().map { it.timestamp }) }
+        gate.resume()
+        assertTrue(delivered.isEmpty())
+        gate.firstFrame()
+        gate.firstFrame()
+        assertEquals(listOf(100L, 200L), delivered)
+        acknowledge(first)
+        gate.resume()
+        assertEquals(listOf(100L, 200L, 200L), delivered)
+    }
+
     @Test fun aDelayedOrDuplicateReplyCannotEraseAnotherPlayOfTheSameTrack() {
         save(first)
         save(second)

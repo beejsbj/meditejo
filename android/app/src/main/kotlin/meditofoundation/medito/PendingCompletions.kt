@@ -57,3 +57,18 @@ internal object PendingCompletions {
     fun matchesLegacy(raw: Any?, receipt: CompletionData): Boolean =
         decode(raw)?.let { key(it) == key(receipt) } == true
 }
+
+/** Activity callbacks run on the main thread. Resume can precede Dart setup. */
+internal class CompletionReplay(private val drain: () -> Unit) {
+    private var ready = false
+
+    fun firstFrame() {
+        if (ready) return
+        ready = true
+        drain()
+    }
+
+    fun resume() {
+        if (ready) drain()
+    }
+}
