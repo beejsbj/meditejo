@@ -25,7 +25,7 @@ final _schedule = RegExp(
   r'\s+(?:on\s+|every\s+)?'
   r'(?:mon|tue|wed|thu|fri|sat|sun|week)[a-z]*\.?'
   r'(?:\s*(?:[-–/&,]|to|and)\s*(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?)*'
-  r'\s*(?:(?:at\s+|@\s*)|(?=\d{1,2}(?:[:.]\d{2}|\s*[ap]\.?m)))'
+  r'\s*(?:(?:at\s+|@\s*)|(?=\d{1,2}(?:[:.]\d{2}|\s*[ap]\.?m\.?(?=\s|$))))'
   r'\d{1,2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?'
   r'(?:\s*[a-z]{2,4})?\s*$',
   caseSensitive: false,

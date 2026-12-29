@@ -344,6 +344,8 @@ void main() {
         'Insight Retreat - Live Week 1',
         'Insight Retreat - Live Week 2',
         'Retreat | Live Monday 3',
+        'Retreat - Live Week 1 AMA',
+        'Retreat - Live Week 2 AMA',
         'Study - Stream Weekends 12',
       ]) {
         expect(withoutSchedule(title), title, reason: title);
