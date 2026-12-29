@@ -203,6 +203,20 @@ void main() {
     expect(c.read(playerProvider), _talk);
   });
 
+  test('a superseded lookup cannot replace the pending restart', () async {
+    final c = await container({});
+    final player = c.read(playerProvider.notifier);
+    _lookup = Completer<void>();
+    final old = player.play(_talk);
+    await Future<void>.delayed(Duration.zero);
+    player.prepareRestart(_talk);
+    _lookup!.complete();
+    await old;
+    expect(c.read(playerProvider)!.restart, isTrue);
+    expect(player.positionSession, isNull);
+    expect(engine.order, isEmpty);
+  });
+
   test(
     'only the current play attempt may report progress for a restart',
     () async {
@@ -212,8 +226,9 @@ void main() {
       final old = player.positionSession!;
       expect(engine.playbackId, old.id);
 
-      final restart = _talk.copyWith(restart: true);
-      player.prepare(restart);
+      player.prepareRestart(_talk.copyWith(startPositionMs: 754000));
+      final restart = c.read(playerProvider)!;
+      expect(restart.startPositionMs, 0);
       expect(player.positionSession, isNull, reason: 'Customize is still open');
       engine.rejectPlay = true;
       await expectLater(player.play(restart), throwsStateError);

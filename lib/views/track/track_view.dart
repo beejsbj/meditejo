@@ -635,14 +635,14 @@ class _TrackViewState extends ConsumerState<TrackView>
     // player immediately. PlayerView starts playback and shows its own loading
     // state, so there's no wait on this screen and no double-tap window.
     // A restart bypasses the saved place without changing it during Customize.
-    var request = PlaybackRequest.fromTrack(track, voice, file);
+    final request = PlaybackRequest.fromTrack(track, voice, file);
     if (fromStart) {
-      request = request.copyWith(startPositionMs: 0, restart: true);
+      ref.read(playerProvider.notifier).prepareRestart(request);
     } else {
-      request = await withResumePosition(ref, request);
+      final resumed = await withResumePosition(ref, request);
+      if (!mounted) return;
+      ref.read(playerProvider.notifier).prepare(resumed);
     }
-    if (!mounted) return;
-    ref.read(playerProvider.notifier).prepare(request);
 
     Navigator.push(
       context,

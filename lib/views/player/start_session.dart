@@ -74,7 +74,7 @@ Future<void> startSession(
             guideName: guideName,
             durationMs: preferredDuration,
           );
-    var request = PlaybackRequest.fromTrack(
+    final request = PlaybackRequest.fromTrack(
       track,
       selection.voice,
       selection.file,
@@ -83,14 +83,13 @@ Future<void> startSession(
     final player = ref.read(playerProvider.notifier);
     final navigator = Navigator.of(context);
     if (fromStart) {
-      request = request.copyWith(startPositionMs: 0, restart: true);
+      player.prepareRestart(request);
     } else {
-      request = await withResumePosition(ref, request);
+      final resumed = await withResumePosition(ref, request);
       if (!context.mounted) return;
+      player.prepare(resumed);
     }
-    // Prepare + open the player immediately; PlayerView starts playback and
-    // shows its own loading state. Callers' spinners cover only the fetch.
-    player.prepare(request);
+    // PlayerView starts playback and shows its own loading state.
     unawaited(
       navigator.push(
         MaterialPageRoute(builder: (context) => const PlayerView()),

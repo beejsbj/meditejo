@@ -76,11 +76,15 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   /// Compares the whole request (not just trackId) so switching voice or
   /// duration on the same track still updates the pending file.
   void prepare(PlaybackRequest request) {
-    // Until play is requested, even a callback for this exact file belongs
-    // to an earlier session. Customize can still be dismissed.
-    _positionSession = null;
     if (state == request) return;
     state = request;
+  }
+
+  /// Until play is requested, even a callback for this exact file belongs
+  /// to an earlier session. Customize can still be dismissed.
+  void prepareRestart(PlaybackRequest request) {
+    _generation++;
+    prepare(request.copyWith(startPositionMs: 0, restart: true));
   }
 
   CueSettings? _cues;
