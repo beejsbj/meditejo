@@ -928,13 +928,8 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "🔊 Service onStartCommand called with action: ${intent?.action}")
         
-        if (!isServiceFullyInitialized) {
-            // A subsequent Retry needs a fresh onCreate, not this partial player.
-            stopSelfResult(startId)
-            return START_NOT_STICKY
-        }
         // Handle media button actions from notification
-        when (intent?.action) {
+        if (isServiceFullyInitialized) when (intent?.action) {
             ACTION_PLAY_PAUSE -> {
                 Log.d(TAG, "🔊 Handling play/pause action from notification")
                 playPauseAudio()
@@ -952,15 +947,6 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             }
         }
         
-        if (intent?.hasExtra(START_TOKEN) == true &&
-            intent.getLongExtra(START_TOKEN, 0L) != startToken
-        ) {
-            // A newer request owns this service, or Back cancelled this one.
-            if (!startPending) stopSelfResult(startId)
-            return START_NOT_STICKY
-        }
-        if (intent?.hasExtra(START_TOKEN) == true) startPending = false
-
         // Create and show notification immediately
         try {
             val notification = createInitialNotification()
@@ -986,6 +972,17 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             Log.e(TAG, "❌ Error starting foreground service: ${e.message}")
             e.printStackTrace()
             stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+
+        // A foreground launch must promote even when Back beat delivery or
+        // onCreate failed. Stopping before promotion can crash the process.
+        val requested = intent?.hasExtra(START_TOKEN) == true
+        val stale = requested && intent?.getLongExtra(START_TOKEN, 0L) != startToken
+        if (requested && !stale) startPending = false
+        if (!isServiceFullyInitialized || stale) {
+            // Leave the foreground request in place for a newer queued start.
+            if (!startPending && stopSelfResult(startId)) clearNotification()
             return START_NOT_STICKY
         }
 
