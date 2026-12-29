@@ -310,7 +310,17 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
     pending.timer.cancel();
     _pendingDelete = null;
     if (mounted) setState(() {});
-    unawaited(pending.commit());
+    unawaited(
+      pending.commit().catchError((Object error) {
+        if (!mounted) return;
+        ref.invalidate(downloadedTracksProvider);
+        scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
+        showSnackBar(
+          context,
+          AppLocalizations.of(context)!.errorUnknownMessage,
+        );
+      }),
+    );
   }
 
   // Uses the container rather than ref so a removal still completes if the

@@ -167,6 +167,18 @@ void main() {
     );
   });
 
+  test('a fresh miss allows a missing download to be replaced', () async {
+    files.complete.add(_name);
+    await downloader.getTrackPath(_name);
+    expect(state().audioDownloadState[_name], AudioDownloadState.downloaded);
+    files.complete.clear();
+    expect(await downloader.getTrackPath(_name), isNull);
+    expect(state().audioDownloadState[_name], AudioDownloadState.download);
+    await downloader.downloadTrackAudio(_talk);
+    expect(files.transfers, [_name]);
+    expect(state().audioDownloadState[_name], AudioDownloadState.downloaded);
+  });
+
   test('a delayed missing-file lookup cannot undo a finished save', () async {
     files.lookup = Completer<void>();
     final lookup = downloader.getTrackPath(_name);

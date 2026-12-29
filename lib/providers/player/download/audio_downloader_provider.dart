@@ -35,6 +35,7 @@ final audioDownloaderProvider =
     });
 
 class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
+  final _versions = <String, int>{};
   final _inFlight = <String, Future<void>>{};
   Future<void> _lastSave = Future<void>.value();
 
@@ -54,6 +55,7 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
 
     // Claim the filename before notifying listeners or resolving a stream.
     final owner = Completer<void>();
+    _versions[fileName] = (_versions[fileName] ?? 0) + 1;
     _inFlight[fileName] = owner.future;
     owner.complete(_download(fileName, request));
     return owner.future;
@@ -123,6 +125,7 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
   Future<void> deleteTrackAudio(String fileName) async {
     final downloadAudio = ref.read(downloaderRepositoryProvider);
     await downloadAudio.deleteDownloadedFile(fileName);
+    _versions[fileName] = (_versions[fileName] ?? 0) + 1;
 
     if (!ref.mounted) return;
 
@@ -135,19 +138,25 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
 
   Future<String?> getTrackPath(String fileName) async {
     final downloadAudio = ref.read(downloaderRepositoryProvider);
+    final version = _versions[fileName];
+    final transferring = _inFlight.containsKey(fileName);
     final audioPath = await downloadAudio.getDownloadedFile(fileName);
 
-    // Discover files from earlier sessions, but never overwrite a transfer's
-    // state. The lookup can outlive the entire transfer, including its save.
-    if (ref.mounted &&
-        audioPath != null &&
-        !state.audioDownloadState.containsKey(fileName)) {
-      state = state.copyWith(
-        audioDownloadState: {
-          ...state.audioDownloadState,
-          fileName: AudioDownloadState.downloaded,
-        },
-      );
+    // A probe can outlive an entire transfer. Only reconcile idle lookups
+    // that did not overlap a transfer or deletion for this file.
+    if (ref.mounted && !transferring && _versions[fileName] == version) {
+      final known = state.audioDownloadState[fileName];
+      if ((audioPath != null && known == null) ||
+          (audioPath == null && known == AudioDownloadState.downloaded)) {
+        state = state.copyWith(
+          audioDownloadState: {
+            ...state.audioDownloadState,
+            fileName: audioPath == null
+                ? AudioDownloadState.download
+                : AudioDownloadState.downloaded,
+          },
+        );
+      }
     }
     return audioPath;
   }

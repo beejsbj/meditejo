@@ -36,13 +36,16 @@ class _FakeTrackRepository implements TrackRepository {
   _FakeTrackRepository(this.saved);
 
   List<Track> saved;
+  bool rejectSave = false;
 
   @override
   Future<List<Track>> fetchTrackFromPreference() async => [...saved];
 
   @override
-  Future<void> addTrackInPreference(List<Track> trackList) async =>
-      saved = [...trackList];
+  Future<void> addTrackInPreference(List<Track> trackList) async {
+    if (rejectSave) throw StateError('Save failed');
+    saved = [...trackList];
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -198,6 +201,24 @@ void main() {
     expect(tracks.saved.map((t) => t.id), ['b']);
     expect(find.text('Track a'), findsNothing);
     expect(find.text('Track b'), findsOneWidget);
+  });
+
+  testWidgets('a failed removal refreshes the list and permits retry', (
+    tester,
+  ) async {
+    await pumpDownloads(tester);
+    tracks.rejectSave = true;
+    await swipeAway(tester, 'Track a');
+    await tester.pump(const Duration(seconds: 5));
+    await _settle(tester);
+    expect(tester.takeException(), isNull);
+    expect(find.text('Something went wrong, please try again'), findsOneWidget);
+    expect(find.text('Track a'), findsOneWidget);
+    tracks.rejectSave = false;
+    await swipeAway(tester, 'Track a');
+    await tester.pump(const Duration(seconds: 5));
+    await _settle(tester);
+    expect(tracks.saved.map((t) => t.id), ['b']);
   });
 
   testWidgets('a second swipe commits the first removal', (tester) async {
