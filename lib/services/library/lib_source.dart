@@ -28,13 +28,18 @@ import 'package:path/path.dart' as p;
 /// copied into app storage.
 class LibSource
     implements ContentSource, SavableContentSource, ParentedContentSource {
-  LibSource({required this.db, required this.library, this.onCourseRemoved});
+  LibSource({
+    required this.db,
+    required this.library,
+    this.onCourseAvailabilityChanged,
+  });
 
   final LibraryDatabase db;
   final LibraryStore library;
 
-  /// Called after the course deletion commits, even for an empty course.
-  final void Function(String id)? onCourseRemoved;
+  /// A deleted course, or a newly stored feed whose URL may have been
+  /// imported before. Either can change the answer to a cached pack lookup.
+  final void Function(String id)? onCourseAvailabilityChanged;
 
   final _removals = StreamController<List<String>>.broadcast();
 
@@ -324,7 +329,7 @@ class LibSource
         await library.remove(child);
       }
       paths.addAll(await db.deleteCourse(id));
-      onCourseRemoved?.call(id);
+      onCourseAvailabilityChanged?.call(id);
       removed.addAll(children);
       deleted.add(id);
     } else if (isLibTrackId(id)) {
@@ -401,6 +406,9 @@ class LibSource
     await _renumber(courseId, {
       for (final e in feed.episodes) libEpisodeId(feedUrl, e.guid): e.ordinal,
     });
+    // A feed keeps its ID across deletion and reimport. Wait for all its
+    // sessions before clearing a cached "unavailable" result.
+    if (existing == null) onCourseAvailabilityChanged?.call(courseId);
     return added;
   }
 

@@ -71,8 +71,8 @@ final Provider<LibSource> libSourceProvider = Provider((ref) {
   final source = LibSource(
     db: ref.watch(libraryDatabaseProvider),
     library: ref.watch(libraryStoreProvider),
-    onCourseRemoved: (id) {
-      // The page that requested removal may already have closed.
+    onCourseAvailabilityChanged: (id) {
+      // The page that requested removal or import may already have closed.
       if (!ref.mounted) return;
       ref.invalidate(packDataProvider(packId: id), asReload: true);
       ref.invalidate(packTrackIdsProvider);

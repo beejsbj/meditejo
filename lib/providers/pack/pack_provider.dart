@@ -77,6 +77,18 @@ Future<PackModel> packData(Ref ref, {required String packId}) {
   return ref.read(packRepositoryProvider).fetchPacks(packId);
 }
 
+/// Riverpod keeps the previous value during reloads and retries. When an
+/// import is removed, both its page and autoplay must drop those sessions.
+AsyncValue<PackModel> packForDisplay(
+  String packId,
+  AsyncValue<PackModel> data,
+) {
+  if (isLibCourseId(packId) && (data.isReloading || data.hasError)) {
+    return data.unwrapPrevious();
+  }
+  return data;
+}
+
 /// View-facing pack with per-item completion derived from local stats.
 /// `build` returns an `AsyncValue` directly (synchronous notifier), so when
 /// [statsProvider] fires the provider rebuilds without dropping into
@@ -86,12 +98,10 @@ Future<PackModel> packData(Ref ref, {required String packId}) {
 class Pack extends _$Pack {
   @override
   AsyncValue<PackModel> build({required String packId}) {
-    final rawPack = ref.watch(packDataProvider(packId: packId));
-    // Deletion reloads an import. Riverpod keeps the previous value during
-    // reloads and retries, but those sessions are already gone.
-    if (isLibCourseId(packId) && (rawPack.isReloading || rawPack.hasError)) {
-      return rawPack.unwrapPrevious();
-    }
+    final rawPack = packForDisplay(
+      packId,
+      ref.watch(packDataProvider(packId: packId)),
+    );
     final stats = ref.watch(statsProvider);
     final completed = stats.value?.tracksChecked ?? const <String>[];
     final completedPacks = ref.watch(completedPackIdsProvider);

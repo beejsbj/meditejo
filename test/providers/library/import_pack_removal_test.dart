@@ -6,8 +6,12 @@ import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/providers/pack/pack_provider.dart';
 import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/services/library/feed_parser.dart';
+import 'package:medito/services/library/import_http.dart';
+import 'package:medito/services/library/import_models.dart';
+import 'package:medito/services/library/import_service.dart';
 import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/library/lib_source.dart';
+import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
 import 'package:medito/services/local_catalogue.dart';
 
@@ -95,6 +99,54 @@ void main() {
         container.read(completedPackIdsProvider),
         isNot(contains(_course)),
       );
+    },
+  );
+
+  test(
+    'reimporting a missing feed replaces the cached error and membership',
+    () async {
+      expect((await container.read(raw.future)).items.single.id, _track);
+      await source.remove(_course);
+      await expectLater(
+        container.read(raw.future),
+        throwsA(isA<CatalogueEntryUnavailable>()),
+      );
+      expect(container.read(page).hasError, isTrue);
+      expect(await container.read(packTrackIdsProvider.future), isEmpty);
+
+      final web = FakeWeb({
+        _url: xmlResponse(libraryFixture('rss_serial.xml')),
+      });
+      final http = ImportHttp(client: web.client);
+      addTearDown(http.close);
+      final service = ImportService(
+        http: http,
+        lib: source,
+        library: source.library,
+        storageDirectory: () => fail('A feed needs no file storage'),
+      );
+      final restored = await service.add(
+        await service.resolve(_url),
+        const ImportChoice(
+          kind: LibraryKind.course,
+          group: LibraryGroup.practice,
+        ),
+      );
+
+      expect(restored.entryId, _course);
+      expect(restored.alreadyPresent, isFalse);
+      final sessions = [
+        for (final guid in ['s1', 's2', 's3']) libEpisodeId(_url, guid),
+      ];
+      expect(
+        (await container.read(raw.future)).items.map((item) => item.id),
+        sessions,
+      );
+      expect(
+        (await container.read(packTrackIdsProvider.future))[_course],
+        sessions,
+      );
+      expect(container.read(page).requireValue.title, 'Foundations Course');
     },
   );
 
