@@ -228,8 +228,11 @@ void main() {
     tracks.rejectSave = true;
     await swipeAway(tester, 'Track a');
     await swipeAway(tester, 'Track b');
-    expect(find.text('Undo'), findsOneWidget);
-    await tester.tap(find.text('Undo'));
+    // The first snackbar exits before the second one's entrance animation.
+    // Stay within the four-second removal window and tap the actual action.
+    await _settle(tester);
+    expect(find.text('Undo').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Undo').hitTestable());
     await _settle(tester);
     await tester.pump(const Duration(seconds: 5));
     expect(files.deleted, ['a-file-a.mp3']);
