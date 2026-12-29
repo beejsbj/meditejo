@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/models/local_all_stats.dart';
 import 'package:medito/models/player/playback_request.dart';
@@ -114,4 +117,108 @@ void main() {
     );
     expect(notified, 1);
   });
+
+  test('a locked-screen terminal event is read once after restart', () async {
+    final prior = LocalAllStats.empty();
+    await PendingEndScreen.start(prefs, request, prior, now: started);
+    final id = PendingEndScreen.sessionIdFor(request)!;
+    final persisted = prefs.getString(PendingEndScreen.prefsKey)!;
+    // Only the native evidence and the on-disk Dart record survive.
+    await PendingEndScreen.clear(prefs);
+    SharedPreferences.setMockInitialValues({
+      PendingEndScreen.prefsKey: persisted,
+    });
+    prefs = await SharedPreferences.getInstance();
+    expect(PendingEndScreen.sessionIdFor(request), isNull);
+    Future<PendingEndScreenEntry?> take() => PendingEndScreen.takeCompleted(
+      prefs,
+      now: started.add(const Duration(hours: 2)),
+      readTerminal: (session) async => session == id ? finishedMs : null,
+    );
+    final restored = (await Future.wait([take(), take()])).nonNulls.single;
+    expect(restored.completedAt.millisecondsSinceEpoch, finishedMs);
+    expect(restored.request, request);
+    expect(restored.priorStats?.toJson(), prior.toJson());
+    expect(await take(), isNull);
+  });
+
+  test('a delayed terminal reply cannot consume a same-file retry', () async {
+    await PendingEndScreen.start(prefs, request, null, now: started);
+    final first = PendingEndScreen.sessionIdFor(request)!;
+    final reply = Completer<int?>();
+    final now = started.add(const Duration(hours: 2));
+    final pending = PendingEndScreen.takeCompleted(
+      prefs,
+      now: now,
+      readTerminal: (_) => reply.future,
+    );
+    await PendingEndScreen.start(prefs, request, null, now: started);
+    final second = PendingEndScreen.sessionIdFor(request)!;
+    expect(second, isNot(first));
+    reply.complete(finishedMs);
+    expect(await pending, isNull);
+    expect(
+      await PendingEndScreen.takeCompleted(
+        prefs,
+        now: now,
+        readTerminal: (id) async => id == first ? finishedMs : null,
+      ),
+      isNull,
+    );
+    expect(PendingEndScreen.sessionIdFor(request), second);
+    expect(
+      await PendingEndScreen.takeCompleted(
+        prefs,
+        now: now,
+        readTerminal: (id) async => id == second ? finishedMs : null,
+      ),
+      isNotNull,
+    );
+  });
+
+  test(
+    'a lost channel reply can retry, but expired evidence is dropped',
+    () async {
+      await PendingEndScreen.start(prefs, request, null, now: started);
+      expect(
+        await PendingEndScreen.takeCompleted(
+          prefs,
+          now: started.add(const Duration(hours: 2)),
+          readTerminal: (_) async => throw StateError('service unavailable'),
+        ),
+        isNull,
+      );
+      expect(prefs.getString(PendingEndScreen.prefsKey), isNotNull);
+      expect(
+        await PendingEndScreen.takeCompleted(
+          prefs,
+          now: started.add(const Duration(days: 2)),
+          readTerminal: (_) async => finishedMs,
+        ),
+        isNull,
+      );
+      expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
+    },
+  );
+
+  test(
+    'an older installation already marked a record before upgrade',
+    () async {
+      await prefs.setString(
+        PendingEndScreen.prefsKey,
+        jsonEncode({
+          'request': request.toJson(),
+          'startedAt': started.millisecondsSinceEpoch,
+          'completedAt': finishedMs,
+        }),
+      );
+      final entry = await PendingEndScreen.takeCompleted(
+        prefs,
+        now: started.add(const Duration(hours: 2)),
+        readTerminal: (_) async => fail('No session ID before the upgrade'),
+      );
+      expect(entry?.request, request);
+      expect(await PendingEndScreen.takeCompleted(prefs), isNull);
+    },
+  );
 }

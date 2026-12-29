@@ -1,5 +1,6 @@
 package meditofoundation.medito
 
+import android.content.Context
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
@@ -8,6 +9,7 @@ import io.flutter.plugin.common.MethodChannel
  * [AudioPlayerService]; this only forwards.
  *
  *  - `configure(map)`  arm the cues for the next playAudio (or re-arm a live session)
+ *  - `terminalTime(sessionId)`  true end time, available after service teardown
  *  - `skipCountdown`   end the countdown now
  *  - `holdInterlude`   wait out the autoplay interlude (the rest of it, when it began at the end)
  *  - `endInterlude`    no autoplay after all: finish once the end bell has rung out
@@ -24,9 +26,14 @@ import io.flutter.plugin.common.MethodChannel
 internal object CueChannel {
     const val NAME = "meditejo/cues"
 
-    fun attach(messenger: BinaryMessenger) {
+    fun attach(context: Context, messenger: BinaryMessenger) {
         MethodChannel(messenger, NAME).setMethodCallHandler { call, result ->
             val service = AudioPlayerService.instance
+            if (call.method == "terminalTime") {
+                val id = call.arguments as? String
+                result.success(id?.let { SharedPreferencesManager.terminalTime(context, it) })
+                return@setMethodCallHandler
+            }
             if (service == null) {
                 when (call.method) {
                     // Nothing is playing, so there is nothing to cancel or report.

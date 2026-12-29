@@ -805,17 +805,39 @@ A nested pack is checked when its nonempty track-ID set is entirely checked;
 to each containing pack, which is how a session listed in several personal
 courses counts in each (see "Sessions in several courses"). No server marks completion.
 
-A session is complete when playback reaches its end (ExoPlayer `STATE_ENDED`,
-or `completed` on iOS, with `SessionCompletionGate`'s 5 s guard). There is no
-percentage threshold. Opening a course, a talk or the player writes nothing;
-only that path, a row's toggle and "mark all" write `tracksChecked`.
+Listening credit and the end screen use separate events. For a recording,
+90% actually heard earns the session and can write `tracksChecked` while
+playback continues. A timer earns credit at its natural end or when the user
+ends a qualifying sit. Later earned repeats add listening time without adding
+sessions. Opening the player alone never checks a track. The other ways to
+check tracks are the row toggle and “mark all”.
 
-`StatsManager` persists `local_all_stats`; `completed_tracks_storage` retains
-native completions until they are processed. Additive `completionReceipts` in the
-same stats record acknowledge `[kind, trackId, originalEndTimestampMs]` events,
+The terminal event follows the last pass and any extended silence. It can
+open the end screen even if a seek left too little listening to earn credit.
+`SessionCompletionGate` guards live playback against stale and short events.
+An explicit qualifying timer end also opens the screen. Resume follows the
+library position tracker, independently of stats and recovery.
+
+`PendingEndScreen` saves a fresh session ID with the request before playback.
+Android receives the ID with the initial cue configuration. At the true end
+`AudioPlayerService` commits that ID and the terminal time in
+`MeditoAudioPrefs` before contacting Dart, even when no engine is connected.
+On launch or resume, the app can read that time through `meditejo/cues`
+after the service has stopped. Only the matching pending request can use it.
+A live iOS player records its gated terminal event in Dart. Restoring a
+screen consumes the pending record once, and closing a player clears it.
+On upgrade, an older pending record remains eligible for 24 hours after
+its stored `completedAt`. Older versions used that field for both early
+credit and a true end, so an early credit from an older version may still
+show a screen once.
+
+`StatsManager` persists `local_all_stats`. Android retains unacknowledged
+credits in `MeditoAudioPrefs`, while iOS queues failed saves with
+`completed_tracks_storage`. Additive `completionReceipts` in the stats
+record acknowledge `[kind, trackId, originalReceiptTimestampMs]` events,
 where kind is `completion` or `repeat`. Old records default to no receipts.
 Receipts survive session deletion so delayed native replay cannot restore a
-deleted session. Writes are serialized; callbacks join pending work and only
+deleted session. Writes are serialized, callbacks join pending work and only
 acknowledge a successful save. Queue drains remove acknowledged entries from
 the current queue, preserving newly enqueued completions.
 
@@ -1071,11 +1093,10 @@ Listening completion is independent of terminal playback state. Rendered
 ranges are merged so repeated sections count once; a seek rebases the cursor.
 An unfinished track's ranges persist with their save time; receipts older than
 180 days, or beyond the 200 most recent, are pruned when a session starts.
-A 90% receipt records progress while playback continues. A timer qualifies at
-its end; a finished extension never stands in for listening. The terminal
-state is sent at every true end, earned or not, and opens the end screen only
-then. Existing resume positions continue to be saved by the library's
-position tracker.
+The 90% receipt can arrive while playback continues. A finished extension
+never substitutes for listening. At the true end the player sends terminal
+state whether or not the recording earned credit. See “Completion, stats
+and favourites” for end-screen recovery, timer ends and receipt replay.
 
 ## Personal courses (`my-`)
 

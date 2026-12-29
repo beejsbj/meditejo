@@ -80,6 +80,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     private var lastListeningSaveMs = 0L
     private var completionSent = false
     private val pendingFinish = Runnable { finishPlayback() }
+    private val terminalRecovery = TerminalRecovery()
 
     // Headphones unplugged during the countdown or extension: hold their
     // clock like a pause, so no cue or voice rings from the speaker. ExoPlayer
@@ -210,18 +211,19 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         } ?: Track(id = "", title = "", fileId = "", description = "", imageUrl = "", artist = null, artistUrl = null)
     }
 
-    // Sends the terminal isCompleted=true PlaybackState to Dart. Called from the
-    // native STATE_ENDED handler on the main thread, before finishPlayback()
-    // cancels the position poll — the poll would otherwise be the only sender of
-    // isCompleted and it never gets to run once the track ends.
-    private fun pushCompletedStateToDart() {
+    // Only finalizeSession reaches this point, after the last repeat and
+    // any extended silence. Persist the end even without a Dart callback.
+    private fun recordAndSendTerminalState() {
         if (!::primaryPlayer.isInitialized) return
-        val api = meditoAudioApi ?: return
-
         // Fall back to the playhead if ExoPlayer never resolved a duration —
         // position must stay > 5s or PlayerView's end-screen guard rejects it.
         val duration = sessionDurationMs().takeIf { it != C.TIME_UNSET && it > 0 }
             ?: sessionPositionMs()
+        val track = trackFromCurrentMediaItem()
+        terminalRecovery.finish(track.id, track.fileId, duration)?.let { id ->
+            SharedPreferencesManager.saveTerminal(this, id, System.currentTimeMillis())
+        }
+        val api = meditoAudioApi ?: return
         val state = PlaybackState(
             isPlaying = false,
             position = duration,
@@ -231,7 +233,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             duration = duration,
             isSeeking = false,
             isCompleted = true,
-            track = trackFromCurrentMediaItem()
+            track = track
         )
 
         api.updatePlaybackState(state) { /* fire-and-forget */ }
@@ -442,7 +444,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         persistListening(force = true)
         // The true end is always terminal for the player, whether or not the
         // session earned its stats above: the end screen and autoplay need it.
-        pushCompletedStateToDart()
+        recordAndSendTerminalState()
         if (::backgroundMusicPlayer.isInitialized) backgroundMusicPlayer.stop()
         // With autoplay the service stays through the interlude so the next
         // session can start with the screen locked; endInterlude lets it go.
@@ -1141,6 +1143,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
             // Apply current repeat mode
             configurePrimaryPlaylist(buildPrimaryMediaItem(audioData), currentRepeatMode)
+            terminalRecovery.start(audioData.track.id, audioData.track.fileId)
 
             // stop() keeps playWhenReady, and an ended or playing session left it
             // true: the new voice would start on READY by itself, under the
@@ -1538,6 +1541,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     override fun stopAudio() {
+        terminalRecovery.stop()
         cancelSleepTimer()
         sampleListeningFromPlayer()
         persistListening(force = true)
@@ -1795,6 +1799,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         if (args["update"] == true && cues.phase == CueEngine.Phase.ENDED) return
         sessionBells.disable()
         cues.configure(CueConfig.fromMap(args))
+        terminalRecovery.configure(args)
     }
 
     fun holdInterlude(seconds: Int, ready: () -> Unit) {

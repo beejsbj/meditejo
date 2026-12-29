@@ -6,6 +6,10 @@ import 'package:medito/constants/strings/shared_preference_constants.dart';
 import 'package:medito/constants/types/type_constants.dart';
 import 'package:medito/models/local_all_stats.dart';
 import 'package:medito/models/local_audio_completed.dart';
+import 'package:medito/models/cues/cue_settings.dart';
+import 'package:medito/models/player/playback_request.dart';
+import 'package:medito/services/audio/native_cue_controller.dart';
+import 'package:medito/utils/pending_end_screen.dart';
 import 'package:medito/utils/stats_manager.dart';
 import 'package:medito/utils/stats_updater.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -48,6 +52,87 @@ void main() {
     healthSyncOverride = null;
     manager.resetForTesting();
   });
+
+  test(
+    '91% credit and repeat receipts never recover an unfinished session',
+    () async {
+      const request = PlaybackRequest(
+        trackId: 'new',
+        fileId: 'file',
+        title: 'A talk',
+        description: '',
+        coverUrl: '',
+        remoteUrl: '',
+        duration: 600000,
+        hasBackgroundSound: false,
+      );
+      final start = now.subtract(const Duration(minutes: 20));
+      final credit = payload(end: start.millisecondsSinceEpoch + 546000)
+        ..[TypeConstants.fileIdKey] = request.fileId;
+      final repeat = payload()..[TypeConstants.fileIdKey] = request.fileId;
+      String? configured;
+      int? terminal;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(NativeCueController.channel, (
+        call,
+      ) async {
+        if (call.method == 'configure') {
+          configured = (call.arguments as Map)['endScreenId'] as String;
+          return null;
+        }
+        expect(call.method, 'terminalTime');
+        return call.arguments == configured ? terminal : null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          NativeCueController.channel,
+          null,
+        ),
+      );
+      await PendingEndScreen.start(prefs, request, null, now: start);
+      await NativeCueController.configure(
+        const CueSettings(endSilenceMinutes: 2),
+        request,
+      );
+      expect(configured, isNotNull);
+      Future<PendingEndScreenEntry?> take() => PendingEndScreen.takeCompleted(
+        prefs,
+        now: now.add(const Duration(minutes: 3)),
+        readTerminal: NativeCueController.terminalTime,
+      );
+
+      // The first pass crossed 90%, then Dart died and Android replayed credit.
+      expect(await handleStats(credit), isTrue);
+      await restart();
+      expect(await handleStats(credit), isTrue);
+      expect(await take(), isNull);
+
+      // A repeat and the voice reaching its end still leave silence to run.
+      expect(await handleRepeatPlaythrough(repeat), isTrue);
+      await restart();
+      expect(await handleRepeatPlaythrough(repeat), isTrue);
+      expect(await take(), isNull);
+
+      // Only the native end of the silence supplies a terminal time.
+      terminal = now.add(const Duration(minutes: 2)).millisecondsSinceEpoch;
+      await restart();
+      // Do not show a screen until the pending record is consumed on disk.
+      store.onRemove = (key, persist) async {
+        if (key == 'flutter.${PendingEndScreen.prefsKey}') return false;
+        return persist();
+      };
+      expect(await take(), isNull);
+      store.onRemove = null;
+      await restart();
+      expect((await take())?.completedAt.millisecondsSinceEpoch, terminal);
+      expect(await take(), isNull);
+      final stats = await manager.localAllStats;
+      expect(stats.totalTracksCompleted, 1);
+      expect(stats.totalTimeListened, 1200000);
+      expect(stats.completionReceipts, hasLength(2));
+    },
+  );
 
   test(
     'normal completion survives restart and replays exactly once across midnight',

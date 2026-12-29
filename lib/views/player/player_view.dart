@@ -159,6 +159,19 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       // the end of a session must still start autoplay.
       if (!_finishing &&
           _completionGate.isSessionComplete(ref.read(audioStateProvider))) {
+        // Android persists its own terminal event even with no Dart engine.
+        // On iOS remember the gated end before waiting for a frame.
+        if (!Platform.isAndroid) {
+          final track = ref.read(audioStateProvider).track;
+          unawaited(
+            PendingEndScreen.markCompleted(
+              _prefs,
+              trackId: track.id,
+              fileId: track.fileId,
+              timestampMs: DateTime.now().millisecondsSinceEpoch,
+            ),
+          );
+        }
         unawaited(_finishOrAutoplay());
       }
     });
@@ -759,6 +772,17 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       return;
     }
 
+    // A deliberate timer end has no later native terminal event.
+    final endedAt = DateTime.now().millisecondsSinceEpoch;
+    unawaited(
+      PendingEndScreen.markCompleted(
+        _prefs,
+        trackId: request.trackId,
+        fileId: request.fileId,
+        timestampMs: endedAt,
+      ),
+    );
+
     // Same path as a native completion, so stats, history, streak, Health,
     // reminders and the home widget all update, offline included.
     unawaited(
@@ -767,7 +791,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         TypeConstants.durationIdKey: elapsed.inMilliseconds,
         TypeConstants.fileIdKey: request.fileId,
         TypeConstants.guideIdKey: '',
-        TypeConstants.timestampIdKey: DateTime.now().millisecondsSinceEpoch,
+        TypeConstants.timestampIdKey: endedAt,
       }),
     );
 

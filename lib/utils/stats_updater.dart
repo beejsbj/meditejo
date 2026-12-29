@@ -18,7 +18,6 @@ import 'health_kit_manager.dart';
 import 'stats_manager.dart';
 import '../models/local_audio_completed.dart';
 import 'logger.dart';
-import 'pending_end_screen.dart';
 import '../services/home_widget_service.dart';
 import '../services/stats/session_label.dart';
 import '../services/stats/history_import.dart';
@@ -151,6 +150,8 @@ Future<bool> _joinCompletion(String id, Future<bool> Function() operation) {
   return future;
 }
 
+/// Credits earned listening, which can happen mid-play. Only the player
+/// knows when its final pass and any extended silence have ended.
 Future<bool> handleStats(
   Map<String, dynamic> payload, {
   StatsManager? statsManager,
@@ -192,18 +193,6 @@ Future<bool> _handleStats(
 
     // Refresh stats from local; upNextProvider rebuilds reactively.
     await _refreshStatsAndUpNext();
-
-    // After the refresh, so an end screen rebuilt from this completion (the
-    // app was killed before it could show) animates to the new stats.
-    try {
-      await PendingEndScreen.markCompleted(
-        await SharedPreferences.getInstance(),
-        fileId: payload[TypeConstants.fileIdKey] as String?,
-        timestampMs: payload[TypeConstants.timestampIdKey] as int,
-      );
-    } catch (e) {
-      AppLogger.w('STATS', 'Could not mark pending end screen: $e');
-    }
 
     // Update home widget with latest stats (fire-and-forget to avoid blocking)
     try {

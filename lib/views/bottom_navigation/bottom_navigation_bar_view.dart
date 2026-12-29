@@ -3,6 +3,7 @@ import 'package:medito/views/bottom_navigation/widgets/medito_sidebar.dart';
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:medito/constants/strings/shared_preference_constants.dart';
@@ -20,6 +21,7 @@ import 'package:medito/providers/providers.dart';
 import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/utils/logger.dart';
 import 'package:medito/utils/pending_end_screen.dart';
+import 'package:medito/services/audio/native_cue_controller.dart';
 import 'package:medito/views/end_screen/end_screen_view.dart';
 import 'package:medito/views/bottom_navigation/widgets/medito_nav_bar.dart';
 import 'package:medito/views/bottom_navigation/widgets/sounds_button.dart';
@@ -47,6 +49,7 @@ class _BottomNavigationBarViewState
   final _exploreViewKey = GlobalKey<ExploreViewState>();
   late final List<Widget> _pages;
   bool _restoringEndScreen = false;
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
@@ -55,8 +58,9 @@ class _BottomNavigationBarViewState
 
     _initializeStats();
     _trackPlaybackPositions();
-    // Completions replayed by the platform after launch arrive late (Android
-    // pushes them from onResume), so listen as well as check now.
+    // A native session can outlive its Flutter engine and end after a new
+    // one starts. Check again on return, independently of stats delivery.
+    _lifecycle = AppLifecycleListener(onResume: _restorePendingEndScreen);
     PendingEndScreen.completions.addListener(_restorePendingEndScreen);
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => _restorePendingEndScreen(),
@@ -80,6 +84,7 @@ class _BottomNavigationBarViewState
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     PendingEndScreen.completions.removeListener(_restorePendingEndScreen);
     super.dispose();
   }
@@ -93,6 +98,9 @@ class _BottomNavigationBarViewState
     try {
       final pending = await PendingEndScreen.takeCompleted(
         ref.read(sharedPreferencesProvider),
+        readTerminal: Platform.isAndroid
+            ? NativeCueController.terminalTime
+            : null,
       );
       if (pending == null || !mounted) return;
       AppLogger.d(

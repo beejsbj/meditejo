@@ -6,6 +6,7 @@ import 'package:medito/models/timer/timer_session.dart';
 import 'package:medito/services/audio/cue_schedule.dart';
 import 'package:medito/services/bells/custom_bell_store.dart';
 import 'package:medito/services/voice_packs/voice_pack_store.dart';
+import 'package:medito/utils/pending_end_screen.dart';
 
 /// Native clocks and preloaded audio own cue execution while Flutter sleeps.
 /// This channel configures them; no Dart timer drives Android cue playback.
@@ -57,6 +58,7 @@ class NativeCueController {
       isTimer: request.isTimer,
       holds: holds,
     );
+    final endScreenId = update ? null : PendingEndScreen.sessionIdFor(request);
     for (final key in const ['startSound', 'intervalSound', 'endSound']) {
       final sound = config[key];
       if (sound is String) config[key] = await nativeBellSound(sound, bellFile);
@@ -77,10 +79,16 @@ class NativeCueController {
       ...config,
       'trackId': request.trackId,
       'fileId': request.fileId,
+      'endScreenId': ?endScreenId,
       'startPositionMs': request.startPositionMs,
       'update': update,
     });
   }
+
+  /// A true Android session end survives service teardown even when the
+  /// Flutter engine was asleep. Reads never replay a stats receipt.
+  static Future<int?> terminalTime(String sessionId) =>
+      channel.invokeMethod<int>('terminalTime', sessionId);
 
   /// Waits out the autoplay interlude. With autoplay configured it began at
   /// the session end, natively, so only the rest of it is waited for.

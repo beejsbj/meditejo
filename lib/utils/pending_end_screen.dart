@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:medito/models/local_all_stats.dart';
@@ -34,9 +35,9 @@ class PendingEndScreenEntry {
 /// [PlayerView] writes the record when playback starts and clears it when it
 /// goes away (end screen opened, or closed mid-session). Process death skips
 /// that clear, so a record that is still here and marked completed means the
-/// end screen was never shown. The completion can be recorded before the
-/// process dies or replayed by the platform on the next launch; either way
-/// [markCompleted] runs from handleStats and notifies [completions].
+/// end screen was never shown. Listening credit can arrive earlier, so only
+/// a terminal player event (or an explicit timer end) can finish the record.
+/// Android also remembers the true end natively while Dart is unavailable.
 class PendingEndScreen {
   static const prefsKey = 'pending_end_screen';
 
@@ -47,6 +48,21 @@ class PendingEndScreen {
   static const _priorStatsKey = 'priorStats';
   static const _startedAtKey = 'startedAt';
   static const _completedAtKey = 'completedAt';
+  static const _sessionIdKey = 'sessionId';
+
+  // File and timestamp alone cannot distinguish a delayed end from a
+  // previous play of the very same recording. Send a fresh ID with each
+  // initial cue configuration, including retries and autoplay.
+  static ({String id, String track, String file})? _running;
+
+  static String? sessionIdFor(PlaybackRequest request) {
+    final running = _running;
+    return running != null &&
+            running.track == request.trackId &&
+            running.file == request.fileId
+        ? running.id
+        : null;
+  }
 
   /// Bumped whenever the running session is marked completed.
   static final completions = ValueNotifier<int>(0);
@@ -69,9 +85,15 @@ class PendingEndScreen {
     DateTime? now,
   }) async {
     try {
+      final random = Random.secure();
+      final id = base64Url.encode(
+        List.generate(16, (_) => random.nextInt(256)),
+      );
+      _running = (id: id, track: request.trackId, file: request.fileId);
       await prefs.setString(
         prefsKey,
         jsonEncode({
+          _sessionIdKey: id,
           _requestKey:
               // A YouTube address expires and an Audiobookshelf one carries the
               // server key: neither belongs in plain preferences. The record
@@ -92,7 +114,17 @@ class PendingEndScreen {
   }
 
   static Future<void> clear(SharedPreferences prefs) async {
-    await prefs.remove(prefsKey);
+    await _remove(prefs);
+  }
+
+  static Future<bool> _remove(SharedPreferences prefs) async {
+    _running = null;
+    try {
+      return await prefs.remove(prefsKey);
+    } catch (e) {
+      AppLogger.w('END_SCREEN', 'Could not clear the pending screen: $e');
+      return false;
+    }
   }
 
   /// Marks the running session completed if [fileId] is its file and the
@@ -100,17 +132,24 @@ class PendingEndScreen {
   /// older session cannot claim a newer one.
   static Future<void> markCompleted(
     SharedPreferences prefs, {
+    String? trackId,
     required String? fileId,
     required int timestampMs,
   }) async {
     final record = _read(prefs);
     if (record == null || record[_completedAtKey] != null) return;
     final request = record[_requestKey] as Map<String, dynamic>;
+    if (trackId != null && request['trackId'] != trackId) return;
     if (fileId == null || request['fileId'] != fileId) return;
     if (timestampMs < (record[_startedAtKey] as int)) return;
 
     record[_completedAtKey] = timestampMs;
-    await prefs.setString(prefsKey, jsonEncode(record));
+    try {
+      await prefs.setString(prefsKey, jsonEncode(record));
+    } catch (e) {
+      AppLogger.w('END_SCREEN', 'Could not save the terminal event: $e');
+      return;
+    }
     AppLogger.d('END_SCREEN', 'Running session completed: $fileId');
     completions.value++;
   }
@@ -120,19 +159,35 @@ class PendingEndScreen {
   static Future<PendingEndScreenEntry?> takeCompleted(
     SharedPreferences prefs, {
     DateTime? now,
+    Future<int?> Function(String sessionId)? readTerminal,
   }) async {
     final record = _read(prefs);
     if (record == null) return null;
     final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
-    final completedAt = record[_completedAtKey] as int?;
+    // Older installations have completedAt but no session ID. Preserve a
+    // screen already marked on upgrade, never infer one from replayed stats.
+    var completedAt = record[_completedAtKey] as int?;
     final startedAt = record[_startedAtKey] as int;
+    final id = record[_sessionIdKey];
+    if (completedAt == null && id is String && readTerminal != null) {
+      try {
+        completedAt = await readTerminal(id);
+      } catch (e) {
+        AppLogger.w('END_SCREEN', 'Could not check for a terminal event: $e');
+        return null;
+      }
+      // Playback or another restore may have won while the channel replied.
+      if (hasLivePlayer || _read(prefs)?[_sessionIdKey] != id) return null;
+    }
 
-    if (completedAt == null) {
-      // Killed mid-session; a late replay can still complete it.
+    if (completedAt == null || completedAt < startedAt) {
+      // Killed mid-session, or the native session is still running.
       if (nowMs - startedAt > maxAge.inMilliseconds) await clear(prefs);
       return null;
     }
-    await clear(prefs);
+    // A failed removal could otherwise show the same screen again after
+    // the next launch. Leave the persistent record eligible for retry.
+    if (!await _remove(prefs)) return null;
     if (nowMs - completedAt > maxAge.inMilliseconds) return null;
 
     try {
