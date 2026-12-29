@@ -80,7 +80,7 @@ class PlayerActionBar extends StatelessWidget {
       rightItem: BottomActionBarItem(
         child: _customizeIcon,
         onTap: () => _customize(context),
-        semanticLabel: _customizeLabel,
+        semanticLabel: l10n.homeCustomize,
       ),
     );
   }
@@ -88,7 +88,6 @@ class PlayerActionBar extends StatelessWidget {
   Widget _buildBackgroundSoundWidget() =>
       BgSoundWidget(isBackgroundSoundSelected: isBackgroundSoundSelected);
 
-  static const _customizeLabel = 'Customize';
   static const _customizeIcon = Icon(
     Icons.tune_rounded,
     color: ColorConstants.white,

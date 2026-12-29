@@ -7,6 +7,7 @@ import 'package:medito/models/soundscape/sound_library.dart';
 import 'package:medito/providers/cues/custom_bell_provider.dart';
 import 'package:medito/providers/soundscape/soundscape_provider.dart';
 import 'package:medito/services/bells/custom_bell.dart';
+import 'package:medito/views/cues/cue_labels.dart';
 import 'package:medito/views/soundscape/sound_labels.dart';
 import 'package:medito/views/timer/timer_format.dart';
 
@@ -48,12 +49,7 @@ class PresetWords {
       }
       return bellName(cueDefaultBell);
     }
-    return cueBellSounds.entries
-        .firstWhere(
-          (e) => e.value == id,
-          orElse: () => cueBellSounds.entries.first,
-        )
-        .key;
+    return cueSoundLabel(l10n, id);
   }
 
   /// What [slot] of [slots] holds, or null when it is empty. [short] is a
@@ -90,13 +86,10 @@ class PresetWords {
       final s when s.pulseSound.isEmpty =>
         short ? l10n.presetNoRhythm : l10n.customizeOff,
       final s => () {
-        final name = cuePulseSounds.entries
-            .firstWhere(
-              (e) => e.value == s.pulseSound,
-              orElse: () => cuePulseSounds.entries.first,
-            )
-            .key;
-        return short ? name : '$name · ${s.pulseBpm.round()} BPM';
+        final name = cueSoundLabel(l10n, s.pulseSound);
+        return short
+            ? name
+            : '$name · ${l10n.customizeBpm(s.pulseBpm.round())}';
       }(),
     },
     PresetSlot.length => switch (slots.length) {

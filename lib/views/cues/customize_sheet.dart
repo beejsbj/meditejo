@@ -23,8 +23,10 @@ import 'package:medito/services/my_courses/my_course_models.dart';
 import 'package:medito/services/voice_packs/voice_pack.dart';
 import 'package:medito/services/voice_packs/voice_pack_store.dart';
 import 'package:medito/views/cues/bell_list.dart';
+import 'package:medito/views/cues/cue_labels.dart';
 import 'package:medito/views/cues/pulse_preview.dart';
 import 'package:medito/views/presets/preset_picker.dart';
+import 'package:medito/views/timer/timer_format.dart';
 import 'package:medito/widgets/inputs/wheel_picker.dart';
 
 /// When a session started or running now will end. While playing
@@ -236,10 +238,8 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
   CueScope get _scope => widget.scope;
   bool get _practice => _scope.kind == CueKind.practice;
 
-  /// What the scope's list is called: a playlist is what the user made, a
-  /// course comes from a source.
-  String get _scopeNoun =>
-      isMyCourseId(_scope.courseId ?? '') ? 'playlist' : 'course';
+  /// A playlist is what the user made. A course comes from a source.
+  bool get _playlist => isMyCourseId(_scope.courseId ?? '');
 
   @override
   void initState() {
@@ -382,7 +382,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _Header(subtitle: _scopeLine),
+        _Header(title: _l10n.homeCustomize, subtitle: _scopeLine),
         Flexible(
           child: SingleChildScrollView(
             key: const ValueKey('customize_list'),
@@ -472,7 +472,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
               shape: MeditejoShapes.stadium,
             ),
             onPressed: _start,
-            child: const Text('Start'),
+            child: Text(_l10n.timerStart),
           ),
         );
 
@@ -548,11 +548,15 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
       apply: (v) => s.copyWith(startSound: v),
       wheels: [
         _wheel<int>(
-          label: 'Countdown',
-          options: const [
-            WheelOption(0, 'Off'),
-            WheelOption(5, '5 sec', semanticsLabel: '5 seconds'),
-            WheelOption(10, '10 sec', semanticsLabel: '10 seconds'),
+          label: _l10n.customizeCountdown,
+          options: [
+            WheelOption(0, _l10n.customizeOff),
+            for (final seconds in const [5, 10])
+              WheelOption(
+                seconds,
+                _l10n.playerAutoplaySeconds(seconds),
+                semanticsLabel: _l10n.customizeSecondsSpoken(seconds),
+              ),
           ],
           value: s.countdownSeconds,
           apply: (v) => s.copyWith(countdownSeconds: v),
@@ -605,9 +609,9 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
   }) {
     final volume = _VolumeColumn(
       key: const ValueKey('customize_volume_bell'),
-      label: 'Bell volume',
+      label: _l10n.customizeBellVolume,
       // Level with the wheels' own titles, or with none.
-      title: labelled ? 'Volume' : null,
+      title: labelled ? _l10n.volume : null,
       value: s.bellVolume,
       height: _wheelHeight,
       format: _percent,
@@ -620,7 +624,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
         if (wheels.isEmpty)
           _SliderRow(
             icon: Icons.volume_up_outlined,
-            label: 'Bell volume',
+            label: _l10n.customizeBellVolume,
             value: s.bellVolume,
             format: _percent,
             onChanged: (v) => _edit(s.copyWith(bellVolume: v)),
@@ -685,7 +689,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
           children: [
             _WheelRow([
               _WheelField<int>(
-                label: 'Duration',
+                label: l10n.duration,
                 showLabel: false,
                 large: _largeDial,
                 visibleItems: _dialRows,
@@ -700,13 +704,13 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
                   for (var m = 1; m <= _maxDurationMinutes; m++)
                     WheelOption(
                       m,
-                      _minutes(m),
-                      semanticsLabel: _spokenMinutes(m),
+                      formatTimerLength(Duration(minutes: m), l10n),
+                      semanticsLabel: l10n.timerPresetSemantics(m),
                     ),
                 ],
                 value: openEnded ? 0 : s.durationMinutes.clamp(1, 299),
                 parse: _range(1, _maxDurationMinutes),
-                hint: '1 to $_maxDurationMinutes minutes',
+                hint: l10n.customizeMinuteRange(1, _maxDurationMinutes),
                 // The length it leaves for ∞ is kept, to come back to.
                 onChanged: (v) {
                   if (!mounted) return;
@@ -757,7 +761,9 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
         Text(
           widget.openEnded ? '∞' : _minutes(minutes),
           key: const ValueKey('customize_length'),
-          semanticsLabel: widget.openEnded ? _l10n.timerOpenEnded : null,
+          semanticsLabel: widget.openEnded
+              ? _l10n.timerOpenEnded
+              : _l10n.timerPresetSemantics(minutes),
           style: context.typography.emphasized.displaySmall?.copyWith(
             color: scheme.onSurface,
           ),
@@ -793,9 +799,26 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
   }
 
   String get _scopeLine {
-    if (_courseOverride) return 'For this $_scopeNoun';
-    if (widget.isTimer) return 'Timer · all practice';
-    return _practice ? 'All practice' : 'All talks';
+    final l10n = _l10n;
+    if (_courseOverride) {
+      return _playlist
+          ? l10n.playerAutoplayForPlaylist
+          : l10n.playerAutoplayForCourse;
+    }
+    if (widget.isTimer) return l10n.customizeTimerScope;
+    return _practice ? l10n.customizeAllPractice : l10n.customizeAllTalks;
+  }
+
+  String get _scopeChanges {
+    final l10n = _l10n;
+    if (_courseOverride) {
+      return _playlist
+          ? l10n.customizeChangesPlaylist
+          : l10n.customizeChangesCourse;
+    }
+    return _practice
+        ? l10n.customizeChangesPractice
+        : l10n.customizeChangesTalks;
   }
 
   /// "Use these only for this course": where an edit is saved.
@@ -807,14 +830,10 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
         key: const ValueKey('customize_scope_card'),
         dense: compact,
         contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-        title: Text('Use these only for this $_scopeNoun'),
-        subtitle: compact
-            ? null
-            : Text(
-                _courseOverride
-                    ? 'Changes apply to this $_scopeNoun'
-                    : 'Changes apply to all ${_practice ? 'practice' : 'talks'}',
-              ),
+        title: Text(
+          _playlist ? _l10n.customizeOnlyPlaylist : _l10n.customizeOnlyCourse,
+        ),
+        subtitle: compact ? null : Text(_scopeChanges),
         value: _courseOverride,
         onChanged: (v) async {
           setState(() => _courseOverride = v);
@@ -830,12 +849,25 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
     ],
   );
 
+  /// Minutes on a wheel, with the unit written out for a screen reader.
+  WheelOption<int> _minuteOption(
+    AppLocalizations l10n,
+    int m, {
+    String prefix = '',
+  }) => WheelOption(
+    m,
+    '$prefix${l10n.courseSessionLength(m)}',
+    semanticsLabel: l10n.timerPresetSemantics(m),
+  );
+
   /// Off, then +1 to +60 minutes: Extend, and the Ending bell's silence.
-  List<WheelOption<int>> get _extraMinuteOptions => [
-    const WheelOption(0, 'Off'),
-    for (var m = 1; m <= 60; m++)
-      WheelOption(m, '+$m min', semanticsLabel: _spokenMinutes(m)),
-  ];
+  List<WheelOption<int>> get _extraMinuteOptions {
+    final l10n = _l10n;
+    return [
+      WheelOption(0, l10n.customizeOff),
+      for (var m = 1; m <= 60; m++) _minuteOption(l10n, m, prefix: '+'),
+    ];
+  }
 
   /// The silence after the recording, before the ending bell: part of the
   /// Ending bell, as #72 groups it. Its own setting, apart from Extend. The
@@ -846,7 +878,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
     options: _extraMinuteOptions,
     value: s.endSilenceMinutes,
     parse: _range(0, 60),
-    hint: '0 to 60 minutes',
+    hint: _l10n.customizeMinuteRange(0, 60),
     apply: (v) => s.copyWith(endSilenceMinutes: v),
   );
 
@@ -893,7 +925,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
             options: _extraMinuteOptions,
             value: s.extendMinutes,
             parse: _range(0, 60),
-            hint: '0 to 60 minutes',
+            hint: _l10n.customizeMinuteRange(0, 60),
             apply: (v) => s.copyWith(extendMinutes: v),
           ),
         ], hero: _largeDial),
@@ -933,6 +965,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
   /// How often the interval bell rings: off, halfway, or every N minutes
   /// (with an optional random window).
   List<Widget> _intervalWheels(CueSettings s) {
+    final l10n = _l10n;
     // 0 is Off and -1 Halfway; the rest are minutes.
     const halfway = -1;
     final every = !_intervalOn(s)
@@ -943,20 +976,19 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
     final minutes = !s.intervalHalfway && s.intervalMinutes > 0;
     return [
       _wheel<int>(
-        label: 'Every',
+        label: l10n.customizeEvery,
         options: [
-          const WheelOption(0, 'Off'),
-          const WheelOption(
+          WheelOption(0, l10n.customizeOff),
+          WheelOption(
             halfway,
-            'Halfway',
-            semanticsLabel: 'Halfway, one bell at the midpoint',
+            l10n.customizeBellsHalfway,
+            semanticsLabel: l10n.customizeHalfwaySpoken,
           ),
-          for (var m = 1; m <= 60; m++)
-            WheelOption(m, '$m min', semanticsLabel: _spokenMinutes(m)),
+          for (var m = 1; m <= 60; m++) _minuteOption(l10n, m),
         ],
         value: every,
         parse: _range(1, 60),
-        hint: '1 to 60 minutes',
+        hint: l10n.customizeMinuteRange(1, 60),
         apply: (v) {
           // The bell list's Off leaves no sound; choosing a rhythm turns
           // the bell back on with the default one, so the wheel and the
@@ -981,15 +1013,15 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
       ),
       if (minutes)
         _wheel<int>(
-          label: 'Random window',
+          label: l10n.customizeRandomWindow,
           options: [
-            const WheelOption(0, 'Exact'),
+            WheelOption(0, l10n.customizeExact),
             for (var m = 1; m <= s.intervalMinutes; m++)
-              WheelOption(m, '± $m min', semanticsLabel: _spokenMinutes(m)),
+              _minuteOption(l10n, m, prefix: '± '),
           ],
           value: s.randomWindowMinutes.clamp(0, s.intervalMinutes),
           parse: _range(0, s.intervalMinutes),
-          hint: '0 to ${s.intervalMinutes} minutes',
+          hint: l10n.customizeMinuteRange(0, s.intervalMinutes),
           apply: (v) => s.copyWith(randomWindowMinutes: v),
         ),
     ];
@@ -1001,8 +1033,8 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
       for (var b = 20; b <= 120; b++)
         WheelOption(
           b.toDouble(),
-          '$b BPM',
-          semanticsLabel: '$b beats a minute',
+          l10n.customizeBpm(b),
+          semanticsLabel: l10n.customizeBpmSpoken(b),
         ),
     ];
     double? parseBpm(String text) {
@@ -1014,7 +1046,10 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _Chips<String>(
-          options: {for (final e in cuePulseSounds.entries) e.value: e.key},
+          options: {
+            for (final asset in cuePulseSounds.values)
+              asset: cueSoundLabel(l10n, asset),
+          },
           selected: s.pulseSound,
           onSelected: (v) => _edit(s.copyWith(pulseSound: v)),
         ),
@@ -1030,20 +1065,19 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
                 options: bpm,
                 value: s.pulseBpm.roundToDouble(),
                 parse: parseBpm,
-                hint: '20 to 120 BPM',
+                hint: l10n.customizeBpmRange,
                 apply: (v) => s.copyWith(pulseBpm: v),
               ),
               _wheel<int>(
                 label: l10n.customizeRhythmSlowDownOver,
                 title: l10n.customizeRhythmOver,
                 options: [
-                  const WheelOption(0, 'Off'),
-                  for (var m = 1; m <= 60; m++)
-                    WheelOption(m, '$m min', semanticsLabel: _spokenMinutes(m)),
+                  WheelOption(0, l10n.customizeOff),
+                  for (var m = 1; m <= 60; m++) _minuteOption(l10n, m),
                 ],
                 value: s.pulseRampMinutes,
                 parse: _range(0, 60),
-                hint: '0 to 60 minutes',
+                hint: l10n.customizeMinuteRange(0, 60),
                 apply: (v) => s.copyWith(pulseRampMinutes: v),
               ),
               _wheel<double>(
@@ -1051,15 +1085,15 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
                 options: bpm,
                 value: s.pulseEndBpm.roundToDouble(),
                 parse: parseBpm,
-                hint: '20 to 120 BPM',
+                hint: l10n.customizeBpmRange,
                 enabled: s.pulseRampMinutes > 0,
                 apply: (v) => s.copyWith(pulseEndBpm: v),
               ),
             ],
             trailing: _VolumeColumn(
               key: const ValueKey('customize_volume_pulse'),
-              label: 'Pulse volume',
-              title: 'Volume',
+              label: l10n.customizePulseVolume,
+              title: l10n.volume,
               value: s.pulseVolume,
               height: _wheelHeight,
               format: _percent,
@@ -1089,20 +1123,12 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
       alwaysUse24HourFormat: MediaQuery.of(context).alwaysUse24HourFormat,
     );
     return _Pill(
-      'Finishes at $time',
+      _l10n.customizeFinishesAt(time),
       key: const ValueKey('customize_finishes'),
     );
   }
 
-  static String _minutes(int m) {
-    if (m < 60) return '$m min';
-    final h = m ~/ 60;
-    final rest = m % 60;
-    return rest == 0 ? '$h h' : '$h h $rest min';
-  }
-
-  /// "1 minute", "6 minutes": what a screen reader says for a wheel row.
-  static String _spokenMinutes(int m) => m == 1 ? '1 minute' : '$m minutes';
+  String _minutes(int m) => formatTimerLength(Duration(minutes: m), _l10n);
 
   static String _percent(double v) => '${(v * 100).round()}%';
 
@@ -1120,12 +1146,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
       }
       return _bellName(cueDefaultBell);
     }
-    return cueBellSounds.entries
-        .firstWhere(
-          (e) => e.value == path,
-          orElse: () => cueBellSounds.entries.first,
-        )
-        .key;
+    return cueSoundLabel(_l10n, path);
   }
 
   /// A bell by name, or Off.
@@ -1199,14 +1220,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
           s.pulseVolume,
         );
 
-  String _pulseName(CueSettings s) => s.pulseSound.isEmpty
-      ? _l10n.customizeOff
-      : cuePulseSounds.entries
-            .firstWhere(
-              (e) => e.value == s.pulseSound,
-              orElse: () => cuePulseSounds.entries.first,
-            )
-            .key;
+  String _pulseName(CueSettings s) => cueSoundLabel(_l10n, s.pulseSound);
 
   /// The Rhythm tile's second line, as a screen reader says it.
   String _pulseRateSpoken(CueSettings s) => s.pulseRampMinutes > 0
@@ -1215,7 +1229,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
           s.pulseEndBpm.round(),
           s.pulseRampMinutes,
         )
-      : '${s.pulseBpm.round()} BPM';
+      : _l10n.customizeBpm(s.pulseBpm.round());
 
   /// The Rhythm tile's second line as shown: "60 ⟶ 40 BPM" with "over
   /// 20 min" set small above the arrow (#73). Null without a ramp (the
@@ -1225,7 +1239,7 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
       ? null
       : _RampSummary(
           from: '${s.pulseBpm.round()}',
-          to: '${s.pulseEndBpm.round()} BPM',
+          to: _l10n.customizeBpm(s.pulseEndBpm.round()),
           over: _l10n.customizeRhythmOverMinutes(s.pulseRampMinutes),
         );
 }
@@ -1233,8 +1247,9 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
 /// The sheet's title and whose settings these are. (Sounds has its own
 /// floating button, reachable from everywhere.)
 class _Header extends StatelessWidget {
-  const _Header({required this.subtitle});
+  const _Header({required this.title, required this.subtitle});
 
+  final String title;
   final String subtitle;
 
   @override
@@ -1248,7 +1263,7 @@ class _Header extends StatelessWidget {
         children: [
           Semantics(
             header: true,
-            child: Text('Customize', style: type.emphasized.headlineSmall),
+            child: Text(title, style: type.emphasized.headlineSmall),
           ),
           Text(
             subtitle,

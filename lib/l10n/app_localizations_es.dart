@@ -2888,6 +2888,161 @@ class AppLocalizationsEs extends AppLocalizations {
       'Consulta GitHub una vez al día al abrir Meditejo.';
 
   @override
+  String get customizeAllPractice => 'Toda la práctica';
+
+  @override
+  String get customizeAllTalks => 'Todas las charlas';
+
+  @override
+  String get customizeTimerScope => 'Temporizador · toda la práctica';
+
+  @override
+  String get customizeOnlyCourse => 'Usar solo para este curso';
+
+  @override
+  String get customizeOnlyPlaylist =>
+      'Usar solo para esta lista de reproducción';
+
+  @override
+  String get customizeChangesCourse => 'Los cambios se aplican a este curso';
+
+  @override
+  String get customizeChangesPlaylist =>
+      'Los cambios se aplican a esta lista de reproducción';
+
+  @override
+  String get customizeChangesPractice =>
+      'Los cambios se aplican a toda la práctica';
+
+  @override
+  String get customizeChangesTalks =>
+      'Los cambios se aplican a todas las charlas';
+
+  @override
+  String get customizeCountdown => 'Cuenta atrás';
+
+  @override
+  String customizeSecondsSpoken(int seconds) {
+    String _temp0 = intl.Intl.pluralLogic(
+      seconds,
+      locale: localeName,
+      other: '$seconds segundos',
+      one: '1 segundo',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get customizeBellVolume => 'Volumen de la campana';
+
+  @override
+  String get customizePulseVolume => 'Volumen del pulso';
+
+  @override
+  String customizeFinishesAt(String time) {
+    return 'Termina a las $time';
+  }
+
+  @override
+  String customizeMinuteRange(int low, int high) {
+    String _temp0 = intl.Intl.pluralLogic(
+      high,
+      locale: localeName,
+      other: '$high minutos',
+      one: '1 minuto',
+    );
+    return 'De $low a $_temp0';
+  }
+
+  @override
+  String get customizeEvery => 'Cada';
+
+  @override
+  String get customizeHalfwaySpoken =>
+      'A la mitad, una campanada en el punto medio';
+
+  @override
+  String get customizeRandomWindow => 'Margen aleatorio';
+
+  @override
+  String get customizeExact => 'Exacto';
+
+  @override
+  String customizeBpm(int rate) {
+    return '$rate BPM';
+  }
+
+  @override
+  String customizeBpmSpoken(int rate) {
+    return '$rate pulsaciones por minuto';
+  }
+
+  @override
+  String get customizeBpmRange => 'De 20 a 120 BPM';
+
+  @override
+  String customizePreviewSpoken(String name) {
+    return '$name, reproduce una muestra';
+  }
+
+  @override
+  String get cueSessionBell => 'Campana de sesión';
+
+  @override
+  String get cueBowlSmall => 'Cuenco tibetano pequeño';
+
+  @override
+  String get cueBowl => 'Cuenco tibetano';
+
+  @override
+  String get cueBowlDeep => 'Cuenco tibetano grave';
+
+  @override
+  String get cueTempleBell => 'Campana de templo';
+
+  @override
+  String get cueHandBell => 'Campanilla';
+
+  @override
+  String get cueWindChimes => 'Campanas de viento';
+
+  @override
+  String get cueTingsha => 'Tingsha';
+
+  @override
+  String get cueWoodBlock => 'Caja china';
+
+  @override
+  String get cueWoodenFish => 'Pez de madera';
+
+  @override
+  String get cueGong => 'Gong';
+
+  @override
+  String get cueSoftClick => 'Clic suave';
+
+  @override
+  String get cueHeartbeat => 'Latido';
+
+  @override
+  String get cueChirp => 'Trino';
+
+  @override
+  String get cueFootstep => 'Paso';
+
+  @override
+  String get wheelTypeValue => 'Introducir un valor';
+
+  @override
+  String get wheelInvalidValue => 'Valor no válido';
+
+  @override
+  String get playerSkipCountdown => 'Saltar la cuenta atrás';
+
+  @override
+  String get playerNextSession => 'Siguiente sesión';
+
+  @override
   String get customizeSlotSound => 'Sonido';
 
   @override
@@ -3441,7 +3596,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get bellDeleteBody =>
-      'Las señales que la usan volverán a «Session bell».';
+      'Las señales que la usan volverán a la campana de sesión.';
 
   @override
   String bellMenu(String name) {
