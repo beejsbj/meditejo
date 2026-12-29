@@ -188,6 +188,8 @@ class PendingEndScreen {
     // A failed removal could otherwise show the same screen again after
     // the next launch. Leave the persistent record eligible for retry.
     if (!await _remove(prefs)) return null;
+    // A new player can mount while the platform acknowledges removal.
+    if (hasLivePlayer || _running != null) return null;
     if (nowMs - completedAt > maxAge.inMilliseconds) return null;
 
     try {

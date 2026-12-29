@@ -53,6 +53,54 @@ void main() {
     manager.resetForTesting();
   });
 
+  test('a new player wins while removal of an old end is pending', () async {
+    const request = PlaybackRequest(
+      trackId: 'talk',
+      fileId: 'file',
+      title: 'A talk',
+      description: '',
+      coverUrl: '',
+      remoteUrl: '',
+      duration: 600000,
+      hasBackgroundSound: false,
+    );
+    await PendingEndScreen.start(
+      prefs,
+      request,
+      null,
+      now: now.subtract(const Duration(minutes: 10)),
+    );
+    final oldId = PendingEndScreen.sessionIdFor(request);
+    final removed = Completer<void>();
+    final release = Completer<void>();
+    store.onRemove = (key, persist) async {
+      final result = await persist();
+      if (key == 'flutter.${PendingEndScreen.prefsKey}') {
+        removed.complete();
+        await release.future;
+      }
+      return result;
+    };
+    final restoring = PendingEndScreen.takeCompleted(
+      prefs,
+      now: now,
+      readTerminal: (_) async => now.millisecondsSinceEpoch,
+    );
+    await removed.future;
+    PendingEndScreen.playerMounted();
+    addTearDown(PendingEndScreen.playerUnmounted);
+    await PendingEndScreen.start(prefs, request, null, now: now);
+    release.complete();
+    expect(await restoring, isNull);
+    final newId = PendingEndScreen.sessionIdFor(request);
+    expect(newId, isNotNull);
+    expect(newId, isNot(oldId));
+    await prefs.reload();
+    final saved =
+        jsonDecode(prefs.getString(PendingEndScreen.prefsKey)!) as Map;
+    expect(saved['sessionId'], newId);
+  });
+
   test(
     '91% credit and repeat receipts never recover an unfinished session',
     () async {

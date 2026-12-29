@@ -2,7 +2,7 @@ package meditofoundation.medito
 
 /**
  * A cue configuration prepares the next play. Keep it separate from the
- * current one until its media item is installed, even for a same-file retry.
+ * current one until the player accepts it, even for a same-file retry.
  * Only the service's true end calls [finish], never a credit or a loop.
  */
 internal class TerminalRecovery {
@@ -22,9 +22,18 @@ internal class TerminalRecovery {
             else Session(id, track, file)
     }
 
-    fun start(trackId: String, fileId: String) {
-        playing = prepared?.takeIf { it.matches(trackId, fileId) }
-        prepared = null
+    // Replacing the queue retires the previous play. A rejected prepare
+    // leaves its configuration available for the next playAudio attempt.
+    fun beginAttempt(trackId: String, fileId: String): () -> Unit {
+        playing = null
+        val candidate = prepared?.takeIf { it.matches(trackId, fileId) }
+        prepared = candidate
+        return {
+            if (candidate != null && prepared === candidate) {
+                playing = candidate
+                prepared = null
+            }
+        }
     }
 
     fun stop() {

@@ -1139,11 +1139,11 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
             // Stop any existing playback
             Log.d(TAG, "🔊 Stopping any existing primary playback")
+            val acceptPlayback = terminalRecovery.beginAttempt(audioData.track.id, audioData.track.fileId)
             resetPrimaryQueue()
 
             // Apply current repeat mode
             configurePrimaryPlaylist(buildPrimaryMediaItem(audioData), currentRepeatMode)
-            terminalRecovery.start(audioData.track.id, audioData.track.fileId)
 
             // stop() keeps playWhenReady, and an ended or playing session left it
             // true: the new voice would start on READY by itself, under the
@@ -1219,7 +1219,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             }
 
             Log.d(TAG, "🔊 Started primary audio playback preparation")
-
+            acceptPlayback()
             return true
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error in playAudio: ${e.message}")

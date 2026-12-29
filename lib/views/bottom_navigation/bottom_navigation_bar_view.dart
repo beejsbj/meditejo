@@ -102,7 +102,7 @@ class _BottomNavigationBarViewState
             ? NativeCueController.terminalTime
             : null,
       );
-      if (pending == null || !mounted) return;
+      if (pending == null || !mounted || PendingEndScreen.hasLivePlayer) return;
       AppLogger.d(
         'END_SCREEN',
         'Restoring end screen: ${pending.request.fileId}',
