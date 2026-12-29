@@ -28,10 +28,13 @@ import 'package:path/path.dart' as p;
 /// copied into app storage.
 class LibSource
     implements ContentSource, SavableContentSource, ParentedContentSource {
-  LibSource({required this.db, required this.library});
+  LibSource({required this.db, required this.library, this.onCourseRemoved});
 
   final LibraryDatabase db;
   final LibraryStore library;
+
+  /// Called after the course deletion commits, even for an empty course.
+  final void Function(String id)? onCourseRemoved;
 
   final _removals = StreamController<List<String>>.broadcast();
 
@@ -321,6 +324,7 @@ class LibSource
         await library.remove(child);
       }
       paths.addAll(await db.deleteCourse(id));
+      onCourseRemoved?.call(id);
       removed.addAll(children);
       deleted.add(id);
     } else if (isLibTrackId(id)) {

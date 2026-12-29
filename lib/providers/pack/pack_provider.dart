@@ -6,6 +6,7 @@ import 'package:medito/services/dharma_seed/dharma_seed_ids.dart';
 import 'package:medito/models/models.dart';
 import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/repositories/repositories.dart';
+import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/my_courses/my_course_models.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -86,6 +87,11 @@ class Pack extends _$Pack {
   @override
   AsyncValue<PackModel> build({required String packId}) {
     final rawPack = ref.watch(packDataProvider(packId: packId));
+    // Deletion reloads an import. Riverpod keeps the previous value during
+    // reloads and retries, but those sessions are already gone.
+    if (isLibCourseId(packId) && (rawPack.isReloading || rawPack.hasError)) {
+      return rawPack.unwrapPrevious();
+    }
     final stats = ref.watch(statsProvider);
     final completed = stats.value?.tracksChecked ?? const <String>[];
     final completedPacks = ref.watch(completedPackIdsProvider);
