@@ -35,7 +35,13 @@ object SharedPreferencesManager {
     fun acknowledgeCompletion(context: Context, receipt: CompletionData) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val change = prefs.edit().remove(PendingCompletions.key(receipt))
-        val legacy = prefs.getString(KEY_LAST_COMPLETED_TRACK, null)
+        // Android throws on a type mismatch. A damaged legacy entry must
+        // not block a valid receipt's acknowledgement.
+        val legacy = try {
+            prefs.getString(KEY_LAST_COMPLETED_TRACK, null)
+        } catch (_: ClassCastException) {
+            null
+        }
         if (PendingCompletions.matchesLegacy(legacy, receipt)) change.remove(KEY_LAST_COMPLETED_TRACK)
         change.apply()
     }

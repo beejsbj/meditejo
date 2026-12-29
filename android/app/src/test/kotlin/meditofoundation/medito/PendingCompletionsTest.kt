@@ -61,6 +61,15 @@ class PendingCompletionsTest {
         assertTrue(entries.isEmpty())
     }
 
+    @Test fun aNonStringLegacyValueDoesNotMatchAValidReceipt() {
+        entries[legacy] = 123L
+        save(first)
+        assertEquals(100L, replay().single().timestamp)
+        acknowledge(first)
+        assertTrue(replay().isEmpty())
+        assertEquals(123L, entries[legacy])
+    }
+
     @Test fun malformedEntriesAreIsolatedAndNoUserTokenIsStored() {
         entries[legacy] = "{"
         entries[PendingCompletions.key(first)] = "{}"
