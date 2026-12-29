@@ -41,12 +41,16 @@ class PulsePreview {
     if (asset.isEmpty || bpm <= 0) return stop();
     final generation = ++_generation;
     final player = _player ??= _newPlayer();
+    // Invalidate before each platform call. A quick A → B → A change
+    // must reapply A even if the request for B has not returned yet.
     if (asset != _asset) {
+      _asset = '';
       await player.setAsset(asset);
       if (generation != _generation) return;
       _asset = asset;
     }
     if (volume != _volume) {
+      _volume = -1;
       await player.setVolume(volume);
       if (generation != _generation) return;
       _volume = volume;
@@ -63,7 +67,7 @@ class PulsePreview {
 
   void _hit() {
     final player = _player;
-    if (player == null) return;
+    if (player == null || _asset.isEmpty || _volume < 0) return;
     final generation = _generation;
     unawaited(() async {
       try {
@@ -86,6 +90,7 @@ class PulsePreview {
     _bpm = 0;
     // Stopped, the player lets its sound go: the next beat loads it again.
     _asset = '';
+    _volume = -1;
     await _player?.stop();
   }
 
