@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:medito/services/categories/entry_labels.dart';
 import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
 
 /// The user's library: what they keep, how it is classified, and where they
 /// stopped in each session. Everything here is on the device and nothing is
@@ -315,6 +316,16 @@ class LibraryStore {
     await db.saveSessionContext(trackId, courseId);
   }
 
+  /// Record a particular playlist row when the caller knows the occurrence.
+  Future<void> noteSessionOccurrence(PlaylistOccurrence key) async {
+    await _ready();
+    await db.saveSessionContext(
+      key.trackId,
+      key.courseId,
+      ordinal: key.ordinal,
+    );
+  }
+
   /// Forgets the course [trackId] was opened from, so a session started from
   /// a surface with no course does not carry that course's autoplay and cue
   /// defaults.
@@ -331,9 +342,17 @@ class LibraryStore {
       : noteSessionContext(trackId, courseId);
 
   /// The course [trackId] was last opened from, if any.
-  Future<String?> sessionContext(String trackId) async {
+  Future<String?> sessionContext(String trackId) async =>
+      (await sessionOccurrence(trackId))?.courseId;
+
+  /// Last opened row for navigation. A delayed playback receipt needs its
+  /// own original key, since a subsequent open replaces this context.
+  Future<PlaylistOccurrence?> sessionOccurrence(String trackId) async {
     await _ready();
-    return (await db.sessionContextOf(trackId))?.courseId;
+    final row = await db.sessionContextOf(trackId);
+    return row == null
+        ? null
+        : (courseId: row.courseId, trackId: trackId, ordinal: row.ordinal);
   }
 
   void dispose() {

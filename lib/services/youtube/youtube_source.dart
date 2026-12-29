@@ -17,6 +17,7 @@ import 'package:medito/services/library/import_models.dart';
 import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
 import 'package:medito/services/local_catalogue.dart';
 import 'package:medito/services/youtube/youtube_ids.dart';
 import 'package:medito/src/youtube_api.g.dart';
@@ -799,9 +800,31 @@ class YoutubeSource
   List<String> _ids(YoutubePlaylistRow row) =>
       (jsonDecode(row.videoIds) as List).cast<String>();
 
-  Future<List<YoutubeVideoRow>> _items(YoutubePlaylistRow row) async => [
-    for (final id in _ids(row)) ?await db.youtubeVideo(id),
-  ];
+  Future<List<(PlaylistOccurrence, YoutubeVideoRow)>> _items(
+    YoutubePlaylistRow row,
+  ) async {
+    final ids = _ids(row);
+    final keys = playlistOccurrences(
+      ytPlaylistId(row.playlistId),
+      ids.map(ytVideoId),
+    );
+    final items = <(PlaylistOccurrence, YoutubeVideoRow)>[];
+    for (final (index, key) in keys.indexed) {
+      final video = await db.youtubeVideo(ids[index]);
+      if (video != null) items.add((key, video));
+    }
+    return items;
+  }
+
+  int _playlistDurationMs(
+    Iterable<(PlaylistOccurrence, YoutubeVideoRow)> items,
+  ) {
+    var total = 0;
+    for (final (_, video) in items) {
+      if (video.durationSeconds > 0) total += video.durationSeconds * 1000;
+    }
+    return total;
+  }
 
   Future<bool> refresh(String id, {bool force = false}) {
     final active = _refreshing[id];
@@ -857,10 +880,7 @@ class YoutubeSource
         subtitle: updated.uploader,
         coverUrl: updated.thumbnail,
         itemCount: items.length,
-        durationMs: items.fold<int>(
-          0,
-          (a, b) => a + (b.durationSeconds > 0 ? b.durationSeconds * 1000 : 0),
-        ),
+        durationMs: _playlistDurationMs(items),
       );
       _refreshErrors.remove(id);
       contentRevision.value++;
@@ -1032,10 +1052,11 @@ class YoutubeSource
     if (row == null) throw CatalogueEntryUnavailable('pack', id);
     final stored = (await _summary(row)).copyWith(
       items: [
-        for (final item in await _items(row))
+        for (final (key, item) in await _items(row))
           PackItemsModel(
             type: TypeConstants.track,
-            id: ytVideoId(item.videoId),
+            id: key.trackId,
+            occurrenceOrdinal: key.ordinal,
             title: withoutSchedule(item.title),
             subtitle: item.uploader,
             teacher: item.uploader,
@@ -1043,7 +1064,7 @@ class YoutubeSource
                 ? null
                 : ytChannelId(item.channelId),
             coverUrl: item.thumbnail,
-            path: '/tracks/${ytVideoId(item.videoId)}',
+            path: '/tracks/${key.trackId}',
             durationMs: item.durationSeconds > 0
                 ? item.durationSeconds * 1000
                 : null,
@@ -1287,11 +1308,7 @@ class YoutubeSource
           coverUrl: row.thumbnail,
           group: youtubeGroup(row.title),
           itemCount: items.length,
-          durationMs: items.fold<int>(
-            0,
-            (a, b) =>
-                a + (b.durationSeconds > 0 ? b.durationSeconds * 1000 : 0),
-          ),
+          durationMs: _playlistDurationMs(items),
         ),
       );
     } else {

@@ -1,5 +1,6 @@
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
 
 part 'library_database.g.dart';
 
@@ -273,9 +274,25 @@ class SessionContexts extends Table {
   TextColumn get trackId => text()();
   TextColumn get courseId => text()();
   DateTimeColumn get updatedAt => dateTime()();
+  IntColumn get ordinal => integer()
+      .withDefault(const Constant(0))
+      .check(ordinal.isBiggerOrEqual(const Constant(0)))();
 
   @override
   Set<Column> get primaryKey => {trackId};
+}
+
+/// Only repeats have their own check marks. Ordinal zero is still recorded
+/// by track ID in the existing stats, including on upgrade.
+@DataClassName('OccurrenceCompletionRow')
+class OccurrenceCompletions extends Table {
+  TextColumn get courseId => text()();
+  TextColumn get trackId => text()();
+  IntColumn get ordinal =>
+      integer().check(ordinal.isBiggerThan(const Constant(0)))();
+
+  @override
+  Set<Column> get primaryKey => {courseId, trackId, ordinal};
 }
 
 /// What the user says an item is about. A row either adds a label to an
@@ -317,6 +334,7 @@ class LibraryLabels extends Table {
     MyCourses,
     MyCourseItems,
     SessionContexts,
+    OccurrenceCompletions,
     LibraryLabels,
   ],
 )
@@ -330,11 +348,13 @@ class LibraryDatabase extends _$LibraryDatabase {
   );
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-    onUpgrade: (m, from, to) async {
+    // If the last step fails, an older library must be able to retry all
+    // intervening versions too (including the v4 column additions).
+    onUpgrade: (m, from, to) => transaction(() async {
       if (from < 2) {
         await m.createTable(youtubeVideos);
         await m.createTable(youtubePlaylists);
@@ -385,7 +405,19 @@ class LibraryDatabase extends _$LibraryDatabase {
           );
         }
       }
-    },
+      if (from < 7) {
+        // Upgrades from before v3 already created today's context table.
+        final table = sessionContexts.actualTableName;
+        if (!await _hasTable(table)) {
+          await m.createTable(sessionContexts);
+        } else if (!await _hasColumn(table, sessionContexts.ordinal.name)) {
+          await m.addColumn(sessionContexts, sessionContexts.ordinal);
+        }
+        if (!await _hasTable(occurrenceCompletions.actualTableName)) {
+          await m.createTable(occurrenceCompletions);
+        }
+      }
+    }),
   );
 
   Future<bool> _hasColumn(String table, String column) async =>
@@ -438,8 +470,23 @@ class LibraryDatabase extends _$LibraryDatabase {
   Future<void> insertEntry(LibraryEntriesCompanion entry) =>
       into(libraryEntries).insert(entry, mode: InsertMode.insertOrIgnore);
 
-  Future<int> deleteEntry(String sourceId) =>
-      (delete(libraryEntries)..where((e) => e.sourceId.equals(sourceId))).go();
+  Future<int> deleteEntry(String sourceId) {
+    Future<int> remove() => (delete(
+      libraryEntries,
+    )..where((e) => e.sourceId.equals(sourceId))).go();
+
+    if (!sourceId.startsWith('yt-playlist-')) return remove();
+    return transaction(() async {
+      final removed = await remove();
+      if (removed > 0) {
+        await (delete(
+          occurrenceCompletions,
+        )..where((c) => c.courseId.equals(sourceId))).go();
+        await clearSessionContextsOf(sourceId);
+      }
+      return removed;
+    });
+  }
 
   Future<void> updateEntry(String sourceId, LibraryEntriesCompanion changes) =>
       (update(
@@ -498,20 +545,75 @@ class LibraryDatabase extends _$LibraryDatabase {
     sessionContexts,
   )..where((c) => c.trackId.equals(trackId))).getSingleOrNull();
 
-  Future<void> saveSessionContext(String trackId, String courseId) =>
-      into(sessionContexts).insertOnConflictUpdate(
-        SessionContextsCompanion.insert(
-          trackId: trackId,
-          courseId: courseId,
-          updatedAt: DateTime.now(),
-        ),
-      );
+  Future<void> saveSessionContext(
+    String trackId,
+    String courseId, {
+    int ordinal = 0,
+  }) => into(sessionContexts).insertOnConflictUpdate(
+    SessionContextsCompanion.insert(
+      trackId: trackId,
+      courseId: courseId,
+      // Supply zero explicitly to reset a previous repeat on upsert.
+      ordinal: Value(ordinal),
+      updatedAt: DateTime.now(),
+    ),
+  );
 
   Future<void> clearSessionContextOfTrack(String trackId) =>
       (delete(sessionContexts)..where((c) => c.trackId.equals(trackId))).go();
 
   Future<void> clearSessionContextsOf(String courseId) =>
       (delete(sessionContexts)..where((c) => c.courseId.equals(courseId))).go();
+
+  // --------------------------------------------------- playlist repeats
+
+  Future<Set<PlaylistOccurrence>> completedOccurrences(String courseId) async {
+    final rows = await (select(
+      occurrenceCompletions,
+    )..where((c) => c.courseId.equals(courseId))).get();
+    return {
+      for (final row in rows)
+        (courseId: row.courseId, trackId: row.trackId, ordinal: row.ordinal),
+    };
+  }
+
+  /// A late write must not recreate progress after the playlist was removed.
+  Future<void> setOccurrenceCompleted(
+    PlaylistOccurrence key, {
+    required bool completed,
+  }) async {
+    final (:courseId, :trackId, :ordinal) = key;
+    if (ordinal <= 0 ||
+        !courseId.startsWith('yt-playlist-') ||
+        !trackId.startsWith('yt-video-')) {
+      throw ArgumentError.value(
+        key,
+        'key',
+        'Expected a repeated playlist video',
+      );
+    }
+    if (!completed) {
+      await (delete(occurrenceCompletions)..where(
+            (c) =>
+                c.courseId.equals(courseId) &
+                c.trackId.equals(trackId) &
+                c.ordinal.equals(ordinal),
+          ))
+          .go();
+      return;
+    }
+    await transaction(() async {
+      if ((await entryById(courseId))?.kind != 'course') return;
+      await into(occurrenceCompletions).insert(
+        OccurrenceCompletionsCompanion.insert(
+          courseId: courseId,
+          trackId: trackId,
+          ordinal: ordinal,
+        ),
+        mode: InsertMode.insertOrIgnore,
+      );
+    });
+  }
 
   // ------------------------------------------------------ imported content
 
