@@ -928,6 +928,11 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "🔊 Service onStartCommand called with action: ${intent?.action}")
         
+        if (!isServiceFullyInitialized) {
+            // A subsequent Retry needs a fresh onCreate, not this partial player.
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
         // Handle media button actions from notification
         when (intent?.action) {
             ACTION_PLAY_PAUSE -> {
@@ -947,6 +952,15 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             }
         }
         
+        if (intent?.hasExtra(START_TOKEN) == true &&
+            intent.getLongExtra(START_TOKEN, 0L) != startToken
+        ) {
+            // A newer request owns this service, or Back cancelled this one.
+            if (!startPending) stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        if (intent?.hasExtra(START_TOKEN) == true) startPending = false
+
         // Create and show notification immediately
         try {
             val notification = createInitialNotification()
@@ -971,7 +985,8 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error starting foreground service: ${e.message}")
             e.printStackTrace()
-            // Try to continue anyway if it's not a critical error
+            stopSelfResult(startId)
+            return START_NOT_STICKY
         }
 
         // Call super after starting foreground
@@ -984,34 +999,19 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             return START_NOT_STICKY
         }
 
-        // A destroyed service must not install its channels over a new one.
-        backgroundScope.launch {
-            try {
-                FlutterEngineCache.getInstance().get(MainActivity.ENGINE_ID)?.let { engine ->
-                    Log.d(TAG, "🔊 Found Flutter engine in cache")
-                    withContext(Dispatchers.Main) {
-                        MeditoAudioServiceApi.setUp(
-                            engine.dartExecutor.binaryMessenger,
-                            this@AudioPlayerService
-                        )
-                        meditoAudioApi =
-                            MeditoAudioServiceCallbackApi(engine.dartExecutor.binaryMessenger)
-                        flutterEngine = engine
-                        Log.d(TAG, "🔊 Set up API communication with Flutter")
-                    }
-                } ?: run {
-                    Log.e(TAG, "❌ Flutter engine not found in cache!")
-                }
-
-                // Start position updates
-                withContext(Dispatchers.Main) {
-                    Log.d(TAG, "🔊 Starting position updates")
-                    startPositionUpdates()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "❌ Error setting up service: ${e.message}")
-                e.printStackTrace()
-            }
+        // Service lifecycle and Pigeon both run on main. Register before
+        // returning so Back cannot land between promotion and channel setup.
+        try {
+            val engine = checkNotNull(FlutterEngineCache.getInstance().get(MainActivity.ENGINE_ID))
+            MeditoAudioServiceApi.setUp(engine.dartExecutor.binaryMessenger, this)
+            meditoAudioApi = MeditoAudioServiceCallbackApi(engine.dartExecutor.binaryMessenger)
+            flutterEngine = engine
+            startPositionUpdates()
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not register audio channels", e)
+            clearNotification()
+            stopSelfResult(startId)
+            return START_NOT_STICKY
         }
 
         return START_STICKY
@@ -1851,6 +1851,21 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     companion object {
+        // Main-thread only. A stop can precede creation of the service.
+        private const val START_TOKEN = "meditejo.startToken"
+        private var startToken = 0L
+        private var startPending = false
+
+        fun markStart(intent: Intent) {
+            startPending = true
+            intent.putExtra(START_TOKEN, ++startToken)
+        }
+
+        fun cancelPendingStart() {
+            startPending = false
+            startToken++
+        }
+
         private const val SLEEP_FADE_MS = 10_000L
         private const val SLEEP_STEP_MS = 200L
 

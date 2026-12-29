@@ -373,6 +373,7 @@ class MainActivity : FlutterFragmentActivity(), MeditoAndroidAudioServiceManager
         createAudioServiceNotificationChannel()
         val intent = Intent(this, AudioPlayerService::class.java)
         // Pigeon forwards a failed request to the player so it can offer retry.
+        AudioPlayerService.markStart(intent)
         checkNotNull(startForegroundService(intent)) { "Audio service unavailable" }
     }
 

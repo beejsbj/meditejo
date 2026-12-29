@@ -12,6 +12,8 @@ class AndroidPlaybackStart {
   final _cancelled = Completer<void>();
   Timer? _retry;
 
+  Future<void> get cancelled => _cancelled.future;
+
   bool get active => !_cancelled.isCompleted;
 
   void cancel() {

@@ -36,14 +36,30 @@ class NativeCueController {
     PlaybackRequest request, {
     bool update = false,
     List<PauseHold> holds = const [],
+    Future<void>? cancelled,
   }) {
-    final turn = _last
-        .catchError((Object _) {})
-        .then(
-          (_) => _configure(settings, request, update: update, holds: holds),
-        );
-    _last = turn;
-    return turn;
+    var stale = false;
+    final turn = _last.catchError((Object _) {}).then((_) {
+      if (stale) return Future<void>.value();
+      return _configure(
+        settings,
+        request,
+        update: update,
+        holds: holds,
+        stale: () => stale,
+      );
+    });
+    // A lost platform reply must not block the next startup indefinitely.
+    // A lookup still in progress must not dispatch after cancellation.
+    _last = cancelled == null
+        ? turn
+        : Future.any<void>([
+            turn,
+            cancelled.then<void>((_) {
+              stale = true;
+            }),
+          ]);
+    return _last;
   }
 
   static Future<void> _configure(
@@ -51,6 +67,7 @@ class NativeCueController {
     PlaybackRequest request, {
     required bool update,
     required List<PauseHold> holds,
+    required bool Function() stale,
   }) async {
     final config = settings.nativeConfiguration(
       durationMs: request.duration,
@@ -73,6 +90,7 @@ class NativeCueController {
       }
       config['spokenLines'] = CueSchedule.spokenOrder(files, spokenSeed());
     }
+    if (stale()) return;
     await channel.invokeMethod<void>('configure', {
       ...config,
       'trackId': request.trackId,

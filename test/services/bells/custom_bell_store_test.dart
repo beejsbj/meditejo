@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -298,6 +299,49 @@ void main() {
       expect(sent['endSound'], 'assets/audio/bell_temple.wav');
       expect(File(sent['startSound'] as String).existsSync(), isTrue);
     });
+
+    test(
+      'cancelled startup releases the queue and skips a late bell',
+      () async {
+        final sent = <String?>[];
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(NativeCueController.channel, (
+          call,
+        ) async {
+          sent.add((call.arguments as Map)['startSound'] as String?);
+          return null;
+        });
+        final real = NativeCueController.bellFile;
+        final resolving = Completer<void>();
+        final file = Completer<String?>();
+        final cancel = Completer<void>();
+        NativeCueController.bellFile = (_) {
+          resolving.complete();
+          return file.future;
+        };
+        try {
+          final first = NativeCueController.configure(
+            const CueSettings(startSound: 'custom-bell:abcdef1234'),
+            _request,
+            cancelled: cancel.future,
+          );
+          await resolving.future;
+          cancel.complete();
+          await first;
+          await NativeCueController.configure(
+            const CueSettings(startSound: 'assets/audio/bell_temple.wav'),
+            _request,
+          );
+          file.complete('/files/late.wav');
+          await Future<void>.delayed(Duration.zero);
+          expect(sent, ['assets/audio/bell_temple.wav']);
+        } finally {
+          NativeCueController.bellFile = real;
+          messenger.setMockMethodCallHandler(NativeCueController.channel, null);
+        }
+      },
+    );
 
     test('configurations reach the native side in the order asked', () async {
       final sent = <String?>[];

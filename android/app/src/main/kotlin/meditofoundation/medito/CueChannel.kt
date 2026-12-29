@@ -26,6 +26,8 @@ internal object CueChannel {
 
     fun attach(messenger: BinaryMessenger) {
         MethodChannel(messenger, NAME).setMethodCallHandler { call, result ->
+            // Back can arrive before the foreground intent is delivered.
+            if (call.method == "stop") AudioPlayerService.cancelPendingStart()
             val service = AudioPlayerService.instance
             if (service == null) {
                 when (call.method) {

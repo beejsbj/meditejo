@@ -72,16 +72,24 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     ref.read(audioStateProvider.notifier).resetState();
     try {
       await _playTrack(request, generation);
+      if (generation != _generation) return;
+      if (!Platform.isAndroid && request.startPositionMs > 0) {
+        await seekToPosition(request.startPositionMs);
+        if (generation != _generation) return;
+      }
     } catch (_) {
       if (generation != _generation) return;
+      // A failed resume seek can follow successful playback. Stop the voice
+      // and native countdown before the view releases this request for retry.
+      if (Platform.isIOS) {
+        try {
+          await iosAudioHandler.stop();
+        } catch (error) {
+          AppLogger.w('PLAYER', 'Could not stop failed iOS playback: $error');
+        }
+        if (generation != _generation) return;
+      }
       rethrow;
-    }
-    if (generation != _generation) return;
-    // Resuming: the player is already preparing the file, and a seek issued
-    // now is applied as soon as it is ready.
-    if (!Platform.isAndroid && request.startPositionMs > 0) {
-      await seekToPosition(request.startPositionMs);
-      if (generation != _generation) return;
     }
     state = request;
   }
@@ -94,6 +102,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   /// Compares the whole request (not just trackId) so switching voice or
   /// duration on the same track still updates the pending file.
   void prepare(PlaybackRequest request) {
+    _cancelStart();
     if (state == request) return;
     state = request;
   }
@@ -266,7 +275,12 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
             if (!start.active) return;
             final holds = await _holdsFor(_cues!, request);
             if (!start.active) return;
-            await NativeCueController.configure(_cues!, request, holds: holds);
+            await NativeCueController.configure(
+              _cues!,
+              request,
+              holds: holds,
+              cancelled: start.cancelled,
+            );
           },
           playAudio: () =>
               _api.playAudio(pigeon.AudioData(url: url, track: trackData)),
@@ -276,7 +290,10 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
         );
       } catch (_) {
         // A lost reply may have left the engine preparing this track.
-        if (generation == _generation) _stopAndroidAudio();
+        if (generation == _generation) {
+          unawaited(NativeCueController.stop().catchError((Object _) {}));
+          _stopAndroidAudio();
+        }
         rethrow;
       } finally {
         if (identical(_androidStart, start)) _androidStart = null;
