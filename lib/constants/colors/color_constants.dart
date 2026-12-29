@@ -23,6 +23,7 @@ class ColorConstants {
   static const amber = Color(0xFFFF6568);
   static const amsterdamSummer = Color(0xFF1F1F1F);
   static const onyx = Color(0xFF262626);
+  static const inactiveSeekRail = Color(0xFF7D7D7D);
   static const brightSky = Color(0xFFD4EDF7);
   static const puddle = Color(0xFFD1BDA9);
 
