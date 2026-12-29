@@ -77,9 +77,7 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
         );
       }
       if (needsFreshAddress(request.trackId)) {
-        final fresh = await ref
-            .read(absSourceProvider)
-            .track(request.trackId);
+        final fresh = await ref.read(absSourceProvider).track(request.trackId);
         request = request.copyWith(
           remoteUrl: fresh.voices.single.audioFiles.single.path,
         );

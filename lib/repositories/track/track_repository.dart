@@ -1,4 +1,5 @@
 import 'package:medito/exceptions/app_error.dart';
+
 import 'dart:convert';
 
 import 'package:medito/constants/strings/shared_preference_constants.dart';
