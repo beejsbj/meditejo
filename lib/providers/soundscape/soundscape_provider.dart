@@ -557,6 +557,26 @@ class SoundscapeController extends Notifier<SoundscapeState> {
     _update(state.copyWith(userPresets: presets));
   }
 
+  /// Rename the saved preset in place. A dialog may have been open while
+  /// its slots changed or it was deleted, so use the current entry by ID.
+  void renamePreset(String id, String name) {
+    final trimmed = name.trim();
+    final preset = state.preset(id);
+    if (preset == null ||
+        preset.builtIn ||
+        trimmed.isEmpty ||
+        trimmed == preset.name) {
+      return;
+    }
+    final presets = [
+      for (final p in state.userPresets)
+        if (p.id == id) p.copyWith(name: trimmed) else p,
+    ];
+    _store.writePresets(presets);
+    // A name change leaves the playing mix and any unsaved edits alone.
+    state = state.copyWith(userPresets: presets);
+  }
+
   /// Reads the presets again, after something else rewrote the store (a
   /// deleted bell is swapped for the default one in every preset).
   void reloadPresets() =>
