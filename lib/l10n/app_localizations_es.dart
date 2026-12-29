@@ -2940,7 +2940,7 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String customizeFinishesAt(String time) {
-    return 'Termina a las $time';
+    return 'Fin previsto · $time';
   }
 
   @override

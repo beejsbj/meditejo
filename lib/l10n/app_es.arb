@@ -1176,7 +1176,7 @@
   "customizeSecondsSpoken": "{seconds, plural, =1{1 segundo} other{{seconds} segundos}}",
   "customizeBellVolume": "Volumen de la campana",
   "customizePulseVolume": "Volumen del pulso",
-  "customizeFinishesAt": "Termina a las {time}",
+  "customizeFinishesAt": "Fin previsto · {time}",
   "customizeMinuteRange": "De {low} a {high, plural, =1{1 minuto} other{{high} minutos}}",
   "customizeEvery": "Cada",
   "customizeHalfwaySpoken": "A la mitad, una campanada en el punto medio",

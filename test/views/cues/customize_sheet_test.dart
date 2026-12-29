@@ -1484,6 +1484,14 @@ void main() {
     expect(tester.getSemantics(_wheel('Tempo')).value, '70 Schläge pro Minute');
     expect(_read(container).pulseSound, cuePulseSounds['Heartbeat']);
     expect(_read(container).pulseBpm, 70);
+    await _goBack(tester);
+    expect(_says(tester, 'rhythm'), ['Rhythmus', 'Herzschlag', '70 BPM']);
+    expect(
+      find.semantics.byLabel(
+        'Rhythmus, Herzschlag, 70 Schläge pro Minute, geändert',
+      ),
+      findsOne,
+    );
     await _unmount(tester);
   });
 
@@ -1498,6 +1506,7 @@ void main() {
     );
     expect(find.text('Personalizar'), findsOneWidget);
     expect(find.text('Toda la práctica'), findsOneWidget);
+    expect(find.textContaining('Fin previsto · '), findsOneWidget);
     final toggle = find.byKey(const ValueKey('customize_scope_card'));
     await tester.ensureVisible(toggle);
     await tester.pumpAndSettle();
@@ -1817,6 +1826,10 @@ void main() {
           .update(_read(c).copyWith(pulseRampMinutes: 0));
       await tester.pumpAndSettle();
       expect(_says(tester, 'rhythm'), ['Rhythm', 'Heartbeat', '60 BPM']);
+      expect(
+        find.semantics.byLabel('Rhythm, Heartbeat, 60 beats a minute, changed'),
+        findsOne,
+      );
       semantics.dispose();
       await _unmount(tester);
     });

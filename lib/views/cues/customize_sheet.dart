@@ -1229,19 +1229,24 @@ class _CustomizeSheetState extends ConsumerState<CustomizeSheet> {
           s.pulseEndBpm.round(),
           s.pulseRampMinutes,
         )
-      : _l10n.customizeBpm(s.pulseBpm.round());
+      : _l10n.customizeBpmSpoken(s.pulseBpm.round());
 
-  /// The Rhythm tile's second line as shown: "60 ⟶ 40 BPM" with "over
-  /// 20 min" set small above the arrow (#73). Null without a ramp (the
-  /// plain rate) or a pulse.
-  Widget? _pulseRateView(CueSettings s) =>
-      s.pulseSound.isEmpty || s.pulseRampMinutes == 0
-      ? null
-      : _RampSummary(
-          from: '${s.pulseBpm.round()}',
-          to: _l10n.customizeBpm(s.pulseEndBpm.round()),
-          over: _l10n.customizeRhythmOverMinutes(s.pulseRampMinutes),
-        );
+  /// Keep the visible rate compact even when the spoken unit is long.
+  Widget? _pulseRateView(CueSettings s) {
+    if (s.pulseSound.isEmpty) return null;
+    if (s.pulseRampMinutes == 0) {
+      return Text(
+        _l10n.customizeBpm(s.pulseBpm.round()),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      );
+    }
+    return _RampSummary(
+      from: '${s.pulseBpm.round()}',
+      to: _l10n.customizeBpm(s.pulseEndBpm.round()),
+      over: _l10n.customizeRhythmOverMinutes(s.pulseRampMinutes),
+    );
+  }
 }
 
 /// The sheet's title and whose settings these are. (Sounds has its own
