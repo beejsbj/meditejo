@@ -127,11 +127,21 @@ String _decodeWide(Uint8List data, Endian order, int width) {
     final code = width == 2
         ? bytes.getUint16(i, order)
         : bytes.getUint32(i, order);
-    // UTF-16 pairs are two consecutive code units. In UTF-32 a raw
-    // surrogate or a value beyond the Unicode range is malformed.
-    final invalid =
-        width == 4 && (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff));
-    text.writeCharCode(invalid ? 0xfffd : code);
+    if (code >= 0xd800 && code <= 0xdfff) {
+      // Surrogates are valid only as a high/low pair in UTF-16.
+      if (width == 2 && code < 0xdc00 && i + 2 < end) {
+        final low = bytes.getUint16(i + 2, order);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          text.writeCharCode(code);
+          text.writeCharCode(low);
+          i += 2;
+          continue;
+        }
+      }
+      text.writeCharCode(0xfffd);
+    } else {
+      text.writeCharCode(code > 0x10ffff ? 0xfffd : code);
+    }
   }
   if (end < data.length) text.writeCharCode(0xfffd);
   return text.toString();

@@ -90,6 +90,15 @@ void main() {
       expect(decode([...bom, ...bytes, 0]), '$xml\ufffd');
     });
 
+    test('replaces isolated UTF-16$order surrogates but preserves pairs', () {
+      final units = [0xfeff, 0xd800, 65, 0xdc00, 0xd83c, 0xdf19, 0xd800];
+      final body = ByteData(units.length * 2);
+      for (var i = 0; i < units.length; i++) {
+        body.setUint16(i * 2, units[i], endian);
+      }
+      expect(decode(body.buffer.asUint8List()), '\ufffdA\ufffd🌙\ufffd');
+    });
+
     test('decodes UTF-32$order BOM before checking for UTF-16', () {
       const xml = '\ufeff<rss>🌙</rss>';
       final body = ByteData(xml.runes.length * 4);
