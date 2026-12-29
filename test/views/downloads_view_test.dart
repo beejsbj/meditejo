@@ -221,6 +221,21 @@ void main() {
     expect(tracks.saved.map((t) => t.id), ['b']);
   });
 
+  testWidgets('a failed previous removal keeps the next Undo visible', (
+    tester,
+  ) async {
+    await pumpDownloads(tester);
+    tracks.rejectSave = true;
+    await swipeAway(tester, 'Track a');
+    await swipeAway(tester, 'Track b');
+    expect(find.text('Undo'), findsOneWidget);
+    await tester.tap(find.text('Undo'));
+    await _settle(tester);
+    await tester.pump(const Duration(seconds: 5));
+    expect(files.deleted, ['a-file-a.mp3']);
+    expect(find.text('Track b'), findsOneWidget);
+  });
+
   testWidgets('a second swipe commits the first removal', (tester) async {
     await pumpDownloads(tester);
     await swipeAway(tester, 'Track a');

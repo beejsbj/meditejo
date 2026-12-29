@@ -314,7 +314,10 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
       pending.commit().catchError((Object error) {
         if (!mounted) return;
         ref.invalidate(downloadedTracksProvider);
-        scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
+        // A later swipe may already have its own Undo on screen.
+        if (_pendingDelete == null) {
+          scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
+        }
         showSnackBar(
           context,
           AppLocalizations.of(context)!.errorUnknownMessage,
