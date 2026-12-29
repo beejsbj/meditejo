@@ -135,6 +135,71 @@ void main() {
       expect(two.pageUrl, 'https://example.net/2');
       expect(two.guid, 'tag:example.net,2025:2');
     });
+
+    test('prefixes can change while the Atom namespace stays the same', () {
+      final body = fixture('atom_prefixed.xml');
+      expect(looksLikeFeed(body), isTrue);
+      final feed = parseFeed(body, base: Uri.parse('https://example.net/feed'));
+      expect(feed.title, 'Morning Notes');
+      expect(feed.description, 'Talks & readings');
+      expect(feed.author, 'Reader');
+      expect(feed.imageUrl, 'https://example.net/art.png');
+      expect(feed.siteUrl, 'https://example.net/notes');
+      expect(feed.copyright, 'Share freely');
+      expect(feed.licenseName, 'CC BY 4.0');
+      expect(feed.skippedItems, 1);
+      final episode = feed.episodes.single;
+      expect(episode.guid, 'urn:note:1');
+      expect(episode.title, 'First note');
+      expect(episode.description, 'Introduction');
+      expect(episode.author, 'Guest');
+      expect(episode.publishedAt, DateTime.utc(2025, 1, 2, 3, 4, 5));
+      expect(episode.durationMs, 150000);
+      expect(episode.pageUrl, 'https://example.net/notes/1');
+      expect(episode.audioUrl, 'https://example.net/1.ogg');
+      expect(episode.mimeType, 'audio/ogg');
+      expect(episode.lengthBytes, 1234);
+    });
+
+    test('a prefixed root can use a default namespace for entries', () {
+      const body =
+          '<atom:feed xmlns:atom="http://www.w3.org/2005/Atom">'
+          '<entry xmlns="http://www.w3.org/2005/Atom">'
+          '<link rel="enclosure" href="one.mp3"/></entry></atom:feed>';
+      expect(looksLikeFeed(body), isTrue);
+      expect(parseFeed(body).episodes.single.audioUrl, 'one.mp3');
+    });
+
+    test('legacy feeds without a namespace still work', () {
+      const body =
+          '<feed><entry><link xmlns="urn:other" rel="enclosure" href="wrong.mp3"/>'
+          '<link rel="enclosure" href="one.mp3"/></entry></feed>';
+      expect(looksLikeFeed(body), isTrue);
+      expect(parseFeed(body).episodes.single.audioUrl, 'one.mp3');
+    });
+
+    test('foreign and undeclared feed prefixes do not identify Atom', () {
+      for (final body in [
+        '<atom:feed xmlns:atom="urn:other"></atom:feed>',
+        '<feed xmlns="urn:other"></feed>',
+        '<atom:feed></atom:feed>',
+      ]) {
+        expect(looksLikeFeed(body), isFalse);
+        expect(() => parseFeed(body), throwsA(isA<FeedFormatException>()));
+      }
+    });
+
+    test('Atom extensions do not replace RSS titles and links', () {
+      const body =
+          '<rss xmlns:atom="http://www.w3.org/2005/Atom"><channel>'
+          '<atom:title>Other</atom:title><title>Podcast</title>'
+          '<atom:link href="/feed" rel="self"/><link>/show</link>'
+          '</channel></rss>';
+      expect(looksLikeFeed(body), isTrue);
+      final feed = parseFeed(body);
+      expect(feed.title, 'Podcast');
+      expect(feed.siteUrl, '/show');
+    });
   });
 
   group('failures', () {
@@ -186,6 +251,10 @@ void main() {
     test('looksLikeFeed sniffs the start of a body', () {
       expect(looksLikeFeed(fixture('rss_podcast.xml')), isTrue);
       expect(looksLikeFeed(fixture('atom_feed.xml')), isTrue);
+      expect(looksLikeFeed('<rdf:RDF>'), isTrue);
+      expect(looksLikeFeed('<rss><channel>'), isTrue);
+      expect(looksLikeFeed('<atom:feed xmlns:atom="'), isFalse);
+      expect(looksLikeFeed('<html><!-- <feed> --></html>'), isFalse);
       expect(looksLikeFeed(fixture('page_with_feed.html')), isFalse);
     });
 
