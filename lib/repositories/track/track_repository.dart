@@ -73,12 +73,18 @@ class TrackRepositoryImpl extends TrackRepository {
 
   @override
   Future<void> addTrackInPreference(List<Track> trackList) async {
-    await ref
-        .read(sharedPreferencesProvider)
-        .setString(
-          SharedPreferenceConstants.downloads,
-          json.encode(trackList.map(withoutYoutubeStream).toList()),
-        );
+    final prefs = ref.read(sharedPreferencesProvider);
+    try {
+      final saved = await prefs.setString(
+        SharedPreferenceConstants.downloads,
+        json.encode(trackList.map(withoutYoutubeStream).toList()),
+      );
+      if (!saved) throw StateError('Could not save downloaded tracks');
+    } catch (_) {
+      // Legacy preferences update the cache before the platform replies.
+      await prefs.reload();
+      rethrow;
+    }
   }
 
   @override

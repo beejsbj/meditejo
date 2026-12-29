@@ -41,6 +41,10 @@ Future<void> removeDownloadedTrack(
   await ref.read(deleteDownloadedTrackByIdProvider(fileId: fileId).future);
 }
 
+bool _containsFile(Track track, String fileId) => track.voices.any(
+  (voice) => voice.audioFiles.any((file) => file.id == fileId),
+);
+
 /// Removes any persisted download entry referencing [fileId].
 @riverpod
 Future<void> deleteDownloadedTrackById(
@@ -51,11 +55,7 @@ Future<void> deleteDownloadedTrackById(
     final downloadedTrackList = await ref.read(downloadedTracksProvider.future);
     if (!ref.mounted) return;
 
-    downloadedTrackList.removeWhere(
-      (track) => track.voices.any(
-        (voice) => voice.audioFiles.any((f) => f.id == fileId),
-      ),
-    );
+    downloadedTrackList.removeWhere((track) => _containsFile(track, fileId));
 
     await ref.read(
       addTrackListInPreferenceProvider(tracks: downloadedTrackList).future,
@@ -98,7 +98,6 @@ String withoutAccessToken(String url) {
 /// Persists a single downloaded track distilled from a [PlaybackRequest]. The
 /// stored entry contains only the chosen voice + file so the Downloads list
 /// reflects exactly what was downloaded.
-@riverpod
 Future<void> addDownloadedTrack(
   Ref ref, {
   required PlaybackRequest request,
@@ -131,10 +130,13 @@ Future<void> addDownloadedTrack(
   final downloadedTrackList = await ref.read(downloadedTracksProvider.future);
   if (!ref.mounted) return;
 
-  downloadedTrackList.add(track);
-  await ref.read(
-    addTrackListInPreferenceProvider(tracks: downloadedTrackList).future,
-  );
+  // Replace an older entry in one write. Keep the visible list unchanged
+  // until storage acknowledges it, and don't cache a failed save on retry.
+  await ref.read(trackRepositoryProvider).addTrackInPreference([
+    for (final saved in downloadedTrackList)
+      if (!_containsFile(saved, request.fileId)) saved,
+    track,
+  ]);
   if (!ref.mounted) return;
 
   ref.invalidate(downloadedTracksProvider);

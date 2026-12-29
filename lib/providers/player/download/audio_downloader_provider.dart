@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:medito/providers/audiobookshelf/abs_providers.dart';
 import 'package:medito/providers/player/playback_source.dart';
 import 'package:medito/providers/library/library_providers.dart';
@@ -33,25 +35,39 @@ final audioDownloaderProvider =
     });
 
 class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
+  final _inFlight = <String, Future<void>>{};
+  Future<void> _lastSave = Future<void>.value();
+
   @override
   AudioDownloaderState build() {
     return const AudioDownloaderState();
   }
 
-  Future<void> downloadTrackAudio(PlaybackRequest request) async {
+  Future<void> downloadTrackAudio(PlaybackRequest request) {
     final fileName = audioFileName(
       request.trackId,
       request.fileId,
       request.remoteUrl,
     );
+    final active = _inFlight[fileName];
+    if (active != null) return active;
+
+    // Claim the filename before notifying listeners or resolving a stream.
+    final owner = Completer<void>();
+    _inFlight[fileName] = owner.future;
+    owner.complete(_download(fileName, request));
+    return owner.future;
+  }
+
+  Future<void> _download(String fileName, PlaybackRequest request) async {
+    var result = AudioDownloadState.download;
     try {
-      // Show the download as started before any stream is resolved, which can
-      // take a while, so a second tap cannot start a duplicate.
-      var newDownloadState = Map<String, AudioDownloadState>.from(
-        state.audioDownloadState,
+      state = state.copyWith(
+        audioDownloadState: {
+          ...state.audioDownloadState,
+          fileName: AudioDownloadState.downloading,
+        },
       );
-      newDownloadState[fileName] = AudioDownloadState.downloading;
-      state = state.copyWith(audioDownloadState: newDownloadState);
       if (request.trackId.startsWith('yt-video-')) {
         final fresh = await ref
             .read(youtubeSourceProvider)
@@ -74,7 +90,7 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
         request.remoteUrl,
         fileName: fileName,
         onReceiveProgress: (received, total) {
-          if (total != -1 && ref.mounted) {
+          if (total > 0 && ref.mounted) {
             var newProgress = Map<String, double>.from(
               state.downloadingProgress,
             );
@@ -86,33 +102,23 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
 
       if (!ref.mounted) return;
 
-      var finalProgress = Map<String, double>.from(state.downloadingProgress);
-      finalProgress.remove(fileName);
-      var finalDownloadState = Map<String, AudioDownloadState>.from(
-        state.audioDownloadState,
-      );
-      finalDownloadState[fileName] = AudioDownloadState.downloaded;
-      state = state.copyWith(
-        downloadingProgress: finalProgress,
-        audioDownloadState: finalDownloadState,
-      );
-
-      await ref.read(
-        deleteDownloadedTrackByIdProvider(fileId: request.fileId).future,
-      );
-
-      if (!ref.mounted) return;
-
-      await ref.read(addDownloadedTrackProvider(request: request).future);
-    } catch (e) {
+      // Different files can transfer together, but their metadata shares one
+      // preferences list. Serialize its read-modify-write, even after errors.
+      final save = _lastSave.then((_) async {
+        if (ref.mounted) await addDownloadedTrack(ref, request: request);
+      });
+      _lastSave = save.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+      await save;
+      result = AudioDownloadState.downloaded;
+    } finally {
+      _inFlight.remove(fileName);
       if (ref.mounted) {
-        var errorDownloadState = Map<String, AudioDownloadState>.from(
-          state.audioDownloadState,
+        final progress = Map.of(state.downloadingProgress)..remove(fileName);
+        state = state.copyWith(
+          downloadingProgress: progress,
+          audioDownloadState: {...state.audioDownloadState, fileName: result},
         );
-        errorDownloadState[fileName] = AudioDownloadState.download;
-        state = state.copyWith(audioDownloadState: errorDownloadState);
       }
-      rethrow;
     }
   }
 
@@ -131,18 +137,20 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
 
   Future<String?> getTrackPath(String fileName) async {
     final downloadAudio = ref.read(downloaderRepositoryProvider);
-    var audioPath = await downloadAudio.getDownloadedFile(fileName);
+    final audioPath = await downloadAudio.getDownloadedFile(fileName);
 
-    if (!ref.mounted) return audioPath;
-
-    var newDownloadState = Map<String, AudioDownloadState>.from(
-      state.audioDownloadState,
-    );
-    newDownloadState[fileName] = audioPath != null
-        ? AudioDownloadState.downloaded
-        : AudioDownloadState.download;
-    state = state.copyWith(audioDownloadState: newDownloadState);
-
+    // Discover files from earlier sessions, but never overwrite a transfer's
+    // state. The lookup can outlive the entire transfer, including its save.
+    if (ref.mounted &&
+        audioPath != null &&
+        !state.audioDownloadState.containsKey(fileName)) {
+      state = state.copyWith(
+        audioDownloadState: {
+          ...state.audioDownloadState,
+          fileName: AudioDownloadState.downloaded,
+        },
+      );
+    }
     return audioPath;
   }
 }

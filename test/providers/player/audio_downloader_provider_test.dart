@@ -1,0 +1,185 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:medito/models/player/playback_request.dart';
+import 'package:medito/providers/meditation/download_track_provider.dart';
+import 'package:medito/providers/player/download/audio_downloader_provider.dart';
+import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
+import 'package:medito/repositories/downloader/downloader_repository.dart';
+import 'package:medito/repositories/track/track_repository.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../helpers/stats_preferences_store.dart';
+
+const _talk = PlaybackRequest(
+  trackId: 'ds-talk-2',
+  fileId: 'file-2',
+  title: 'A talk',
+  description: '',
+  coverUrl: '',
+  remoteUrl: 'https://example.test/talk.mp3',
+  duration: 3600000,
+  hasBackgroundSound: false,
+);
+const _name = 'ds-talk-2-file-2.mp3';
+
+/// Like the real repository, only exposes a file after the transfer finishes.
+class _Files extends Fake implements DownloaderRepository {
+  final transfers = <String>[];
+  final complete = <String>{};
+  Completer<void>? transfer;
+  Completer<void>? lookup;
+
+  @override
+  Future<void> downloadFile(
+    String url, {
+    required String fileName,
+    void Function(int, int)? onReceiveProgress,
+  }) async {
+    if (complete.contains(fileName)) return;
+    transfers.add(fileName);
+    onReceiveProgress?.call(1, 4);
+    await transfer?.future;
+    complete.add(fileName);
+  }
+
+  @override
+  Future<String?> getDownloadedFile(String fileName) async {
+    final path = complete.contains(fileName) ? '/offline/$fileName' : null;
+    await lookup?.future;
+    return path;
+  }
+}
+
+void main() {
+  late _Files files;
+  late StatsPreferencesStore store;
+  late ProviderContainer container;
+  late AudioDownloaderProvider downloader;
+
+  AudioDownloaderState state() => container.read(audioDownloaderProvider);
+
+  setUp(() async {
+    files = _Files();
+    store = StatsPreferencesStore.install({});
+    container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(
+          await SharedPreferences.getInstance(),
+        ),
+        downloaderRepositoryProvider.overrideWithValue(files),
+        trackRepositoryProvider.overrideWith(
+          (ref) => TrackRepositoryImpl(ref: ref),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    downloader = container.read(audioDownloaderProvider.notifier);
+  });
+
+  test('playback and repeat taps share one transfer through saving', () async {
+    files.transfer = Completer<void>();
+    final saving = Completer<void>();
+    final release = Completer<void>();
+    var writes = 0;
+    store.onWrite = (_, _, persist) async {
+      if (++writes == 1) saving.complete();
+      await release.future;
+      return persist();
+    };
+
+    final first = downloader.downloadTrackAudio(_talk);
+    expect(await downloader.getTrackPath(_name), isNull);
+    expect(state().audioDownloadState[_name], AudioDownloadState.downloading);
+    expect(state().downloadingProgress[_name], 25);
+    final duplicate = downloader.downloadTrackAudio(
+      _talk.copyWith(remoteUrl: '${_talk.remoteUrl}?v=2'),
+    );
+    expect(duplicate, same(first));
+    expect(files.transfers, [_name]);
+
+    files.transfer!.complete();
+    await saving.future;
+    expect(await downloader.getTrackPath(_name), '/offline/$_name');
+    expect(state().audioDownloadState[_name], AudioDownloadState.downloading);
+    expect(downloader.downloadTrackAudio(_talk), same(first));
+    expect(await container.read(downloadedTracksProvider.future), isEmpty);
+
+    release.complete();
+    await first;
+    expect(state().audioDownloadState[_name], AudioDownloadState.downloaded);
+    expect(state().downloadingProgress, isEmpty);
+    expect(writes, 1);
+    final tracks = await container.read(downloadedTracksProvider.future);
+    expect(tracks.single.voices.single.audioFiles.single.id, _talk.fileId);
+  });
+
+  test('a failed transfer releases its owner and progress for retry', () async {
+    files.transfer = Completer<void>();
+    final first = downloader.downloadTrackAudio(_talk);
+    expect(downloader.downloadTrackAudio(_talk), same(first));
+    final failure = StateError('interrupted');
+    final failed = expectLater(first, throwsA(same(failure)));
+    files.transfer!.completeError(failure);
+    await failed;
+    expect(state().audioDownloadState[_name], AudioDownloadState.download);
+    expect(state().downloadingProgress, isEmpty);
+    expect(await container.read(downloadedTracksProvider.future), isEmpty);
+
+    files.transfer = null;
+    await downloader.downloadTrackAudio(_talk);
+    expect(files.transfers, [_name, _name]);
+    expect(state().audioDownloadState[_name], AudioDownloadState.downloaded);
+  });
+
+  test('a failed metadata save can retry using the completed file', () async {
+    store.onWrite = (_, _, _) async => false;
+    await expectLater(downloader.downloadTrackAudio(_talk), throwsStateError);
+    expect(await downloader.getTrackPath(_name), '/offline/$_name');
+    expect(state().audioDownloadState[_name], AudioDownloadState.download);
+    expect(state().downloadingProgress, isEmpty);
+    expect(await container.read(downloadedTracksProvider.future), isEmpty);
+    final repository = container.read(trackRepositoryProvider);
+    expect(await repository.fetchTrackFromPreference(), isEmpty);
+
+    store.onWrite = null;
+    await downloader.downloadTrackAudio(_talk);
+    expect(files.transfers, [_name]);
+    expect(state().audioDownloadState[_name], AudioDownloadState.downloaded);
+    expect(await container.read(downloadedTracksProvider.future), hasLength(1));
+  });
+
+  test('different files transfer together and both entries survive', () async {
+    files.transfer = Completer<void>();
+    final other = _talk.copyWith(trackId: 'ds-talk-3', fileId: 'file-3');
+    final both = Future.wait([
+      downloader.downloadTrackAudio(_talk),
+      downloader.downloadTrackAudio(other),
+    ]);
+    expect(files.transfers, [_name, 'ds-talk-3-file-3.mp3']);
+    files.transfer!.complete();
+    await both;
+    final tracks = await container.read(downloadedTracksProvider.future);
+    expect(
+      tracks.map((t) => t.id),
+      unorderedEquals([_talk.trackId, other.trackId]),
+    );
+  });
+
+  test('a delayed missing-file lookup cannot undo a finished save', () async {
+    files.lookup = Completer<void>();
+    final lookup = downloader.getTrackPath(_name);
+    await downloader.downloadTrackAudio(_talk);
+    files.lookup!.complete();
+    expect(await lookup, isNull);
+    expect(state().audioDownloadState[_name], AudioDownloadState.downloaded);
+  });
+
+  test('playback still discovers offline files from older sessions', () async {
+    files.complete.add(_name);
+    expect(await downloader.getTrackPath(_name), '/offline/$_name');
+    expect(state().audioDownloadState[_name], AudioDownloadState.downloaded);
+    expect(files.transfers, isEmpty);
+  });
+}
