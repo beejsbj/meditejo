@@ -172,7 +172,7 @@ class AudioDownloadWidget extends ConsumerWidget {
         context,
         e is YoutubeUnavailableError
             ? youtubeErrorMessage(AppLocalizations.of(context)!, e)
-            : e.toString(),
+            : AppLocalizations.of(context)!.errorUnknownMessage,
         backgroundColor: Colors.red,
       );
     }
@@ -218,7 +218,7 @@ class AudioDownloadWidget extends ConsumerWidget {
           context,
           e is YoutubeUnavailableError
               ? youtubeErrorMessage(AppLocalizations.of(context)!, e)
-              : e.toString(),
+              : AppLocalizations.of(context)!.errorUnknownMessage,
           backgroundColor: Colors.red,
         );
       }
