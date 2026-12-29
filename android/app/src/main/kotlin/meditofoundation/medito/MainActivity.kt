@@ -515,14 +515,14 @@ class MainActivity : FlutterFragmentActivity(), MeditoAndroidAudioServiceManager
 
     private fun checkAndSendCompletionData() {
         activityScope.launch(Dispatchers.IO) {
-            val completionData = SharedPreferencesManager.getCompletionData(this@MainActivity)
-            if (completionData != null) {
+            val pending = SharedPreferencesManager.getPendingCompletions(this@MainActivity)
+            for (completionData in pending) {
                 try {
                     withContext(Dispatchers.Main) {
                         meditoAudioApi?.handleCompletedTrack(completionData) {
                             if (it.getOrNull() == true) {
                                 activityScope.launch(Dispatchers.IO) {
-                                    SharedPreferencesManager.clearCompletionData(this@MainActivity)
+                                    SharedPreferencesManager.acknowledgeCompletion(this@MainActivity, completionData)
                                 }
                             }
                         }

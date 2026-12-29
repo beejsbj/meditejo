@@ -498,7 +498,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         CoroutineScope(Dispatchers.Main).launch {
             meditoAudioApi?.handleCompletedTrack(completionData) { result ->
                 if (result.getOrNull() == true) {
-                    SharedPreferencesManager.clearCompletionData(this@AudioPlayerService)
+                    SharedPreferencesManager.acknowledgeCompletion(this@AudioPlayerService, completionData)
                 }
             }
         }

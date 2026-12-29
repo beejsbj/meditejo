@@ -15,63 +15,32 @@ object SharedPreferencesManager {
 
     fun saveCompletionData(context: Context, completionData: CompletionData): Boolean {
         return try {
-            val jsonData = JSONObject().apply {
-                put("trackId", completionData.trackId)
-                put("duration", completionData.duration)
-                put("fileId", completionData.fileId)
-                put("guideId", completionData.guideId)
-                put("timestamp", completionData.timestamp)
-                completionData.realDuration?.let { put("realDuration", it) }
-            }
-
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putString(KEY_LAST_COMPLETED_TRACK, jsonData.toString())
+                .putString(PendingCompletions.key(completionData), PendingCompletions.encode(completionData))
                 .apply()
             true
         } catch (e: JSONException) {
-            Log.e(TAG, "Error saving completion data: ${e.message}")
+            Log.e(TAG, "Could not encode completion")
             false
         }
     }
 
-    fun getCompletionData(context: Context): CompletionData? {
-        val completionString = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_LAST_COMPLETED_TRACK, null)
+    fun getPendingCompletions(context: Context): List<CompletionData> =
+        PendingCompletions.read(
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).all,
+            KEY_LAST_COMPLETED_TRACK,
+        )
 
-        return try {
-            completionString?.let {
-                val json = JSONObject(it)
-                if (json.has("trackId") && json.has("duration") && json.has("fileId") && json.has("timestamp")) {
-                    CompletionData(
-                        trackId = json.getString("trackId"),
-                        duration = json.getLong("duration"),
-                        fileId = json.getString("fileId"),
-                        guideId = json.optString("guideId", "None"),
-                        timestamp = json.getLong("timestamp"),
-                        realDuration = realDurationOf(json),
-                    )
-                } else {
-                    Log.w(TAG, "Missing required fields in stored completion data")
-                    null
-                }
-            }
-        } catch (e: JSONException) {
-            Log.e(TAG, "Error parsing completion data: ${e.message}")
-            null
-        }
+    fun acknowledgeCompletion(context: Context, receipt: CompletionData) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val change = prefs.edit().remove(PendingCompletions.key(receipt))
+        val legacy = prefs.getString(KEY_LAST_COMPLETED_TRACK, null)
+        if (PendingCompletions.matchesLegacy(legacy, receipt)) change.remove(KEY_LAST_COMPLETED_TRACK)
+        change.apply()
     }
 
-    fun clearCompletionData(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .remove(KEY_LAST_COMPLETED_TRACK)
-            .apply()
-    }
-
-    // Repeat play-throughs not yet acknowledged by Dart. A list (not a single
-    // slot like the completion) because repeat forever can finish several
-    // loops while the engine is unavailable. Keyed by timestamp.
+    // Repeat play-throughs not yet acknowledged by Dart, keyed by timestamp.
     @Synchronized
     fun addPendingRepeat(context: Context, completionData: CompletionData) {
         val pending = readPendingRepeats(context)
