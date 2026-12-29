@@ -467,7 +467,8 @@ class YoutubeSource
         .insertOnConflictUpdate(
           YoutubeVideosCompanion.insert(
             videoId: video.videoId,
-            title: withoutSchedule(video.title),
+            // Preserve the source. Schedule cleanup is for display only.
+            title: video.title,
             uploader: video.uploader,
             thumbnail: video.thumbnail,
             description: Value(video.description),
@@ -541,7 +542,7 @@ class YoutubeSource
             .insertOnConflictUpdate(
               YoutubePlaylistsCompanion.insert(
                 playlistId: id,
-                title: withoutSchedule(playlist.title),
+                title: playlist.title,
                 uploader: playlist.uploader,
                 thumbnail: playlist.thumbnail,
                 videoIds: jsonEncode(
@@ -853,7 +854,7 @@ class YoutubeSource
       final items = await _items(updated);
       await library.updateSnapshot(
         id,
-        title: updated.title,
+        title: withoutSchedule(updated.title),
         subtitle: updated.uploader,
         coverUrl: updated.thumbnail,
         itemCount: items.length,
@@ -1193,7 +1194,9 @@ class YoutubeSource
     return [
       for (final row in await db.youtubeSessions())
         if (activeVideoIds.contains(row.videoId) &&
-            ('${row.title} ${row.uploader}'.toLowerCase().contains(needle)))
+            ('${withoutSchedule(row.title)} ${row.uploader}'
+                .toLowerCase()
+                .contains(needle)))
           TrackSearchModel(
             id: ytVideoId(row.videoId),
             title: withoutSchedule(row.title),

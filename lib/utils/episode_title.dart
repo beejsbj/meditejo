@@ -18,12 +18,15 @@ String withoutSchedule(String title) {
 /// "Live", "Livestream", "Live stream" or "Stream", then days ("Mon-Fri",
 /// "Mondays", "Mon & Wed"), then a time ("09:30", "9.30am") and an
 /// optional zone, at the end, after an optional separator.
+/// Require a clock, am/pm or a time marker. A bare number in "Live Week 2"
+/// or "Live Monday 3" can be the only part that identifies the episode.
 final _schedule = RegExp(
   r'\s*(?:[-–—|｜:·•]\s*)?\b(?:live\s*-?\s*stream(?:ed|ing|s)?|live|streams?)'
   r'\s+(?:on\s+|every\s+)?'
   r'(?:mon|tue|wed|thu|fri|sat|sun|week)[a-z]*\.?'
   r'(?:\s*(?:[-–/&,]|to|and)\s*(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?)*'
-  r'\s*(?:at\s+|@\s*)?\d{1,2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?'
+  r'\s*(?:(?:at\s+|@\s*)|(?=\d{1,2}(?:[:.]\d{2}|\s*[ap]\.?m)))'
+  r'\d{1,2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?'
   r'(?:\s*[a-z]{2,4})?\s*$',
   caseSensitive: false,
 );

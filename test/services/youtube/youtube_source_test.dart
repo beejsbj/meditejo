@@ -1490,6 +1490,33 @@ void main() {
       ]);
     });
 
+    test('refresh restores numbered titles and keeps raw schedules', () async {
+      const first = 'Insight Retreat - Live Week 1';
+      const second = 'Insight Retreat - Live Week 2';
+      // Before the fix both titles were stored as just "Insight Retreat".
+      api.playlists[playlistOne] = playlist([
+        item(videoA, title: 'Insight Retreat'),
+        item(videoB, title: 'Insight Retreat'),
+      ]);
+      final id = (await addCourse(listOne)).entryId;
+      api.playlists[playlistOne] = playlist([
+        item(videoA, title: first),
+        item(videoB, title: '$second$schedule'),
+      ], title: 'Course$schedule');
+      expect(await source.refresh(id, force: true), isTrue);
+
+      expect((await db.youtubePlaylist(playlistOne))!.title, 'Course$schedule');
+      expect((await db.youtubeVideo(videoB))!.title, '$second$schedule');
+      expect((await store.entry(id))!.displayTitle, 'Course');
+      expect((await source.pack(id)).items.map((i) => i.title), [
+        first,
+        second,
+      ]);
+      expect((await source.track(ytVideoId(videoB))).title, second);
+      expect((await source.searchTracks('Week 2')).single.title, second);
+      expect(await source.searchTracks('Livestream'), isEmpty);
+    });
+
     test('rows stored before the fix read without it too', () async {
       await addCourse(listOne);
       await (db.update(db.youtubeVideos)

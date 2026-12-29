@@ -341,6 +341,10 @@ void main() {
         'Morning sit 09:30 Mon-Fri',
         'Livestream Mon-Fri 09:30 EST',
         'Live from the Monastery: Day 3',
+        'Insight Retreat - Live Week 1',
+        'Insight Retreat - Live Week 2',
+        'Retreat | Live Monday 3',
+        'Study - Stream Weekends 12',
       ]) {
         expect(withoutSchedule(title), title, reason: title);
       }
