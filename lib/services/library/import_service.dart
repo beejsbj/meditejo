@@ -689,7 +689,7 @@ class ImportService {
       orElse: () => feed.episodes.last,
     );
     // Alone, an episode has no course to take its credit from, so it carries
-    // the feed's author, page and licence itself.
+    // the feed's artwork, author, page and licence itself.
     final episode = ParsedEpisode(
       guid: picked.guid,
       title: picked.title,
@@ -700,7 +700,7 @@ class ImportService {
       lengthBytes: picked.lengthBytes,
       durationMs: picked.durationMs,
       publishedAt: picked.publishedAt,
-      imageUrl: picked.imageUrl,
+      imageUrl: picked.imageUrl.isNotEmpty ? picked.imageUrl : feed.imageUrl,
       pageUrl: picked.pageUrl.isNotEmpty ? picked.pageUrl : feed.siteUrl,
       author: picked.author.isNotEmpty ? picked.author : feed.author,
     );
