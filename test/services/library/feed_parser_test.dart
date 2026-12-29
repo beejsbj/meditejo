@@ -248,6 +248,16 @@ void main() {
   });
 
   group('helpers', () {
+    test('a long leading comment does not split the feed opening tag', () {
+      final comment = '<!--${'x' * 4080}-->';
+      final rss = '$comment<rss version="2.0"><channel/></rss>';
+      final atom = '$comment<a:feed xmlns:a="http://www.w3.org/2005/Atom"/>';
+      for (final body in [rss, atom]) {
+        expect(looksLikeFeed(body), isTrue);
+        expect(parseFeed(body).episodes, isEmpty);
+      }
+    });
+
     test('looksLikeFeed sniffs the start of a body', () {
       expect(looksLikeFeed(fixture('rss_podcast.xml')), isTrue);
       expect(looksLikeFeed(fixture('atom_feed.xml')), isTrue);

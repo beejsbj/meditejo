@@ -95,10 +95,11 @@ bool _isAtomNamespace(String? prefix, String? uri) =>
 /// Inspect only the first start tag so Atom prefixes resolve against the
 /// root's namespace declarations without reading the entire document.
 bool looksLikeFeed(String body) {
-  final head = body.length > 4096 ? body.substring(0, 4096) : body;
+  // parseEvents is lazy. A fixed substring can split the opening tag
+  // after a long comment, dropping its namespace declarations.
   try {
     final root = parseEvents(
-      head,
+      body,
       withParent: true,
     ).whereType<XmlStartElementEvent>().firstOrNull;
     if (root == null) return false;
