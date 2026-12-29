@@ -747,6 +747,10 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     override fun onDestroy() {
         Log.d(TAG, "🔊 Service onDestroy called")
 
+        // The sleep fade runs on the Handler, outside serviceJob. Cancel it
+        // while the player can still restore its volume.
+        cancelSleepTimer()
+
         // Always remove the foreground notification on teardown, even when the
         // service dies via a path that didn't call finishPlayback()/stopAudio()
         // (e.g. the OS killing a background-frozen service). Without this an
