@@ -60,9 +60,8 @@ class LibSource
     if (course == null) throw CatalogueEntryUnavailable('pack', id);
     var tracks = await db.tracksOfCourse(id);
     if (course.episodeOrder == 'newest') tracks = tracks.reversed.toList();
-    return _packSummary(
-      course,
-    ).copyWith(items: [for (final track in tracks) _item(track, course)]);
+    return _packSummary(course)
+        .copyWith(items: [for (final track in tracks) _item(track, course)]);
   }
 
   @override
@@ -530,31 +529,35 @@ class LibSource
       ],
       storeContent: (db) async {
         if (courseId != null) {
-          await db.into(db.libCourses).insert(
-            LibCoursesCompanion.insert(
-              id: courseId,
-              origin: 'files',
-              title: courseTitle!,
-              autoRefresh: const Value(false),
-              createdAt: now,
-            ),
-          );
+          await db
+              .into(db.libCourses)
+              .insert(
+                LibCoursesCompanion.insert(
+                  id: courseId,
+                  origin: 'files',
+                  title: courseTitle!,
+                  autoRefresh: const Value(false),
+                  createdAt: now,
+                ),
+              );
         }
         for (var i = 0; i < files.length; i++) {
           final file = files[i];
-          await db.into(db.libTracks).insert(
-            LibTracksCompanion.insert(
-              id: file.id,
-              courseId: Value(courseId),
-              title: file.title,
-              audioUrl: file.path,
-              isLocalFile: const Value(true),
-              mimeType: Value(file.mimeType),
-              durationMs: Value(file.durationMs),
-              ordinal: Value(courseId == null ? 0 : i),
-              createdAt: now,
-            ),
-          );
+          await db
+              .into(db.libTracks)
+              .insert(
+                LibTracksCompanion.insert(
+                  id: file.id,
+                  courseId: Value(courseId),
+                  title: file.title,
+                  audioUrl: file.path,
+                  isLocalFile: const Value(true),
+                  mimeType: Value(file.mimeType),
+                  durationMs: Value(file.durationMs),
+                  ordinal: Value(courseId == null ? 0 : i),
+                  createdAt: now,
+                ),
+              );
         }
       },
     );

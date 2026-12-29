@@ -770,34 +770,37 @@ void main() {
       );
     });
 
-    test('a talk page resolves to the built-in talk, with no request', () async {
-      final preview = await h.service.resolve(
-        'https://www.dhammatalks.org/audio/evening/2025/'
-        '251231-an-auspicious-night.html',
-      );
-      expect(preview.origin, ImportOrigin.catalogue);
-      expect(preview.entryId, 'dt-talk-e-251231-an-auspicious-night');
-      expect(preview.kind, LibraryKind.single);
-      expect(preview.group, LibraryGroup.talks);
-      expect(preview.sourceLabel, 'Dhammatalks');
-      expect(preview.attribution!.licenseName, 'CC BY-NC 4.0');
-      expect(h.web.requests, isEmpty);
+    test(
+      'a talk page resolves to the built-in talk, with no request',
+      () async {
+        final preview = await h.service.resolve(
+          'https://www.dhammatalks.org/audio/evening/2025/'
+          '251231-an-auspicious-night.html',
+        );
+        expect(preview.origin, ImportOrigin.catalogue);
+        expect(preview.entryId, 'dt-talk-e-251231-an-auspicious-night');
+        expect(preview.kind, LibraryKind.single);
+        expect(preview.group, LibraryGroup.talks);
+        expect(preview.sourceLabel, 'Dhammatalks');
+        expect(preview.attribution!.licenseName, 'CC BY-NC 4.0');
+        expect(h.web.requests, isEmpty);
 
-      final result = await h.service.add(
-        preview,
-        ImportChoice(kind: preview.kind, group: preview.group),
-      );
-      expect(result.alreadyPresent, isFalse);
-      expect(
-        (await h.store.entry('dt-talk-e-251231-an-auspicious-night'))!.kind,
-        LibraryKind.single,
-      );
-      final again = await h.service.resolve(
-        'https://www.dhammatalks.org/audio/evening/2025/'
-        '251231-an-auspicious-night.html',
-      );
-      expect(again.alreadyInLibrary, isTrue);
-    });
+        final result = await h.service.add(
+          preview,
+          ImportChoice(kind: preview.kind, group: preview.group),
+        );
+        expect(result.alreadyPresent, isFalse);
+        expect(
+          (await h.store.entry('dt-talk-e-251231-an-auspicious-night'))!.kind,
+          LibraryKind.single,
+        );
+        final again = await h.service.resolve(
+          'https://www.dhammatalks.org/audio/evening/2025/'
+          '251231-an-auspicious-night.html',
+        );
+        expect(again.alreadyInLibrary, isTrue);
+      },
+    );
 
     test('the audio file of a talk is the same built-in talk', () async {
       final preview = await h.service.resolve(
@@ -827,7 +830,9 @@ void main() {
       // A year is an archive to browse in Explore, not something to keep.
       expect(
         await failureOf(
-          () => h.service.resolve('https://www.dhammatalks.org/audio/evening/2025/'),
+          () => h.service.resolve(
+            'https://www.dhammatalks.org/audio/evening/2025/',
+          ),
         ),
         ImportFailureReason.notFound,
       );
