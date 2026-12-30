@@ -276,11 +276,18 @@ class LibraryStore {
   Future<List<SavedPlace>> savedPlaces({int? limit}) async {
     await _ready();
     return [
-      for (final row in await db.recentPositions(limit: limit))
+      for (final (row, origin) in await db.recentPositions(limit: limit))
         SavedPlace(
           trackId: row.trackId,
           point: _resume(row),
           updatedAt: row.updatedAt,
+          openedFrom: origin == null
+              ? null
+              : (
+                  courseId: origin.courseId,
+                  trackId: row.trackId,
+                  ordinal: origin.ordinal,
+                ),
         ),
     ];
   }
@@ -319,6 +326,27 @@ class LibraryStore {
     await _ready();
     await db.clearPosition(trackId);
     positionsRevision.value++;
+  }
+
+  /// Persist a row toggle or all the repeats of a course in one transaction.
+  /// A stale page must roll its optimistic toggle back after removal.
+  Future<bool> setOccurrencesCompleted(
+    List<PlaylistOccurrence> rows, {
+    required bool completed,
+  }) async {
+    if (rows.isEmpty) return true;
+    await _ready();
+    return db.transaction(() async {
+      final courseId = rows.first.courseId;
+      if ((await db.entryById(courseId))?.kind != LibraryKind.course.name) {
+        return false;
+      }
+      for (final row in rows) {
+        if (row.courseId != courseId) throw ArgumentError.value(row);
+        await db.setOccurrenceCompleted(row, completed: completed);
+      }
+      return true;
+    });
   }
 
   // ------------------------------------------------------- session context

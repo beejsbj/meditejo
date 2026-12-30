@@ -53,7 +53,14 @@ void main() {
       body: PackPlayButton(
         pack: pack,
         onStartSession:
-            (c, r, {required trackId, required path, courseId}) async {},
+            (
+              c,
+              r, {
+              required trackId,
+              required path,
+              courseId,
+              int occurrenceOrdinal = 0,
+            }) async {},
       ),
     ),
     overrides: [

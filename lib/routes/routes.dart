@@ -63,6 +63,7 @@ Future<void> handleNavigation(
   String? sourceRouteName,
   String? timerSource,
   String? courseId,
+  int occurrenceOrdinal = 0,
   bool fromStart = false,
 }) async {
   final values = ids.whereType<String>().where((id) => id.isNotEmpty).toList();
@@ -127,7 +128,12 @@ Future<void> handleNavigation(
               context,
               listen: false,
             ).read(libraryStoreProvider);
-      await noteSessionOrigin(store, values.first, courseId);
+      await noteSessionOrigin(
+        store,
+        values.first,
+        courseId,
+        occurrenceOrdinal: occurrenceOrdinal,
+      );
       if (!context.mounted) return;
     }
     timer = values.first == kLegacyTimerTrackId;
@@ -135,6 +141,8 @@ Future<void> handleNavigation(
         ? null
         : TrackView(
             trackId: values.first,
+            occurrenceCourseId: courseId,
+            occurrenceOrdinal: occurrenceOrdinal,
             fromStart: fromStart,
             // The page it opens over (a course's), so its course line can
             // go back to it rather than open it again.

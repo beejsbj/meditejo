@@ -8,6 +8,7 @@ import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/services/home/continue_rules.dart';
 import 'package:medito/services/home/next_session.dart';
 import 'package:medito/services/library/library_models.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
 import 'package:medito/utils/logger.dart';
 
 /// What Home offers to carry on with: the first three things in progress,
@@ -71,30 +72,44 @@ Future<List<ContinueItem>> _readContinue(
     for (final place in await store.savedPlaces()) place.trackId: place,
   };
   if (!ref.mounted) return const [];
-  final partial = {
-    for (final place in places.values) place.trackId: place.updatedAt,
-  };
+  final hasPlaylist = [
+    ...entryById.keys,
+    ...pinned,
+  ].any((id) => id.startsWith('yt-playlist-'));
+  final repeats = hasPlaylist
+      ? await ref.watch(completedOccurrencesProvider.future)
+      : const <PlaylistOccurrence>{};
+  if (!ref.mounted) return const [];
 
   // The same rule as the course page's play button. A shelf has no next
   // session: it is picked from, never followed.
   NextSession? nextIn(PackModel pack) => pack.isShelf
       ? null
-      : nextSessionFor(pack, partial: partial, completedIds: checked);
+      : nextSessionFor(
+          pack,
+          partial: places,
+          completedIds: checked,
+          completedRepeats: repeats,
+        );
 
-  int? numberIn(PackModel? pack, String trackId) {
+  int? numberIn(PackModel? pack, String trackId, int ordinal) {
     if (pack == null || pack.isShelf) return null;
-    final index = pack.playableTracks.indexWhere((i) => i.id == trackId);
+    final index = pack.playableTracks.indexWhere(
+      (i) => i.id == trackId && i.occurrenceOrdinal == ordinal,
+    );
     return index < 0 ? null : index + 1;
   }
 
-  int doneIn(PackModel pack) =>
-      pack.playableTracks.where((i) => checked.contains(i.id)).length;
+  int doneIn(PackModel pack) => pack.playableTracks
+      .where((i) => i.occurrenceIn(pack.id).isChecked(checked, repeats))
+      .length;
 
   ContinueItem fromItem(PackModel pack, NextSession next, LibraryEntry? entry) {
     final item = next.item;
-    final place = places[item.id];
+    final place = next.isPartway ? places[item.id] : null;
     return ContinueItem(
       trackId: item.id,
+      occurrenceOrdinal: item.occurrenceOrdinal,
       path: item.path,
       title: item.title,
       subtitle: item.subtitle ?? '',
@@ -108,9 +123,9 @@ Future<List<ContinueItem>> _readContinue(
       courseTitle: entry?.displayTitle ?? pack.title,
       coverUrl: item.coverUrl ?? pack.coverUrl ?? '',
       resume: place?.point,
-      sessionNumber: numberIn(pack, item.id),
+      sessionNumber: numberIn(pack, item.id, item.occurrenceOrdinal),
       sessionTotal: pack.playableTracks.length,
-      completedSessions: doneIn(pack),
+      completedSessions: next.completedCount,
     );
   }
 
@@ -119,16 +134,27 @@ Future<List<ContinueItem>> _readContinue(
 
   // Sessions left partway.
   for (final place in places.values) {
-    if (checked.contains(place.trackId)) continue;
+    final origin = place.openedFrom;
+    final finished =
+        origin?.isChecked(checked, repeats) ?? checked.contains(place.trackId);
+    if (finished) continue;
     try {
       final track = await router.track(place.trackId);
       // A session in several courses counts towards the one it was opened
       // from, while that course still lists it; else its source's course.
-      final opened = await store.sessionContext(place.trackId);
-      final openedPack = opened == null ? null : await packOf(opened);
+      final openedPack = origin == null ? null : await packOf(origin.courseId);
       final inOpened =
-          openedPack?.items.any((i) => i.id == place.trackId) ?? false;
-      final parentId = inOpened ? opened : await router.parentOf(place.trackId);
+          openedPack?.playableTracks.any(
+            (i) => i.occurrenceIn(openedPack.id) == origin,
+          ) ??
+          false;
+      // Refresh may have removed this repeat. Do not turn its position
+      // into a resume of the first copy.
+      if (!inOpened && (origin?.ordinal ?? 0) > 0) continue;
+      final ordinal = origin?.ordinal ?? 0;
+      final parentId = inOpened
+          ? origin!.courseId
+          : await router.parentOf(place.trackId);
       final parent = parentId == null ? null : entryById[parentId];
       final own = entryById[place.trackId];
       // The course it is shown under ranks it, as its cues are scoped.
@@ -146,6 +172,7 @@ Future<List<ContinueItem>> _readContinue(
       candidates.add(
         ContinueItem(
           trackId: place.trackId,
+          occurrenceOrdinal: ordinal,
           path: '/tracks/${place.trackId}',
           title: own?.displayTitle ?? track.title,
           subtitle: track.subtitle ?? '',
@@ -157,7 +184,7 @@ Future<List<ContinueItem>> _readContinue(
               ? track.coverUrl
               : (pack?.coverUrl ?? ''),
           resume: place.point,
-          sessionNumber: numberIn(pack, place.trackId),
+          sessionNumber: numberIn(pack, place.trackId, ordinal),
           sessionTotal: pack == null || pack.isShelf
               ? null
               : pack.playableTracks.length,
@@ -178,10 +205,15 @@ Future<List<ContinueItem>> _readContinue(
     if (!ref.mounted) return const [];
     if (pack == null) continue;
     final next = nextIn(pack);
-    if (doneIn(pack) == 0 || next == null) continue;
+    if (next == null || next.completedCount == 0) continue;
     // A session in several courses, left partway after opening it from
     // another, is already offered there: not twice.
-    if (candidates.any((c) => c.trackId == next.item.id)) continue;
+    if (next.item.occurrenceOrdinal == 0 &&
+        candidates.any(
+          (c) => c.trackId == next.item.id && c.occurrenceOrdinal == 0,
+        )) {
+      continue;
+    }
     candidates.add(fromItem(pack, next, entry));
   }
 

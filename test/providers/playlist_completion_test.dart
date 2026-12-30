@@ -1,0 +1,289 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:medito/constants/types/type_constants.dart';
+import 'package:medito/models/local_all_stats.dart';
+import 'package:medito/models/pack/pack_model.dart';
+import 'package:medito/models/track/track.dart';
+import 'package:medito/providers/home/continue_provider.dart';
+import 'package:medito/providers/library/library_providers.dart';
+import 'package:medito/providers/library/session_origin.dart';
+import 'package:medito/providers/pack/pack_provider.dart';
+import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
+import 'package:medito/providers/stats_provider.dart';
+import 'package:medito/services/content/content_source.dart';
+import 'package:medito/services/library/library_models.dart';
+import 'package:medito/services/library/library_store.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
+import 'package:medito/utils/stats_manager.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../helpers/library_fixtures.dart';
+
+const _id = 'yt-playlist-one';
+const _other = 'yt-playlist-two';
+const _a = 'yt-video-a';
+const _b = 'yt-video-b';
+const _repeat = (courseId: _id, trackId: _a, ordinal: 1);
+const _ids = [_a, _b, _a];
+
+class _Router extends ContentRouter {
+  @override
+  Future<Track> track(String id) async => Track(
+    id: id,
+    title: id,
+    description: '',
+    coverUrl: '',
+    isPublished: true,
+    hasBackgroundSound: true,
+  );
+}
+
+class _Checks implements StatsManager {
+  final checked = <String>{_a, _b};
+  final batches = <List<String>>[];
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<void> setTracksChecked(
+    List<String> ids, {
+    required bool checked,
+  }) async {
+    batches.add(ids);
+    checked ? this.checked.addAll(ids) : this.checked.removeAll(ids);
+  }
+
+  @override
+  Future<void> removeTrackChecked(String trackId) async =>
+      checked.remove(trackId);
+
+  @override
+  Future<void> addTrackChecked(String? id) async => checked.add(id!);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Stats extends StatsNotifier {
+  _Stats(this.checks);
+
+  final _Checks checks;
+
+  LocalAllStats get snapshot =>
+      LocalAllStats.empty().copyWith(tracksChecked: checks.checked.toList());
+
+  @override
+  Future<LocalAllStats> build() async => snapshot;
+
+  @override
+  Future<void> refreshFromLocal() async => state = AsyncData(snapshot);
+}
+
+void main() {
+  late ProviderContainer container;
+  late LibraryStore store;
+  late _Checks checks;
+  final provider = packProvider(packId: _id);
+  final pack = PackModel(
+    id: _id,
+    title: 'Series',
+    items: [
+      for (final row in playlistOccurrences(_id, _ids))
+        PackItemsModel(
+          id: row.trackId,
+          type: TypeConstants.track,
+          path: '/tracks/${row.trackId}',
+          title: row.trackId,
+          occurrenceOrdinal: row.ordinal,
+        ),
+    ],
+  );
+
+  setUp(() async {
+    store = LibraryStore(memoryLibraryDb());
+    await store.add(
+      const LibraryDraft(
+        sourceId: _id,
+        kind: LibraryKind.course,
+        title: 'Series',
+      ),
+    );
+    checks = _Checks();
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        libraryStoreProvider.overrideWithValue(store),
+        libraryContentRouterProvider.overrideWithValue(_Router()),
+        statsManagerProvider.overrideWithValue(checks),
+        statsProvider.overrideWith(() => _Stats(checks)),
+        packDataProvider(packId: _id).overrideWith((ref) async => pack),
+        packTrackIdsProvider.overrideWith(
+          (ref) async => const {_id: _ids, _other: _ids},
+        ),
+      ],
+    );
+    container.listen(provider, (_, _) {});
+    container.listen(continueItemsProvider, (_, _) {});
+    await container.read(statsProvider.future);
+    await container.read(packDataProvider(packId: _id).future);
+    await container.read(packTrackIdsProvider.future);
+    await container.read(completedOccurrencesProvider.future);
+    await container.read(continueItemsProvider.future);
+  });
+
+  tearDown(() async {
+    container.dispose();
+    store.dispose();
+    await store.db.close();
+  });
+
+  Future<void> waitForRepeat(bool checked) async {
+    final ready = Completer<void>();
+    final sub = container.listen(completedOccurrencesProvider, (_, next) {
+      if (!ready.isCompleted && next.value?.contains(_repeat) == checked) {
+        ready.complete();
+      }
+    }, fireImmediately: true);
+    try {
+      await ready.future.timeout(const Duration(seconds: 3));
+      await container.pump();
+    } finally {
+      sub.close();
+    }
+  }
+
+  List<bool?> ticks() => container
+      .read(provider)
+      .requireValue
+      .items
+      .map((i) => i.isCompleted)
+      .toList();
+
+  test(
+    'A/B/A keeps row three in Continue until its playback credit arrives',
+    () async {
+      expect(ticks(), [true, true, false]);
+      expect(container.read(libraryProgressProvider)[_id], (done: 2, total: 3));
+      expect(container.read(completedPackIdsProvider), isEmpty);
+      final next = (await container.read(continueItemsProvider.future)).single;
+      expect(next.trackId, _a);
+      expect(next.occurrenceOrdinal, 1);
+      expect(next.sessionNumber, 3);
+      expect(next.completedSessions, 2);
+
+      // Playback writes through the database without using the UI notifier.
+      await store.db.setOccurrenceCompleted(_repeat, completed: true);
+      await waitForRepeat(true);
+      expect(ticks(), [true, true, true]);
+      expect(container.read(completedPackIdsProvider), {_id});
+      final progress = container.read(libraryProgressProvider);
+      expect(progress[_id], (done: 3, total: 3));
+      expect(progress[_other], (done: 2, total: 3));
+      expect(await container.read(continueItemsProvider.future), isEmpty);
+    },
+  );
+
+  test(
+    'manual changes in either direction never toggle the other copy',
+    () async {
+      final page = container.read(provider.notifier);
+      expect(
+        await page.setIsComplete(
+          trackId: _a,
+          occurrenceOrdinal: 1,
+          complete: true,
+        ),
+        isTrue,
+      );
+      await waitForRepeat(true);
+      expect(await page.setIsComplete(trackId: _a, complete: false), isTrue);
+      expect(ticks(), [false, true, true]);
+      expect(checks.checked, {_b});
+      expect(
+        (await container.read(
+          continueItemsProvider.future,
+        )).single.sessionNumber,
+        1,
+      );
+
+      expect(
+        await page.setIsComplete(
+          trackId: _a,
+          occurrenceOrdinal: 1,
+          complete: false,
+        ),
+        isTrue,
+      );
+      await waitForRepeat(false);
+      expect(ticks(), [false, true, false]);
+      expect(await page.setIsComplete(trackId: _a, complete: true), isTrue);
+      expect(ticks(), [true, true, false]);
+    },
+  );
+
+  test('mark all writes shared IDs once and updates the later rows', () async {
+    final page = container.read(provider.notifier);
+    await page.markAll(complete: true);
+    await waitForRepeat(true);
+    expect(ticks(), [true, true, true]);
+    await page.markAll(complete: false);
+    await waitForRepeat(false);
+    expect(ticks(), [false, false, false]);
+    expect(checks.batches, [
+      [_a, _b],
+      [_a, _b],
+    ]);
+  });
+
+  test(
+    'a live page follows removal and Undo and rejects a stale toggle',
+    () async {
+      final page = container.read(provider.notifier);
+      await page.setIsComplete(
+        trackId: _a,
+        occurrenceOrdinal: 1,
+        complete: true,
+      );
+      await waitForRepeat(true);
+      final undo = (await store.removePlaylistWithUndo(_id))!;
+      await waitForRepeat(false);
+      expect(ticks(), [true, true, false]);
+      expect(
+        await page.setIsComplete(
+          trackId: _a,
+          occurrenceOrdinal: 1,
+          complete: true,
+        ),
+        isFalse,
+      );
+      await undo();
+      await waitForRepeat(true);
+      expect(ticks(), [true, true, true]);
+      expect(container.read(completedPackIdsProvider), {_id});
+    },
+  );
+
+  test(
+    'a partly heard repeat resumes as row three after checking row one',
+    () async {
+      await noteSessionOrigin(store, _a, _id, occurrenceOrdinal: 1);
+      await store.savePosition(_a, 20000, 120000);
+      final place = (await container.read(partialPlacesProvider.future))[_a]!;
+      expect(place.openedFrom, _repeat);
+      final item = (await container.read(continueItemsProvider.future)).single;
+      expect(item.resume?.positionMs, 20000);
+      expect(item.occurrenceOrdinal, 1);
+      expect(item.sessionNumber, 3);
+      await noteSessionOrigin(store, _a, _id);
+      await store.savePosition(_a, 22000, 120000);
+      final last = (await container.read(continueItemsProvider.future)).single;
+      expect(last.sessionNumber, 3);
+      expect(last.resume, isNull);
+    },
+  );
+}

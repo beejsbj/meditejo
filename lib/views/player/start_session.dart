@@ -36,13 +36,19 @@ Future<void> startSession(
   required String trackId,
   required String path,
   String? courseId,
+  int occurrenceOrdinal = 0,
 
   /// Play from the beginning: the saved place is forgotten right before the
   /// player is prepared, after the last wait, so a session that never starts
   /// (offline) keeps it.
   bool fromStart = false,
 }) async {
-  await noteSessionOrigin(ref.read(libraryStoreProvider), trackId, courseId);
+  await noteSessionOrigin(
+    ref.read(libraryStoreProvider),
+    trackId,
+    courseId,
+    occurrenceOrdinal: occurrenceOrdinal,
+  );
   if (!context.mounted) return;
   final guideName = ref.read(guideNamePreferenceProvider);
   final preferredDuration = ref.read(durationPreferenceProvider);
@@ -65,6 +71,7 @@ Future<void> startSession(
         context,
         ref: ref,
         courseId: courseId,
+        occurrenceOrdinal: occurrenceOrdinal,
         fromStart: fromStart,
       );
       return;
@@ -80,6 +87,8 @@ Future<void> startSession(
       track,
       selection.voice,
       selection.file,
+      occurrenceCourseId: courseId,
+      occurrenceOrdinal: occurrenceOrdinal,
     );
     if (!context.mounted) return;
     final player = ref.read(playerProvider.notifier);

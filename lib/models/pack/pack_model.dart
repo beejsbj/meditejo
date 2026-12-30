@@ -1,6 +1,7 @@
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:medito/models/attribution/source_attribution.dart';
 import 'package:medito/constants/types/type_constants.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
 
 part 'pack_model.freezed.dart';
 part 'pack_model.g.dart';
@@ -89,7 +90,14 @@ abstract class PackTeacher with _$PackTeacher {
       _$PackTeacherFromJson(json);
 }
 
+extension PackItemOccurrence on PackItemsModel {
+  PlaylistOccurrence occurrenceIn(String courseId) =>
+      (courseId: courseId, trackId: id, ordinal: occurrenceOrdinal);
+}
+
 extension PackPlayableTracks on PackModel {
+  bool get hasRepeats => items.any((item) => item.occurrenceOrdinal > 0);
+
   /// The sessions that can be played, in order: not sub-packs or links, and
   /// not sessions a personal course lists whose source has lost them.
   /// Progress ("3 of 7") and the play button count these.

@@ -634,12 +634,26 @@ class LibraryDatabase extends _$LibraryDatabase {
     playbackPositions,
   )..where((p) => p.trackId.equals(trackId))).getSingleOrNull();
 
-  /// Every saved place, most recently moved first.
-  Future<List<PlaybackPositionRow>> recentPositions({int? limit}) {
-    final query = select(playbackPositions)
-      ..orderBy([(p) => OrderingTerm.desc(p.updatedAt)]);
+  /// Resume still has one position per recording. Its opened row tells
+  /// Continue which copy to offer, even when the first is already checked.
+  Future<List<(PlaybackPositionRow, SessionContextRow?)>> recentPositions({
+    int? limit,
+  }) {
+    final query = select(playbackPositions).join([
+      leftOuterJoin(
+        sessionContexts,
+        sessionContexts.trackId.equalsExp(playbackPositions.trackId),
+      ),
+    ])..orderBy([OrderingTerm.desc(playbackPositions.updatedAt)]);
     if (limit != null) query.limit(limit);
-    return query.get();
+    return query
+        .map(
+          (row) => (
+            row.readTable(playbackPositions),
+            row.readTableOrNull(sessionContexts),
+          ),
+        )
+        .get();
   }
 
   Future<List<PlaybackPositionRow>> positionsOf(Iterable<String> trackIds) =>
@@ -767,6 +781,20 @@ class LibraryDatabase extends _$LibraryDatabase {
         (courseId: row.courseId, trackId: row.trackId, ordinal: row.ordinal),
     };
   }
+
+  /// One live set for every reader, including changes from playback,
+  /// removal and Undo. Only later copies have rows here.
+  Stream<Set<PlaylistOccurrence>> watchCompletedOccurrences() =>
+      select(occurrenceCompletions).watch().map(
+        (rows) => {
+          for (final row in rows)
+            (
+              courseId: row.courseId,
+              trackId: row.trackId,
+              ordinal: row.ordinal,
+            ),
+        },
+      );
 
   /// A late write must not recreate progress after the playlist was removed.
   Future<void> setOccurrenceCompleted(

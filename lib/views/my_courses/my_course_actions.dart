@@ -203,6 +203,7 @@ class ContentActionsButton extends ConsumerWidget {
     this.title = '',
     this.fallback,
     this.inCourse,
+    this.occurrenceOrdinal = 0,
     this.teacherId,
     this.isComplete,
     this.onSetComplete,
@@ -217,8 +218,9 @@ class ContentActionsButton extends ConsumerWidget {
   /// Describes a session in case its source cannot be read when adding it.
   final MyItemDraft? fallback;
 
-  /// The personal course this row is listed in, if any.
+  /// The course and row selected for Play.
   final String? inCourse;
+  final int occurrenceOrdinal;
 
   /// The teacher's page, when the source has one; hides "Go to teacher"
   /// otherwise.
@@ -236,6 +238,7 @@ class ContentActionsButton extends ConsumerWidget {
     title: title,
     fallback: fallback,
     inCourse: inCourse,
+    occurrenceOrdinal: occurrenceOrdinal,
     teacherId: teacherId,
     isComplete: isComplete,
     onSetComplete: onSetComplete,
