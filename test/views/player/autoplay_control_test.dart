@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
@@ -42,22 +44,25 @@ class _Player extends PlayerProvider {
   void playing(String trackId) => state = _playing(trackId);
 }
 
-Override _pack(String id) => packDataProvider(packId: id).overrideWith(
-  (ref) async => PackModel(
-    id: id,
-    title: 'Practising the Jhānas',
-    items: [
-      _item('t1', 'Day 1: Settling the body'),
-      _item('t2', 'Day 2: Piti, and letting it build'),
-      _item('t3', 'Day 3: The second jhāna'),
-    ],
-  ),
-);
+Override _pack(String id, {Future<void>? reloading}) =>
+    packDataProvider(packId: id).overrideWith((ref) async {
+      if (!ref.isFirstBuild && reloading != null) await reloading;
+      return PackModel(
+        id: id,
+        title: 'Practising the Jhānas',
+        items: [
+          _item('t1', 'Day 1: Settling the body'),
+          _item('t2', 'Day 2: Piti, and letting it build'),
+          _item('t3', 'Day 3: The second jhāna'),
+        ],
+      );
+    });
 
 Future<ProviderContainer> _pump(
   WidgetTester tester, {
   String trackId = 't1',
   CueScope scope = _course,
+  Future<void>? reloading,
   Map<String, Object> prefsValues = const {},
 }) async {
   SharedPreferences.setMockInitialValues(prefsValues);
@@ -65,8 +70,7 @@ Future<ProviderContainer> _pump(
   final container = ProviderContainer(
     overrides: [
       sharedPreferencesProvider.overrideWithValue(prefs),
-      _pack('c1'),
-      _pack(_playlistId),
+      if (scope.courseId case final id?) _pack(id, reloading: reloading),
       playerProvider.overrideWith(() => _Player(trackId)),
     ],
   );
@@ -188,6 +192,36 @@ void main() {
     expect(find.text('Up next: Day 3: The second jhāna'), findsOne);
     expect(find.textContaining('Day 2'), findsNothing);
   });
+
+  for (final (id, asReload, visible) in const [
+    ('c1', true, true),
+    ('lib-course-a', false, true),
+    ('lib-course-a', true, false),
+  ]) {
+    testWidgets('Up next for $id during refresh with asReload=$asReload', (
+      tester,
+    ) async {
+      final gate = Completer<void>();
+      final container = await _pump(
+        tester,
+        scope: CueScope(CueKind.practice, courseId: id),
+        reloading: gate.future,
+      );
+      await _open(tester);
+      final next = find.byKey(const ValueKey('autoplay_up_next'));
+      expect(next, findsOneWidget);
+
+      final pack = packDataProvider(packId: id);
+      container.invalidate(pack, asReload: asReload);
+      await tester.pumpAndSettle();
+      expect(container.read(pack).isLoading, isTrue);
+      expect(next, visible ? findsOneWidget : findsNothing);
+
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(next, findsOneWidget);
+    });
+  }
 
   testWidgets('settings stored by the old Flow section show here', (
     tester,

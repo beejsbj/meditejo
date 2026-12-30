@@ -664,6 +664,7 @@ class ImportService {
     ImportChoice choice,
   ) async {
     await lib.storeFeed(
+      explicitImport: true,
       courseId: preview.entryId,
       feedUrl: preview.feedUrl!,
       feed: preview.feed!,

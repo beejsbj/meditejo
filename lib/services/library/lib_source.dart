@@ -28,10 +28,18 @@ import 'package:path/path.dart' as p;
 /// copied into app storage.
 class LibSource
     implements ContentSource, SavableContentSource, ParentedContentSource {
-  LibSource({required this.db, required this.library});
+  LibSource({
+    required this.db,
+    required this.library,
+    this.onCourseAvailabilityChanged,
+  });
 
   final LibraryDatabase db;
   final LibraryStore library;
+
+  /// A deleted course, or a newly stored feed whose URL may have been
+  /// imported before. Either can change the answer to a cached pack lookup.
+  final void Function(String id)? onCourseAvailabilityChanged;
 
   final _removals = StreamController<List<String>>.broadcast();
 
@@ -320,6 +328,7 @@ class LibSource
         await library.remove(child);
       }
       paths.addAll(await db.deleteCourse(id));
+      onCourseAvailabilityChanged?.call(id);
       removed.addAll(children);
       deleted.add(id);
     } else if (isLibTrackId(id)) {
@@ -353,6 +362,7 @@ class LibSource
     required String courseId,
     required String feedUrl,
     required ParsedFeed feed,
+    bool explicitImport = false,
     String episodeOrder = 'oldest',
     String? etag,
     String? lastModified,
@@ -396,6 +406,13 @@ class LibSource
     await _renumber(courseId, {
       for (final e in feed.episodes) libEpisodeId(feedUrl, e.guid): e.ordinal,
     });
+    // A feed keeps its ID across deletion and reimport. Wait for all its
+    // sessions before clearing a cached "unavailable" result.
+    // A failed import can already have written the course row. The next
+    // explicit import must still publish once all episodes are present.
+    if (explicitImport || existing == null) {
+      onCourseAvailabilityChanged?.call(courseId);
+    }
     return added;
   }
 
