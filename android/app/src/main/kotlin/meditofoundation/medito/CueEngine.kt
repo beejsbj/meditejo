@@ -667,7 +667,6 @@ internal class CueEngine(
     /** Session time at which the session ends, or null when it has no known end. */
     private fun remainingEndMs(
         speed: Double,
-        atMs: Double = sessionMs,
         position: Long = primary.currentPosition,
     ): Double? {
         val cfg = config ?: return null
@@ -678,7 +677,7 @@ internal class CueEngine(
         val remaining = CueMath.remainingSessionMs(
             position, duration, speed, after.coerceAtLeast(0), endless, extensionLeftMs(),
         ) ?: return null
-        return atMs + remaining
+        return sessionMs + remaining
     }
 
     private fun armAll(atMs: Double, fresh: Boolean) {
@@ -778,9 +777,10 @@ internal class CueEngine(
         // Read the live clock without advancing the next tick's baseline.
         if (phase != Phase.PLAYING || !primary.isPlaying) return
         val speed = primary.playbackParameters.speed.toDouble()
-        val position = primary.currentPosition
-        val now = CueMath.advance(sessionMs, lastPositionMs, position, speed)
-        val end = remainingEndMs(speed, now, position)
+        // Duration, queue and repeat reads can consume the last millisecond.
+        // Compute the end at the tick baseline and sample position last.
+        val end = remainingEndMs(speed, lastPositionMs)
+        val now = CueMath.advance(sessionMs, lastPositionMs, primary.currentPosition, speed)
         if (!CueMath.spokenAllowed(due, now, end)) return
         val started = sounds.play(line, cfg.spokenVolume, allowDeferred = false)
         val loading = !started && sounds.isLoading(line)
