@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -17,6 +18,7 @@ class _Reminders implements ReminderProvider {
   List<ScheduledReminder> items = [];
   final issued = <int>[];
   final cancelled = <int>[];
+  int? failCancel;
   int? failOnce;
   int? failAlways;
   int schedules = 0;
@@ -40,6 +42,7 @@ class _Reminders implements ReminderProvider {
   @override
   Future<void> cancelReminder(int id) async {
     cancelled.add(id);
+    if (id == failCancel) throw StateError('interrupted cancellation');
     items.removeWhere((old) => old.id == id);
   }
 
@@ -391,6 +394,64 @@ void main() {
         reminders: reminders,
         clock: () => now,
       ).retryPendingSeries();
+    }
+
+    test('disable retries a failed cancellation on launch', () async {
+      await service.enableAt(selected);
+      reminders.failCancel = reminderSeriesBaseId + 3;
+      await service.disable();
+      expect(reminders.items, hasLength(1));
+      await relaunch(service.clock());
+      expect(reminders.items, hasLength(1));
+      reminders.failCancel = null;
+      await relaunch(service.clock());
+      expect(reminders.items, isEmpty);
+      reminders.cancelled.clear();
+      await relaunch(service.clock());
+      expect(reminders.cancelled, isEmpty);
+    });
+
+    for (final rewind in [false, true]) {
+      test(
+        'interrupted change repairs equal first dates (rewind: $rewind)',
+        () async {
+          // New York spring gap. The first 02:30 can be the same instant
+          // as 03:30. Keep that collision reproducible in non-DST zones too.
+          await service.enableAt(selected);
+          final old = reminders..stopAfter = 0;
+          old.issued.clear();
+          final change = service.enableAt(const TimeOfDay(hour: 3, minute: 30));
+          await old.interrupted.future;
+          try {
+            final now = service.clock().subtract(
+              Duration(minutes: rewind ? 1 : 0),
+            );
+            final first = DateTime(2026, 3, 8, 3, 30).millisecondsSinceEpoch;
+            reminders = _Reminders();
+            for (final item in old.items) {
+              final tag = jsonDecode(item.payload) as Map<String, dynamic>;
+              tag['firstAlarm'] = first;
+              reminders.items.add(
+                ScheduledReminder(
+                  id: item.id,
+                  scheduledDate: item.scheduledDate,
+                  title: item.title,
+                  body: item.body,
+                  payload: jsonEncode(tag),
+                ),
+              );
+            }
+            await relaunch(now);
+            checkSeries(3, 30);
+            reminders.issued.clear();
+            await relaunch(service.clock());
+            expect(reminders.issued, isEmpty);
+          } finally {
+            old.release.complete();
+            await change;
+          }
+        },
+      );
     }
 
     test(

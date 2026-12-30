@@ -30,8 +30,10 @@ class _ReminderPlan {
 
 const _pendingSeries = SharedPreferenceConstants.reminderSeriesPending;
 
-String _calendar(int first, DateTime now) => jsonEncode({
-  'firstAlarm': first,
+String _calendar(ReminderSeries series, DateTime now) => jsonEncode({
+  'firstAlarm': series.onDay(1).millisecondsSinceEpoch,
+  // Two local times can normalize to one first instant in a spring gap.
+  'minuteOfDay': series.hour * 60 + series.minute,
   'scheduledAt': now.millisecondsSinceEpoch,
 });
 
@@ -43,11 +45,15 @@ Future<void> _retainSeries(SharedPreferences prefs, String payload) async {
 
 // A restarted series can use the same IDs for later dates. Keep the
 // first and scheduling times locally, without the listening receipt.
-int? _firstAlarm(String? payload, {DateTime? by}) {
+int? _firstAlarm(String? payload, {DateTime? by, ReminderSeries? series}) {
   try {
     if (payload == null) return null;
     final data = jsonDecode(payload);
     if (data case {'firstAlarm': final int ms}) {
+      if (series != null &&
+          data['minuteOfDay'] != series.hour * 60 + series.minute) {
+        return null;
+      }
       if (data case {'scheduledAt': final int at}) {
         if (by != null && at > by.millisecondsSinceEpoch) return null;
       }
@@ -193,10 +199,7 @@ class DailyRemindersService {
         SharedPreferenceConstants.reminderChosenAt,
         now.millisecondsSinceEpoch,
       ),
-      _retainSeries(
-        prefs,
-        _calendar(series.onDay(1).millisecondsSinceEpoch, now),
-      ),
+      _retainSeries(prefs, _calendar(series, now)),
     ]);
     if (generation != _generation) return series.onDay(1);
     onChoiceSaved?.call();
@@ -213,11 +216,26 @@ class DailyRemindersService {
     _desired = null;
     await Future.wait<void>([
       prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, false),
-      prefs.remove(_pendingSeries),
+      _retainSeries(prefs, 'off'),
     ]);
     if (generation != _generation) return;
     onChoiceSaved?.call();
-    await _writeSeries(reminders);
+    await _cancelPending(prefs, reminders);
+  }
+}
+
+// Disable uses the same durable work slot as scheduling. A failed
+// cancellation must survive process death without reviving the old time.
+Future<void> _cancelPending(
+  SharedPreferences prefs,
+  ReminderProvider reminders,
+) async {
+  final generation = _generation;
+  _desired = null;
+  var complete = true;
+  await _writeSeries(reminders, null, () => complete = false);
+  if (complete && generation == _generation && _desired == null) {
+    await prefs.remove(_pendingSeries);
   }
 }
 
@@ -277,7 +295,7 @@ class DailyRemindersScheduler {
     final first = series.onDay(1).millisecondsSinceEpoch;
     final payload = firstOnly
         ? installed![reminderSeriesBaseId]!
-        : _calendar(first, now);
+        : _calendar(series, now);
     for (var i = 0; i < reminderSeriesCount; i++) {
       final when = series.onDay(i + 1);
       final tzWhen = tz.TZDateTime.from(when, tz.local);
@@ -344,7 +362,8 @@ class DailyRemindersScheduler {
         final prior = installed[item.id];
         if ((!installed.containsKey(item.id) &&
                 item.scheduledDate.isAfter(now)) ||
-            (installed.containsKey(item.id) && _firstAlarm(prior) != first)) {
+            (installed.containsKey(item.id) &&
+                _firstAlarm(prior, series: series) != first)) {
           repair.add(index);
         }
       }
@@ -354,7 +373,12 @@ class DailyRemindersScheduler {
       // No installed tag may survive until launch. Keep the intended first
       // alarm before dispatch, including a restart after the first date passed.
       if (!firstOnly &&
-          _firstAlarm(prefs.getString(_pendingSeries), by: now) != first) {
+          _firstAlarm(
+                prefs.getString(_pendingSeries),
+                by: now,
+                series: series,
+              ) !=
+              first) {
         await _retainSeries(prefs, payload);
         if (generation != _generation || !identical(plan, _desired)) {
           return series.onDay(1);
@@ -379,23 +403,30 @@ class DailyRemindersScheduler {
   Future<void> retryPendingSeries({AppLocalizations? l10n}) async {
     final payload = prefs.getString(_pendingSeries);
     if (payload == null) return;
+    if (prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
+        false) {
+      await _cancelPending(prefs, reminders);
+      return;
+    }
     final now = clock();
-    final first = _firstAlarm(payload, by: now);
     final hour = prefs.getInt(SharedPreferenceConstants.savedHours);
     final minute = prefs.getInt(SharedPreferenceConstants.savedMinutes);
-    if (first == null ||
-        hour == null ||
-        minute == null ||
-        prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
-            false) {
+    if (hour == null || minute == null) {
       await prefs.remove(_pendingSeries);
       return;
     }
-    final series = ReminderSeries.withFirst(
-      DateTime.fromMillisecondsSinceEpoch(first),
-      hour,
-      minute,
-    );
+    // A rewind invalidates the anchor, not the user's saved choice.
+    final first = _firstAlarm(payload, by: now);
+    var series = first == null
+        ? ReminderSeries.next(now, hour, minute)
+        : ReminderSeries.withFirst(
+            DateTime.fromMillisecondsSinceEpoch(first),
+            hour,
+            minute,
+          );
+    if (first != null && _firstAlarm(payload, series: series) == null) {
+      series = ReminderSeries.next(now, hour, minute);
+    }
     if (!series.onDay(30).isAfter(now)) {
       await prefs.remove(_pendingSeries);
       return;
