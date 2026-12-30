@@ -337,7 +337,9 @@ class LibraryStore {
 
   /// Persist a row toggle or all the repeats of a course in one transaction.
   /// A stale page must roll its optimistic toggle back after removal.
-  /// Mark all uses [beforeCommit] to save the shared checks. If that
+  /// Include first copies in the validation snapshot. Only the callback
+  /// writes these shared checks, so a refreshed playlist cannot cause an
+  /// open menu to mark an absent video across every course. If that
   /// fails, Drift discards the repeats without notifying the readers.
   Future<bool> setOccurrencesCompleted(
     List<PlaylistOccurrence> rows, {
@@ -348,14 +350,14 @@ class LibraryStore {
     await _ready();
     return db.transaction(() async {
       final courseId = rows.first.courseId;
-      if ((await db.entryById(courseId))?.kind != LibraryKind.course.name) {
+      final repeats = rows.where((row) => row.ordinal > 0).toList();
+      if (repeats.isNotEmpty &&
+          (await db.entryById(courseId))?.kind != LibraryKind.course.name) {
         return false;
       }
-      for (final row in rows) {
-        if (row.courseId != courseId) throw ArgumentError.value(row);
-      }
-      if (!await db.containsPlaylistRepeats(rows)) return false;
-      for (final row in rows) {
+      if (rows.length != repeats.length && beforeCommit == null) return false;
+      if (!await db.containsPlaylistRows(rows)) return false;
+      for (final row in repeats) {
         await db.setOccurrenceCompleted(row, completed: completed);
       }
       await beforeCommit?.call();

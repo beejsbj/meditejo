@@ -823,7 +823,7 @@ class LibraryDatabase extends _$LibraryDatabase {
 
   /// Use the persisted source order, even if TrackView or the cue scope
   /// still sees the old playlist. A/B has the same parent for A as A/B/A.
-  Future<bool> containsPlaylistRepeats(List<PlaylistOccurrence> rows) async {
+  Future<bool> containsPlaylistRows(List<PlaylistOccurrence> rows) async {
     if (rows.isEmpty) return true;
     final course = rows.first.courseId;
     if (!course.startsWith('yt-playlist-')) return false;
@@ -846,7 +846,7 @@ class LibraryDatabase extends _$LibraryDatabase {
     return rows.every(
       (key) =>
           key.courseId == course &&
-          key.ordinal > 0 &&
+          key.ordinal >= 0 &&
           key.ordinal < (counts[key.trackId] ?? 0),
     );
   }
@@ -855,7 +855,7 @@ class LibraryDatabase extends _$LibraryDatabase {
     PlaylistOccurrence key, {
     required String kind,
   }) => transaction(() async {
-    if (key.ordinal > 0 && !await containsPlaylistRepeats([key])) {
+    if (key.ordinal > 0 && !await containsPlaylistRows([key])) {
       return PlaylistReceipt.creditOnly(key.trackId);
     }
     final owner = await playlistOwner(key.courseId);
@@ -880,7 +880,7 @@ class LibraryDatabase extends _$LibraryDatabase {
     if (previous != null) return;
     // A refresh may have removed just this copy during playback. Consume
     // the receipt even then, so a replay cannot tick a later addition.
-    if (await containsPlaylistRepeats([key])) {
+    if (await containsPlaylistRows([key])) {
       await setOccurrenceCompleted(key, completed: true);
     }
     await into(occurrenceReceipts).insert(

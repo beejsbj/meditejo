@@ -172,10 +172,20 @@ class Pack extends _$Pack {
       await statsManager.initialize();
       if (!ref.mounted) return false;
 
-      if (complete) {
-        await statsManager.addTrackChecked(trackId);
+      Future<void> saveShared() => complete
+          ? statsManager.addTrackChecked(trackId)
+          : statsManager.removeTrackChecked(trackId);
+      if (packId.startsWith('yt-playlist-')) {
+        final saved = await ref
+            .read(libraryStoreProvider)
+            .setOccurrencesCompleted(
+              [(courseId: packId, trackId: trackId, ordinal: 0)],
+              completed: complete,
+              beforeCommit: saveShared,
+            );
+        if (!saved) return false;
       } else {
-        await statsManager.removeTrackChecked(trackId);
+        await saveShared();
       }
       if (!ref.mounted) return true;
 
@@ -201,17 +211,13 @@ class Pack extends _$Pack {
       for (final item in tracks)
         if (item.occurrenceOrdinal == 0) item.id,
     ];
-    final repeats = [
-      for (final item in tracks)
-        if (item.occurrenceOrdinal > 0) item.occurrenceIn(pack.id),
-    ];
     final statsManager = ref.read(statsManagerProvider);
     await statsManager.initialize();
     if (!ref.mounted) return;
 
     Future<void> saveShared() =>
         statsManager.setTracksChecked(trackIds, checked: complete);
-    if (repeats.isEmpty) {
+    if (!pack.id.startsWith('yt-playlist-')) {
       await saveShared();
     } else {
       // Run the shared write after the repeat statements but before their
@@ -219,11 +225,11 @@ class Pack extends _$Pack {
       final saved = await ref
           .read(libraryStoreProvider)
           .setOccurrencesCompleted(
-            repeats,
+            [for (final item in tracks) item.occurrenceIn(pack.id)],
             completed: complete,
             beforeCommit: trackIds.isEmpty ? null : saveShared,
           );
-      if (!saved) throw StateError('Playlist no longer in library');
+      if (!saved) throw StateError('Playlist changed before marking all');
     }
     if (!ref.mounted || trackIds.isEmpty) return;
 

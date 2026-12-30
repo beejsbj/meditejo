@@ -234,6 +234,34 @@ void main() {
     },
   );
 
+  for (final complete in [true, false]) {
+    test(
+      'a refresh replacing B rejects the entire old batch ($complete)',
+      () async {
+        if (complete) {
+          checks.checked.remove(_b);
+        } else {
+          await store.db.setOccurrenceCompleted(_repeat, completed: true);
+          await waitForRepeat(true);
+        }
+        await loadStats();
+        final page = container.read(provider.notifier);
+        await refresh('["a","c","a"]');
+        await expectLater(page.markAll(complete: complete), throwsStateError);
+        expect(
+          await page.setIsComplete(trackId: _b, complete: complete),
+          isFalse,
+        );
+        expect(checks.batches, isEmpty);
+        expect(checks.checked, complete ? {_a} : {_a, _b});
+        expect(
+          await store.completedOccurrences(_id),
+          complete ? <PlaylistOccurrence>{} : {_repeat},
+        );
+      },
+    );
+  }
+
   test('Mark all on a removed playlist leaves shared checks alone', () async {
     await loadStats();
     final page = container.read(provider.notifier);
