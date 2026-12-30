@@ -101,10 +101,16 @@ String? _xmlCharset(Uint8List data) {
   // The declaration is ASCII in all other supported encodings. Inspect
   // only the leading declaration, never encoding attributes in the body.
   final head = latin1.decoder.convert(data, 0, min(data.length, 1024));
-  return RegExp(
+  final label = RegExp(
     r'''^\s*<\?xml(?=\s)[^?>]*?\sencoding\s*=\s*(['"])([\w.-]+)\1''',
     caseSensitive: false,
   ).firstMatch(head)?.group(2)?.toLowerCase();
+  // An ASCII-readable declaration cannot itself be UTF-16 or UTF-32.
+  return switch (label) {
+    'utf-16' || 'utf-16le' || 'utf-16be' => null,
+    'utf-32' || 'utf-32le' || 'utf-32be' => null,
+    _ => label,
+  };
 }
 
 String _decodeWindows1252(Uint8List data) {

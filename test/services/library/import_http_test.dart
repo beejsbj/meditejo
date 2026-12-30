@@ -73,6 +73,25 @@ void main() {
     expect(decode(bytes, 'text/xml; charset=latin1'), xml);
   });
 
+  for (final label in [
+    'UTF-16',
+    'UTF-16LE',
+    'UTF-16BE',
+    'UTF-32',
+    'UTF-32LE',
+    'UTF-32BE',
+  ]) {
+    test('keeps UTF-8 when an ASCII XML declaration claims $label', () {
+      final xml =
+          '<?xml version="1.0" encoding="$label"?>'
+          '<rss><channel><title>Café 🌙</title></channel></rss>';
+      final text = decode(utf8.encode(xml));
+      expect(text, xml);
+      expect(looksLikeFeed(text), isTrue);
+      expect(parseFeed(text).title, 'Café 🌙');
+    });
+  }
+
   for (final endian in [Endian.big, Endian.little]) {
     final order = endian == Endian.little ? 'LE' : 'BE';
     test('decodes UTF-16$order with a BOM or explicit charset', () {
