@@ -233,10 +233,10 @@ Future<bool> _sessionReady(
   return pending;
 }
 
-// Keep cancel + schedule pairs together. Never make durable completion
-// acknowledgements or the iOS timer tail depend on a notification callback.
+// Observe the newest refresh for tests. A platform reply can be lost, so
+// neither new refreshes nor stats acknowledgements may wait on older work.
+// The per-ID writer reasserts the latest series if an old call returns.
 Future<void>? _reminderTail;
-int? _tailRevision;
 
 @visibleForTesting
 Future<void> get pendingCompletionReminders =>
@@ -248,22 +248,20 @@ void _scheduleLatestCompletion(
   int revision,
 ) {
   if (revision != DailyRemindersService.revision) return;
-  if (revision != _tailRevision) {
-    _tailRevision = revision;
-    _reminderTail = null;
-  }
-  final turn = pendingCompletionReminders
-      .then((_) async {
-        final stats = await manager.localAllStats;
+  final turn = manager.localAllStats
+      .then((stats) async {
         if (revision != DailyRemindersService.revision) return;
         final receipts = stats.completionReceipts.toSet();
         // Receipt tombstones prevent replay after deletion. Only a surviving
         // session can anchor the streak and score shown in the reminder.
+        // Ignore credits ahead of a corrected clock without deleting them.
+        final now = manager.currentDate.millisecondsSinceEpoch;
         var survives = false;
         int? latest;
         int? duration;
         for (final row in stats.audioCompleted ?? <LocalAudioCompleted>[]) {
           final end = row.creditTimeMs ?? row.timestamp;
+          if (end > now) continue;
           final elapsed = row.initialElapsedMs ?? row.realOrDurationMs;
           final key = jsonEncode(['completion', row.id, end]);
           if (key == trigger) survives = true;
@@ -286,8 +284,6 @@ void _scheduleLatestCompletion(
         // Deletion deliberately schedules from now. A duplicate of the
         // deleted receipt cannot replace that series with yesterday's.
         if (!survives || latest == null || duration == null) return;
-        // A wrong device date can put a deletion in the future.
-        final now = manager.currentDate.millisecondsSinceEpoch;
         final deleted = stats.lastSessionDeletionMs ?? 0;
         if (latest < deleted && deleted <= now) return;
         // A surviving older replay can arrive in the same batch as that

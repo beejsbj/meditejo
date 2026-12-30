@@ -294,13 +294,18 @@ void main() {
       final entered = Completer<void>();
       final release = Completer<void>();
       final health = <String>[];
+      final refreshed = Completer<void>();
       healthSyncOverride = (event) async {
         health.add(event[TypeConstants.trackIdKey] as String);
       };
       reminderReschedulerOverride =
           ({required int endMs, required int durationMs}) async {
-            if (!entered.isCompleted) entered.complete();
-            await release.future;
+            if (!entered.isCompleted) {
+              entered.complete();
+              await release.future;
+            } else {
+              refreshed.complete();
+            }
           };
       try {
         final first = handleStats(payload(id: 'first'));
@@ -311,6 +316,7 @@ void main() {
           ).timeout(const Duration(seconds: 3)),
           isTrue,
         );
+        await refreshed.future.timeout(const Duration(seconds: 3));
         expect(await first, isTrue);
         expect(health, contains('next'));
         expect((await manager.localAllStats).totalTracksCompleted, 2);
@@ -452,6 +458,9 @@ void main() {
       await pendingCompletionReminders;
       expect(anchors, afterDelete);
       final next = now.millisecondsSinceEpoch + 600000;
+      manager.setCurrentDateForTesting(
+        DateTime.fromMillisecondsSinceEpoch(next),
+      );
       expect(await handleStats(payload(end: next)), isTrue);
       await pendingCompletionReminders;
       expect(anchors.last, next);
@@ -541,6 +550,28 @@ void main() {
     },
   );
 
+  test(
+    'a surviving future credit cannot move reminders a year ahead',
+    () async {
+      await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+      final anchors = <int>[];
+      reminderReschedulerOverride =
+          ({required int endMs, required int durationMs}) async {
+            anchors.add(endMs);
+          };
+      addTearDown(() => reminderReschedulerOverride = null);
+      final future = DateTime(2027, 10, 15, 12).millisecondsSinceEpoch;
+      expect(await handleStats(payload(end: future)), isTrue);
+      await pendingCompletionReminders;
+      expect(anchors, isEmpty);
+      await restart();
+      expect(await handleStats(payload()), isTrue);
+      await pendingCompletionReminders;
+      expect(anchors, [now.millisecondsSinceEpoch]);
+      expect((await manager.localAllStats).totalTracksCompleted, 2);
+    },
+  );
+
   test('two queued completions cannot survive a reminder toggle', () async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
     final entered = Completer<void>();
@@ -552,10 +583,22 @@ void main() {
           await release.future;
         };
     addTearDown(() => reminderReschedulerOverride = null);
+    final writing = Completer<void>();
+    final resume = Completer<void>();
     try {
       expect(await handleStats(payload(id: 'a')), isTrue);
       await entered.future;
-      expect(await handleStats(payload(id: 'b')), isTrue);
+      // Hold the second receipt before scheduling. It must still check
+      // the revision even though refreshes no longer wait on each other.
+      store.onWrite = (key, value, persist) async {
+        if (key == 'flutter.$statsKey' && !writing.isCompleted) {
+          writing.complete();
+          await resume.future;
+        }
+        return persist();
+      };
+      final second = handleStats(payload(id: 'b'));
+      await writing.future;
       final service = DailyRemindersService(
         prefs: prefs,
         reminders: _Schedule(),
@@ -563,11 +606,16 @@ void main() {
       );
       await service.disable();
       await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+      resume.complete();
+      expect(await second, isTrue);
     } finally {
+      if (!resume.isCompleted) resume.complete();
+      store.onWrite = null;
       release.complete();
     }
     await pendingCompletionReminders;
     expect(calls, 1);
+    manager.setCurrentDateForTesting(now.add(const Duration(minutes: 5)));
     expect(
       await handleStats(
         payload(id: 'c', end: now.millisecondsSinceEpoch + 300000),
