@@ -393,6 +393,29 @@ void main() {
       checkSeries(8, 0);
     });
 
+    test(
+      'backdated manual edits refresh only the chosen first reminder',
+      () async {
+        await service.enableAt(const TimeOfDay(hour: 8, minute: 0));
+        final before = {for (final item in reminders.items) item.id: item};
+        reminders.issued.clear();
+        final old = DateTime(2025, 1, 2).millisecondsSinceEpoch;
+        await scheduler.rescheduleAfterSession(endMs: old, durationMs: 600000);
+        expect(reminders.issued, isEmpty);
+        await scheduler.rescheduleAfterSession(
+          endMs: old,
+          durationMs: 600000,
+          manualEdit: true,
+        );
+        expect(reminders.issued, [reminderSeriesBaseId]);
+        expect(reminders.items, hasLength(16));
+        for (final item in reminders.items) {
+          expect(item.scheduledDate, before[item.id]!.scheduledDate);
+          expect(item.payload, before[item.id]!.payload);
+        }
+      },
+    );
+
     test('the shared choice updates before notification replies', () async {
       final scope = ProviderContainer(
         overrides: [

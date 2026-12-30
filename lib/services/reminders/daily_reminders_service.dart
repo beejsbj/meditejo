@@ -218,6 +218,7 @@ class DailyRemindersScheduler {
     AppLocalizations? l10n,
     bool Function()? stillCurrent,
     Map<int, String?>? installed,
+    bool firstOnly = false,
     int? endMs,
   }) async {
     final generation = _generation;
@@ -251,10 +252,12 @@ class DailyRemindersScheduler {
     }
 
     final first = series.onDay(1).millisecondsSinceEpoch;
-    final payload = jsonEncode({
-      'firstAlarm': first,
-      'scheduledAt': now.millisecondsSinceEpoch,
-    });
+    final payload = firstOnly
+        ? installed![reminderSeriesBaseId]!
+        : jsonEncode({
+            'firstAlarm': first,
+            'scheduledAt': now.millisecondsSinceEpoch,
+          });
     for (var i = 0; i < reminderSeriesCount; i++) {
       final when = series.onDay(i + 1);
       final tzWhen = tz.TZDateTime.from(when, tz.local);
@@ -311,7 +314,9 @@ class DailyRemindersScheduler {
     // delete the entire previous schedule before the first write.
     _desired = _ReminderPlan(items, clock, endMs);
     Set<int>? repair;
-    if (installed != null) {
+    if (firstOnly) {
+      repair = {0};
+    } else if (installed != null) {
       repair = {};
       for (final (index, item) in items.indexed) {
         // A clock correction can strand future alarms on IDs already
@@ -332,17 +337,18 @@ class DailyRemindersScheduler {
   Future<void> rescheduleAfterSession({
     required int endMs,
     required int durationMs,
+    bool manualEdit = false,
     AppLocalizations? l10n,
   }) async {
     final generation = _generation;
     // A retained receipt may predate an explicit reminder choice, even
     // across a relaunch. Ignore an obsolete future date after clock repair.
     final chosen = prefs.getInt(SharedPreferenceConstants.reminderChosenAt);
-    if (chosen != null &&
+    final beforeChoice =
+        chosen != null &&
         endMs < chosen &&
-        chosen <= clock().millisecondsSinceEpoch) {
-      return;
-    }
+        chosen <= clock().millisecondsSinceEpoch;
+    if (beforeChoice && !manualEdit) return;
     final savedHour = prefs.getInt(SharedPreferenceConstants.savedHours);
     final savedMinute = prefs.getInt(SharedPreferenceConstants.savedMinutes);
     var series = ReminderSeries.afterSession(
@@ -360,10 +366,10 @@ class DailyRemindersScheduler {
     }
 
     Map<int, String?>? installed;
-    if (!series.onDay(1).isAfter(now)) {
+    if (beforeChoice || !series.onDay(1).isAfter(now)) {
       // Late recovery must neither install past dates nor discard the
       // remaining ones. Preserve an intact replacement (e.g. after deletion).
-      if (!series.onDay(30).isAfter(now)) return;
+      if (!beforeChoice && !series.onDay(30).isAfter(now)) return;
       // Delivered dates naturally drop out of the pending list. Only a
       // completely missing series restarts at day one. For a partial repair
       // keep the original day numbers and final date.
@@ -379,6 +385,37 @@ class DailyRemindersScheduler {
       }
       if (generation != _generation || !stillCurrent()) return;
       final checkedAt = clock();
+      if (beforeChoice) {
+        // Only day one can include streak or consistency. A manual edit
+        // changes those values now, even if the session date is old.
+        final first = _firstAlarm(pending[reminderSeriesBaseId], by: checkedAt);
+        if (first == null ||
+            first <= checkedAt.millisecondsSinceEpoch ||
+            savedHour == null ||
+            savedMinute == null) {
+          return;
+        }
+        // An earlier platform write can still be settling. Never revive
+        // that calendar over the live plan for a different first alarm.
+        if (previous != null &&
+            previous.items.first.scheduledDate.millisecondsSinceEpoch !=
+                first) {
+          return;
+        }
+        await _scheduleSeries(
+          ReminderSeries.withFirst(
+            DateTime.fromMillisecondsSinceEpoch(first),
+            savedHour,
+            savedMinute,
+          ),
+          l10n: l10n,
+          stillCurrent: () => identical(previous, _desired),
+          installed: pending,
+          firstOnly: true,
+          endMs: previous?.endMs,
+        );
+        return;
+      }
       if (!series.onDay(30).isAfter(checkedAt)) return;
       if (pending.isNotEmpty) {
         // Legacy IDs have no dates. Filling their gaps from a different

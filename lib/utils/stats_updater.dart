@@ -85,6 +85,7 @@ Future<void> _rescheduleReminders({
   required int endMs,
   required int durationMs,
   int? revision,
+  bool manualEdit = false,
   void Function()? onIncomplete,
 }) async {
   try {
@@ -116,6 +117,7 @@ Future<void> _rescheduleReminders({
     );
     final context = navigatorKey.currentContext;
     await scheduler.rescheduleAfterSession(
+      manualEdit: manualEdit,
       endMs: endMs,
       durationMs: durationMs,
       l10n: context != null && context.mounted
@@ -801,7 +803,11 @@ Future<bool> addManualSession({
     // Refresh stats from local; upNextProvider rebuilds reactively.
     await _refreshStatsAndUpNext();
 
-    await _rescheduleReminders(endMs: timestamp, durationMs: durationMs);
+    await _rescheduleReminders(
+      endMs: timestamp,
+      durationMs: durationMs,
+      manualEdit: true,
+    );
 
     // Update home widget with latest stats (fire-and-forget to avoid blocking)
     try {
@@ -894,7 +900,11 @@ Future<int> addManualSessions({
       );
     }
 
-    await _rescheduleReminders(endMs: latestTimestamp, durationMs: durationMs);
+    await _rescheduleReminders(
+      endMs: latestTimestamp,
+      durationMs: durationMs,
+      manualEdit: true,
+    );
   }
 
   return added;
