@@ -32,7 +32,10 @@ Future<List<ContinueItem>> _readContinue(
 }) async {
   ref.watch(libraryRevisionProvider);
   ref.watch(playbackPositionsRevisionProvider);
-  final checked = {...?ref.watch(statsProvider).value?.tracksChecked};
+  // A cold start must not offer the first copy while its check is loading.
+  final stats = await ref.watch(statsProvider.future);
+  if (!ref.mounted) return const [];
+  final checked = {...?stats.tracksChecked};
   // Only pinned courses have a next session; a pinned session is its own.
   final pins = ref.read(pinnedCoursesProvider.notifier);
   final pinned = fallback

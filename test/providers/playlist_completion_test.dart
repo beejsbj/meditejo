@@ -43,6 +43,8 @@ class _Router extends ContentRouter {
 class _Checks implements StatsManager {
   final checked = <String>{_a, _b};
   final batches = <List<String>>[];
+  final loaded = Completer<void>();
+  bool failBatch = false;
 
   @override
   Future<void> initialize() async {}
@@ -53,6 +55,7 @@ class _Checks implements StatsManager {
     required bool checked,
   }) async {
     batches.add(ids);
+    if (failBatch) throw StateError('Failed to save checks');
     checked ? this.checked.addAll(ids) : this.checked.removeAll(ids);
   }
 
@@ -76,7 +79,10 @@ class _Stats extends StatsNotifier {
       LocalAllStats.empty().copyWith(tracksChecked: checks.checked.toList());
 
   @override
-  Future<LocalAllStats> build() async => snapshot;
+  Future<LocalAllStats> build() async {
+    await checks.loaded.future;
+    return snapshot;
+  }
 
   @override
   Future<void> refreshFromLocal() async => state = AsyncData(snapshot);
@@ -129,12 +135,16 @@ void main() {
     );
     container.listen(provider, (_, _) {});
     container.listen(continueItemsProvider, (_, _) {});
-    await container.read(statsProvider.future);
     await container.read(packDataProvider(packId: _id).future);
     await container.read(packTrackIdsProvider.future);
     await container.read(completedOccurrencesProvider.future);
-    await container.read(continueItemsProvider.future);
   });
+
+  Future<void> loadStats() async {
+    checks.loaded.complete();
+    await container.read(statsProvider.future);
+    await container.read(continueItemsProvider.future);
+  }
 
   tearDown(() async {
     container.dispose();
@@ -165,8 +175,71 @@ void main() {
       .toList();
 
   test(
+    'course Play and Continue wait for shared checks on a cold start',
+    () async {
+      final pending = container.read(continueItemsProvider.future);
+      await container.read(partialPlacesProvider.future);
+      await container.pump();
+      expect(container.read(completedOccurrencesProvider).hasValue, isTrue);
+      expect(container.read(provider).isLoading, isTrue);
+      expect(container.read(continueItemsProvider).isLoading, isTrue);
+
+      await loadStats();
+      final next = (await pending).single;
+      expect(next.sessionNumber, 3);
+      expect(next.occurrenceOrdinal, 1);
+      expect(ticks(), [true, true, false]);
+    },
+  );
+
+  test('Mark all on a removed playlist leaves shared checks alone', () async {
+    await loadStats();
+    final page = container.read(provider.notifier);
+    await store.remove(_id);
+    await expectLater(page.markAll(complete: false), throwsStateError);
+    expect(checks.batches, isEmpty);
+    expect(checks.checked, {_a, _b});
+  });
+
+  for (final complete in [true, false]) {
+    test('failed Mark all ($complete) rolls back the repeats', () async {
+      if (complete) {
+        checks.checked.remove(_b);
+      } else {
+        await store.db.setOccurrenceCompleted(_repeat, completed: true);
+        await waitForRepeat(true);
+      }
+      await loadStats();
+      final before = ticks();
+      final observed = <bool>[];
+      container.listen(completedOccurrencesProvider, (_, next) {
+        observed.add(next.requireValue.contains(_repeat));
+      });
+
+      checks.failBatch = true;
+      final page = container.read(provider.notifier);
+      await expectLater(page.markAll(complete: complete), throwsStateError);
+      expect(checks.batches.single, [_a, _b]);
+      expect(checks.checked, complete ? {_a} : {_a, _b});
+      expect(
+        await store.db.completedOccurrences(_id),
+        complete ? <PlaylistOccurrence>{} : {_repeat},
+      );
+      await container.pump();
+      expect(ticks(), before);
+      expect(observed, isNot(contains(complete)));
+
+      checks.failBatch = false;
+      await page.markAll(complete: complete);
+      await waitForRepeat(complete);
+      expect(ticks(), [complete, complete, complete]);
+    });
+  }
+
+  test(
     'A/B/A keeps row three in Continue until its playback credit arrives',
     () async {
+      await loadStats();
       expect(ticks(), [true, true, false]);
       expect(container.read(libraryProgressProvider)[_id], (done: 2, total: 3));
       expect(container.read(completedPackIdsProvider), isEmpty);
@@ -191,6 +264,7 @@ void main() {
   test(
     'manual changes in either direction never toggle the other copy',
     () async {
+      await loadStats();
       final page = container.read(provider.notifier);
       expect(
         await page.setIsComplete(
@@ -227,6 +301,7 @@ void main() {
   );
 
   test('mark all writes shared IDs once and updates the later rows', () async {
+    await loadStats();
     final page = container.read(provider.notifier);
     await page.markAll(complete: true);
     await waitForRepeat(true);
@@ -243,6 +318,7 @@ void main() {
   test(
     'a live page follows removal and Undo and rejects a stale toggle',
     () async {
+      await loadStats();
       final page = container.read(provider.notifier);
       await page.setIsComplete(
         trackId: _a,
@@ -271,6 +347,7 @@ void main() {
   test(
     'a partly heard repeat resumes as row three after checking row one',
     () async {
+      await loadStats();
       await noteSessionOrigin(store, _a, _id, occurrenceOrdinal: 1);
       await store.savePosition(_a, 20000, 120000);
       final place = (await container.read(partialPlacesProvider.future))[_a]!;

@@ -490,13 +490,19 @@ Future<void> _play(
     if (!context.mounted) return;
     final partial = await ref.read(partialPlacesProvider.future);
     if (!context.mounted) return;
+    final played = raw.hasRepeats
+        ? {...?(await ref.read(statsProvider.future)).tracksChecked}
+        : ref.read(playedTrackIdsProvider);
+    if (!context.mounted) return;
+    // A menu can be the only reader. Riverpod pauses an unobserved
+    // stream, so read the playlist once instead of waiting for its stream.
     final repeats = raw.hasRepeats
-        ? await ref.read(completedOccurrencesProvider.future)
+        ? await ref.read(libraryStoreProvider).completedOccurrences(id)
         : null;
     if (!context.mounted) return;
     final next = nextSessionIn(
-      ref.read(packProvider(packId: id)).value ?? raw,
-      ref.read(playedTrackIdsProvider),
+      raw.hasRepeats ? raw : ref.read(packProvider(packId: id)).value ?? raw,
+      played,
       partial: partial,
       completedRepeats: repeats,
     );

@@ -112,17 +112,20 @@ class Pack extends _$Pack {
   AsyncValue<PackModel> build({required String packId}) {
     final rawPack = ref.watch(packDataProvider(packId: packId));
     final stats = ref.watch(statsProvider);
-    final completed = stats.value?.tracksChecked ?? const <String>[];
     final completedPacks = ref.watch(completedPackIdsProvider);
 
     final repeats = rawPack.value?.hasRepeats == true
         ? ref.watch(completedOccurrencesProvider)
         : null;
-    // Avoid offering the wrong session before the first local read.
-    if (repeats != null && !repeats.hasValue) {
-      return repeats.whenData((_) => rawPack.requireValue);
+    // The repeat stream can be ready before the shared checks. Neither
+    // read alone can tell the Play button which copy to offer.
+    if (repeats != null) {
+      if (!stats.hasValue) return stats.whenData((_) => rawPack.requireValue);
+      if (!repeats.hasValue) {
+        return repeats.whenData((_) => rawPack.requireValue);
+      }
     }
-    final checked = completed.toSet();
+    final checked = {...?stats.value?.tracksChecked};
     final later = repeats?.value ?? const <PlaylistOccurrence>{};
     PackModel withCompletion(PackModel pack) => pack.copyWith(
       items: pack.items
@@ -202,19 +205,27 @@ class Pack extends _$Pack {
       for (final item in tracks)
         if (item.occurrenceOrdinal > 0) item.occurrenceIn(pack.id),
     ];
-    if (repeats.isNotEmpty) {
-      final saved = await ref
-          .read(libraryStoreProvider)
-          .setOccurrencesCompleted(repeats, completed: complete);
-      if (!saved || !ref.mounted || trackIds.isEmpty) return;
-    }
-
     final statsManager = ref.read(statsManagerProvider);
     await statsManager.initialize();
     if (!ref.mounted) return;
 
-    await statsManager.setTracksChecked(trackIds, checked: complete);
-    if (!ref.mounted) return;
+    Future<void> saveShared() =>
+        statsManager.setTracksChecked(trackIds, checked: complete);
+    if (repeats.isEmpty) {
+      await saveShared();
+    } else {
+      // Run the shared write after the repeat statements but before their
+      // commit. A failed stats write must roll back the whole repeat batch.
+      final saved = await ref
+          .read(libraryStoreProvider)
+          .setOccurrencesCompleted(
+            repeats,
+            completed: complete,
+            beforeCommit: trackIds.isEmpty ? null : saveShared,
+          );
+      if (!saved) throw StateError('Playlist no longer in library');
+    }
+    if (!ref.mounted || trackIds.isEmpty) return;
 
     try {
       await ref.read(statsProvider.notifier).refreshFromLocal();

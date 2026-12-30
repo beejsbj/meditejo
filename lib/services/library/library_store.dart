@@ -328,11 +328,20 @@ class LibraryStore {
     positionsRevision.value++;
   }
 
+  /// A single course's repeat checks for Play outside a live course page.
+  Future<Set<PlaylistOccurrence>> completedOccurrences(String courseId) async {
+    await _ready();
+    return db.completedOccurrences(courseId);
+  }
+
   /// Persist a row toggle or all the repeats of a course in one transaction.
   /// A stale page must roll its optimistic toggle back after removal.
+  /// Mark all uses [beforeCommit] to save the shared checks. If that
+  /// fails, Drift discards the repeats without notifying the readers.
   Future<bool> setOccurrencesCompleted(
     List<PlaylistOccurrence> rows, {
     required bool completed,
+    Future<void> Function()? beforeCommit,
   }) async {
     if (rows.isEmpty) return true;
     await _ready();
@@ -345,6 +354,7 @@ class LibraryStore {
         if (row.courseId != courseId) throw ArgumentError.value(row);
         await db.setOccurrenceCompleted(row, completed: completed);
       }
+      await beforeCommit?.call();
       return true;
     });
   }
