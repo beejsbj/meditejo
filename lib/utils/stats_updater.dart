@@ -220,13 +220,14 @@ Future<bool> _sessionReady(
 
 // Keep cancel + schedule pairs together. Never make durable completion
 // acknowledgements or the iOS timer tail depend on a notification callback.
-Future<void> _reminderTail = Future<void>.value();
+Future<void>? _reminderTail;
 
 @visibleForTesting
-Future<void> get pendingCompletionReminders => _reminderTail;
+Future<void> get pendingCompletionReminders =>
+    _reminderTail ?? Future<void>.value();
 
 void _scheduleLatestCompletion(StatsManager manager) {
-  _reminderTail = _reminderTail
+  final turn = pendingCompletionReminders
       .then((_) async {
         final stats = await manager.localAllStats;
         final receipts = stats.completionReceipts.toSet();
@@ -237,20 +238,36 @@ void _scheduleLatestCompletion(StatsManager manager) {
         for (final row in stats.audioCompleted ?? <LocalAudioCompleted>[]) {
           final end = row.creditTimeMs ?? row.timestamp;
           final elapsed = row.initialElapsedMs ?? row.realOrDurationMs;
-          if (elapsed != null &&
-              (latest == null || end > latest) &&
+          if ((latest == null || end > latest) &&
               receipts.contains(jsonEncode(['completion', row.id, end]))) {
             latest = end;
+            // An unshifted normal receipt started on its own day. A
+            // legacy aggregate crossing midnight includes later loops.
+            // Keep the active series until a reliable anchor is available.
             duration = elapsed;
+            if (elapsed != null &&
+                row.creditTimeMs == null &&
+                AudioCompletionTracker.checkTrackCrossedMidnight(
+                  endTimestamp: end,
+                  duration: elapsed,
+                )) {
+              duration = null;
+            }
           }
         }
-        if (latest != null) {
-          await _rescheduleReminders(endMs: latest, durationMs: duration!);
+        if (latest != null && duration != null) {
+          await _rescheduleReminders(endMs: latest, durationMs: duration);
         }
       })
       .catchError((Object error) {
         AppLogger.e('STATS', 'Could not check reminder anchor', error);
       });
+  _reminderTail = turn;
+  unawaited(
+    turn.then((_) {
+      if (identical(_reminderTail, turn)) _reminderTail = null;
+    }),
+  );
 }
 
 Future<bool> _joinCompletion(String id, Future<bool> Function() operation) {

@@ -531,6 +531,44 @@ void main() {
     );
   }
 
+  test(
+    'an older receipt cannot use a loop total to move reminders to today',
+    () async {
+      final end = DateTime(2026, 10, 15, 0, 6).millisecondsSinceEpoch;
+      final legacy = LocalAllStats.empty().copyWith(
+        totalTracksCompleted: 1,
+        totalTimeListened: 720000,
+        audioCompleted: [
+          LocalAudioCompleted(id: 'new', timestamp: end, durationMs: 720000),
+        ],
+        completionReceipts: [
+          jsonEncode(['completion', 'new', end]),
+          for (final loop in [1, 2])
+            jsonEncode(['repeat', 'new', end + loop * 240000]),
+        ],
+      );
+      await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
+      await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+      final anchors = <(int, int)>[];
+      reminderReschedulerOverride =
+          ({required int endMs, required int durationMs}) async {
+            anchors.add((endMs, durationMs));
+          };
+      addTearDown(() => reminderReschedulerOverride = null);
+      expect(
+        await handleStats(payload(end: end - 300000, duration: 60000)),
+        isTrue,
+      );
+      await pendingCompletionReminders;
+      expect(anchors, isEmpty);
+      await restart();
+      expect(await handleStats(payload(end: end, duration: 240000)), isTrue);
+      await pendingCompletionReminders;
+      expect(anchors, [(end, 240000)]);
+      expect((await manager.localAllStats).totalTimeListened, 780000);
+    },
+  );
+
   test('older receipt and cold duplicate cannot rewind reminders', () async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
     final anchors = <(int, int)>[];
