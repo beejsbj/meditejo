@@ -52,28 +52,15 @@ Future<void> deleteDownloadedTrackById(
   required String fileId,
 }) async {
   try {
-    final downloadedTrackList = await ref.read(downloadedTracksProvider.future);
-    if (!ref.mounted) return;
-
-    downloadedTrackList.removeWhere((track) => _containsFile(track, fileId));
-
-    await ref.read(
-      addTrackListInPreferenceProvider(tracks: downloadedTrackList).future,
-    );
-    if (!ref.mounted) return;
-
-    ref.invalidate(downloadedTracksProvider);
+    await ref
+        .read(audioDownloaderProvider.notifier)
+        .editDownloads(
+          (tracks) =>
+              tracks.removeWhere((track) => _containsFile(track, fileId)),
+        );
   } catch (e) {
     AppLogger.e('DOWNLOAD', 'Error in deleteDownloadedTrackById: $e');
   }
-}
-
-@riverpod
-Future<void> addTrackListInPreference(
-  Ref ref, {
-  required List<Track> tracks,
-}) async {
-  await ref.read(trackRepositoryProvider).addTrackInPreference(tracks);
 }
 
 /// [url] without a `token` query parameter: the downloads list is kept in
@@ -127,17 +114,8 @@ Future<void> addDownloadedTrack(
     ],
   );
 
-  final downloadedTrackList = await ref.read(downloadedTracksProvider.future);
-  if (!ref.mounted) return;
-
-  // Replace an older entry in one write. Keep the visible list unchanged
-  // until storage acknowledges it, and don't cache a failed save on retry.
-  await ref.read(trackRepositoryProvider).addTrackInPreference([
-    for (final saved in downloadedTrackList)
-      if (!_containsFile(saved, request.fileId)) saved,
-    track,
-  ]);
-  if (!ref.mounted) return;
-
-  ref.invalidate(downloadedTracksProvider);
+  await ref.read(audioDownloaderProvider.notifier).editDownloads((tracks) {
+    tracks.removeWhere((saved) => _containsFile(saved, request.fileId));
+    tracks.add(track);
+  });
 }

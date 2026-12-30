@@ -136,8 +136,12 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
         final reordered = List.of(visible);
         final item = reordered.removeAt(oldIndex);
         reordered.insert(newIndex, item);
-        ref.read(addTrackListInPreferenceProvider(tracks: reordered));
-        ref.invalidate(downloadedTracksProvider);
+        unawaited(
+          ref
+              .read(audioDownloaderProvider.notifier)
+              .reorderDownloads(reordered.map(_fileId).toList())
+              .catchError(_saveFailed),
+        );
       },
       children: [
         for (var i = 0; i < visible.length; i++) _getSlidingItem(visible[i], i),
@@ -310,20 +314,17 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
     pending.timer.cancel();
     _pendingDelete = null;
     if (mounted) setState(() {});
-    unawaited(
-      pending.commit().catchError((Object error) {
-        if (!mounted) return;
-        ref.invalidate(downloadedTracksProvider);
-        // A later swipe may already have its own Undo on screen.
-        if (_pendingDelete == null) {
-          scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
-        }
-        showSnackBar(
-          context,
-          AppLocalizations.of(context)!.errorUnknownMessage,
-        );
-      }),
-    );
+    unawaited(pending.commit().catchError(_saveFailed));
+  }
+
+  void _saveFailed(Object error) {
+    if (!mounted) return;
+    ref.invalidate(downloadedTracksProvider);
+    // A later swipe may already have its own Undo on screen.
+    if (_pendingDelete == null) {
+      scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
+    }
+    showSnackBar(context, AppLocalizations.of(context)!.errorUnknownMessage);
   }
 
   // Uses the container rather than ref so a removal still completes if the
@@ -344,14 +345,13 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
           .deleteTrackAudio(fileName);
     }
 
-    final trackRepository = container.read(trackRepositoryProvider);
-    final trackList = await trackRepository.fetchTrackFromPreference();
-    trackList.removeWhere(
-      (t) => t.voices.first.audioFiles.any((f) => f.id == firstFile.id),
-    );
-    await trackRepository.addTrackInPreference(trackList);
-
-    container.invalidate(downloadedTracksProvider);
+    await container
+        .read(audioDownloaderProvider.notifier)
+        .editDownloads(
+          (tracks) => tracks.removeWhere(
+            (t) => t.voices.first.audioFiles.any((f) => f.id == firstFile.id),
+          ),
+        );
   }
 
   @override

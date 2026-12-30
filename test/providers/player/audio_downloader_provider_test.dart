@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/models/player/playback_request.dart';
+import 'package:medito/providers/library/library_providers.dart'
+    show youtubeSourceProvider;
 import 'package:medito/providers/meditation/download_track_provider.dart';
 import 'package:medito/providers/player/download/audio_downloader_provider.dart';
 import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
@@ -68,6 +70,7 @@ void main() {
         sharedPreferencesProvider.overrideWithValue(
           await SharedPreferences.getInstance(),
         ),
+        youtubeSourceProvider.overrideWith((_) => throw StateError('offline')),
         downloaderRepositoryProvider.overrideWithValue(files),
         trackRepositoryProvider.overrideWith(
           (ref) => TrackRepositoryImpl(ref: ref),
@@ -115,6 +118,32 @@ void main() {
     expect(tracks.single.voices.single.audioFiles.single.id, _talk.fileId);
   });
 
+  test('a reorder during a pending save keeps the new download', () async {
+    for (final id in ['a', 'b']) {
+      await downloader.downloadTrackAudio(
+        _talk.copyWith(trackId: id, fileId: id),
+      );
+    }
+    final saving = Completer<void>();
+    final release = Completer<void>();
+    store.onWrite = (_, _, persist) async {
+      if (!saving.isCompleted) saving.complete();
+      await release.future;
+      return persist();
+    };
+    final download = downloader.downloadTrackAudio(_talk);
+    await saving.future;
+    final reorder = downloader.reorderDownloads(['b', 'a']);
+    release.complete();
+    await Future.wait([download, reorder]);
+
+    await container.read(sharedPreferencesProvider).reload();
+    final saved = await container
+        .read(trackRepositoryProvider)
+        .fetchTrackFromPreference();
+    expect(saved.map((t) => t.id), ['b', 'a', _talk.trackId]);
+  });
+
   test('a failed transfer releases its owner and progress for retry', () async {
     files.transfer = Completer<void>();
     final first = downloader.downloadTrackAudio(_talk);
@@ -148,6 +177,19 @@ void main() {
     expect(files.transfers, [_name]);
     expect(state().audioDownloadState[_name], AudioDownloadState.downloaded);
     expect(await container.read(downloadedTracksProvider.future), hasLength(1));
+  });
+
+  test('a completed YouTube file can repair metadata offline', () async {
+    final video = _talk.copyWith(trackId: 'yt-video-abc');
+    files.complete.add('yt-video-abc-file-2.audio');
+    store.onWrite = (_, _, _) async => false;
+    await expectLater(downloader.downloadTrackAudio(video), throwsStateError);
+    store.onWrite = null;
+    await downloader.downloadTrackAudio(video);
+    expect(files.transfers, isEmpty);
+    final saved = await container.read(downloadedTracksProvider.future);
+    expect(saved.single.id, video.trackId);
+    expect(saved.single.voices.single.audioFiles.single.path, isEmpty);
   });
 
   test('different files transfer together and both entries survive', () async {

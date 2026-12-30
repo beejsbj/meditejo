@@ -70,7 +70,9 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
           fileName: AudioDownloadState.downloading,
         },
       );
-      if (request.trackId.startsWith('yt-video-')) {
+      final downloadAudio = ref.read(downloaderRepositoryProvider);
+      if (request.trackId.startsWith('yt-video-') &&
+          await downloadAudio.getDownloadedFile(fileName) == null) {
         final fresh = await ref
             .read(youtubeSourceProvider)
             .resolveTrack(request.trackId);
@@ -84,8 +86,6 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
           remoteUrl: fresh.voices.single.audioFiles.single.path,
         );
       }
-      final downloadAudio = ref.read(downloaderRepositoryProvider);
-
       await downloadAudio.downloadFile(
         request.remoteUrl,
         fileName: fileName,
@@ -102,13 +102,7 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
 
       if (!ref.mounted) return;
 
-      // Different files can transfer together, but their metadata shares one
-      // preferences list. Serialize its read-modify-write, even after errors.
-      final save = _lastSave.then((_) async {
-        if (ref.mounted) await addDownloadedTrack(ref, request: request);
-      });
-      _lastSave = save.then<void>((_) {}, onError: (Object _, StackTrace _) {});
-      await save;
+      await addDownloadedTrack(ref, request: request);
       result = AudioDownloadState.downloaded;
     } finally {
       _inFlight.remove(fileName);
@@ -121,6 +115,35 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
       }
     }
   }
+
+  // Queue the whole read-modify-write. A drag or deletion can start while
+  // another file is still waiting for its metadata acknowledgement.
+  Future<void> editDownloads(void Function(List<Track>) edit) {
+    final save = _lastSave.then((_) async {
+      if (!ref.mounted) return;
+      final tracks = await ref.read(downloadedTracksProvider.future);
+      if (!ref.mounted) return;
+      final updated = List.of(tracks);
+      edit(updated);
+      await ref.read(trackRepositoryProvider).addTrackInPreference(updated);
+      if (ref.mounted) ref.invalidate(downloadedTracksProvider);
+    });
+    _lastSave = save.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return save;
+  }
+
+  Future<void> reorderDownloads(List<String> fileIds) =>
+      editDownloads((tracks) {
+        // Keep new arrivals and never restore a row deleted since the drag.
+        final ordered = <Track>[];
+        for (final id in fileIds) {
+          final index = tracks.indexWhere(
+            (t) => t.voices.first.audioFiles.first.id == id,
+          );
+          if (index >= 0) ordered.add(tracks.removeAt(index));
+        }
+        tracks.insertAll(0, ordered);
+      });
 
   Future<void> deleteTrackAudio(String fileName) async {
     final downloadAudio = ref.read(downloaderRepositoryProvider);
