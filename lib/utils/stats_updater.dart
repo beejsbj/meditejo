@@ -85,6 +85,7 @@ Future<void> _rescheduleReminders({
   required int endMs,
   required int durationMs,
   int? revision,
+  void Function()? onIncomplete,
 }) async {
   try {
     final prefs = await SharedPreferences.getInstance();
@@ -111,6 +112,7 @@ Future<void> _rescheduleReminders({
     final scheduler = DailyRemindersScheduler(
       prefs: prefs,
       reminders: ReminderProvider(),
+      onIncomplete: onIncomplete,
     );
     final context = navigatorKey.currentContext;
     await scheduler.rescheduleAfterSession(
@@ -131,6 +133,7 @@ Future<void> _rescheduleReminders({
       }
     }
   } catch (reminderError) {
+    onIncomplete?.call();
     AppLogger.e('STATS', 'Failed to schedule Daily reminder', reminderError);
   }
 }
@@ -242,12 +245,43 @@ Future<void>? _reminderTail;
 Future<void> get pendingCompletionReminders =>
     _reminderTail ?? Future<void>.value();
 
-void _scheduleLatestCompletion(
+// A normal receipt may be acknowledged while the OS is still scheduling.
+// Persist one bit first. On launch derive the work from surviving history,
+// so the marker carries no listening details and cannot revive a deletion.
+int _refreshAttempt = 0;
+
+Future<void> retryCompletionReminders() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool(SharedPreferenceConstants.reminderRefreshPending) ==
+        true) {
+      await _scheduleLatestCompletion(
+        StatsManager(),
+        null,
+        DailyRemindersService.revision,
+      );
+    }
+  } catch (e) {
+    AppLogger.w('STATS', 'Could not retry reminder refresh: $e');
+  }
+}
+
+Future<void> _scheduleLatestCompletion(
   StatsManager manager,
-  String trigger,
+  String? trigger,
   int revision,
-) {
+) async {
+  final prefs = await SharedPreferences.getInstance();
   if (revision != DailyRemindersService.revision) return;
+  const marker = SharedPreferenceConstants.reminderRefreshPending;
+  final enabled = prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ??
+      (prefs.getInt(SharedPreferenceConstants.savedHours) != null &&
+          prefs.getInt(SharedPreferenceConstants.savedMinutes) != null);
+  if (!enabled) return;
+  final attempt = ++_refreshAttempt;
+  if (trigger != null && !await prefs.setBool(marker, true)) {
+    throw StateError('Could not retain the reminder refresh');
+  }
   final turn = manager.localAllStats
       .then((stats) async {
         if (revision != DailyRemindersService.revision) return;
@@ -256,7 +290,7 @@ void _scheduleLatestCompletion(
         // session can anchor the streak and score shown in the reminder.
         // Ignore credits ahead of a corrected clock without deleting them.
         final now = manager.currentDate.millisecondsSinceEpoch;
-        var survives = false;
+        var survives = trigger == null;
         int? latest;
         int? duration;
         for (final row in stats.audioCompleted ?? <LocalAudioCompleted>[]) {
@@ -294,11 +328,14 @@ void _scheduleLatestCompletion(
             return;
           }
         }
+        var complete = true;
         await _rescheduleReminders(
           endMs: latest,
           durationMs: duration,
           revision: revision,
+          onIncomplete: () => complete = false,
         );
+        if (complete && attempt == _refreshAttempt) await prefs.remove(marker);
       })
       .catchError((Object error) {
         AppLogger.e('STATS', 'Could not check reminder anchor', error);
@@ -412,7 +449,7 @@ Future<bool> _handleStats(
       );
     }
 
-    _scheduleLatestCompletion(statsManager, completionId, revision);
+    await _scheduleLatestCompletion(statsManager, completionId, revision);
 
     // Optional Health writes follow local recording and never request permission.
     await _syncHealthKit(payload).catchError((e) {

@@ -292,9 +292,9 @@ void main() {
     );
 
     test(
-      'clock repair retires superseded future alarms on elapsed IDs',
+      'late replay keeps an untagged calendar together on upgrade',
       () async {
-        var now = DateTime(2026, 11, 1, 12);
+        var now = DateTime(2026, 10, 11, 12);
         await prefs.setInt(SharedPreferenceConstants.savedHours, 8);
         await prefs.setInt(SharedPreferenceConstants.savedMinutes, 0);
         final active = DailyRemindersScheduler(
@@ -302,27 +302,77 @@ void main() {
           reminders: reminders,
           clock: () => now,
         );
-        await active.rescheduleAfterSession(
-          endMs: now.millisecondsSinceEpoch,
+        Future<void> replay(DateTime end) => active.rescheduleAfterSession(
+          endMs: end.millisecondsSinceEpoch,
           durationMs: 600000,
         );
-        expect(reminders.items, hasLength(16));
+        await replay(now);
         now = DateTime(2026, 10, 20, 9);
-        await active.rescheduleAfterSession(
-          endMs: DateTime(2026, 10, 14, 12).millisecondsSinceEpoch,
-          durationMs: 600000,
+        final delayed = DateTime(2026, 10, 20, 8).millisecondsSinceEpoch;
+        reminders.items.removeWhere(
+          (item) => item.scheduledDate.millisecondsSinceEpoch < delayed,
         );
+        reminders.issued.clear();
+        for (final count in [8, 7]) {
+          reminders.pendingCheck = Completer<Map<int, String?>>()
+            ..complete({for (final item in reminders.items) item.id: '{}'});
+          await replay(DateTime(2026, 10, 18, 12));
+          expect(reminders.issued, isEmpty);
+          expect(reminders.cancelled, isEmpty);
+          final dates = reminders.items
+              .map((item) => item.scheduledDate.millisecondsSinceEpoch)
+              .toSet();
+          expect(dates, hasLength(count));
+          expect(dates.contains(delayed), count == 8);
+          expect(dates.last, DateTime(2026, 11, 10, 8).millisecondsSinceEpoch);
+          if (count == 8) reminders.items.removeAt(0);
+        }
+        await replay(now);
+        expect(reminders.issued, hasLength(16));
         expect(
-          reminders.cancelled,
-          List.generate(6, (i) => reminderSeriesBaseId + i),
-        );
-        expect(reminders.items, hasLength(10));
-        expect(
-          reminders.items.last.scheduledDate.millisecondsSinceEpoch,
-          DateTime(2026, 11, 13, 8).millisecondsSinceEpoch,
+          reminders.items.map((item) => item.scheduledDate).toSet(),
+          hasLength(16),
         );
       },
     );
+
+    for (final start in [
+      DateTime(2026, 11, 1, 12),
+      DateTime(2026, 10, 20, 12),
+    ]) {
+      test(
+        'clock repair retires superseded future alarms on elapsed IDs from $start',
+        () async {
+          var now = start;
+          await prefs.setInt(SharedPreferenceConstants.savedHours, 8);
+          await prefs.setInt(SharedPreferenceConstants.savedMinutes, 0);
+          final active = DailyRemindersScheduler(
+            prefs: prefs,
+            reminders: reminders,
+            clock: () => now,
+          );
+          await active.rescheduleAfterSession(
+            endMs: now.millisecondsSinceEpoch,
+            durationMs: 600000,
+          );
+          expect(reminders.items, hasLength(16));
+          now = DateTime(2026, 10, 20, 9);
+          await active.rescheduleAfterSession(
+            endMs: DateTime(2026, 10, 14, 12).millisecondsSinceEpoch,
+            durationMs: 600000,
+          );
+          expect(
+            reminders.cancelled,
+            List.generate(6, (i) => reminderSeriesBaseId + i),
+          );
+          expect(reminders.items, hasLength(10));
+          expect(
+            reminders.items.last.scheduledDate.millisecondsSinceEpoch,
+            DateTime(2026, 11, 13, 8).millisecondsSinceEpoch,
+          );
+        },
+      );
+    }
 
     test('a recovering schedule cannot replace a newer completion', () async {
       await prefs.setInt(SharedPreferenceConstants.savedHours, 8);

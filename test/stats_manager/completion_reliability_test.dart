@@ -320,6 +320,42 @@ void main() {
     );
   }
 
+  test('a cold launch finishes an acknowledged reminder refresh', () async {
+    const marker = SharedPreferenceConstants.reminderRefreshPending;
+    await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+    final entered = Completer<void>();
+    final first = Completer<void>();
+    final attempts = <int>[];
+    reminderReschedulerOverride =
+        ({required int endMs, required int durationMs}) async {
+          attempts.add(endMs);
+          if (!entered.isCompleted) {
+            entered.complete();
+            await first.future;
+          }
+          if (attempts.length == 2) throw StateError('platform unavailable');
+        };
+    try {
+      expect(await handleStats(payload()), isTrue);
+      await entered.future;
+      await restart();
+      expect(prefs.getBool(marker), isTrue);
+      await retryCompletionReminders();
+      await pendingCompletionReminders;
+      expect(prefs.getBool(marker), isTrue);
+      await restart();
+      await retryCompletionReminders();
+      await pendingCompletionReminders;
+      expect(prefs.getBool(marker), isNull);
+      await retryCompletionReminders();
+      expect(attempts, List.filled(3, now.millisecondsSinceEpoch));
+      expect((await manager.localAllStats).totalTracksCompleted, 1);
+    } finally {
+      first.complete();
+      reminderReschedulerOverride = null;
+    }
+  });
+
   test(
     'one stalled reminder cannot delay a different normal receipt',
     () async {

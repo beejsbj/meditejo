@@ -28,12 +28,16 @@ class _ReminderPlan {
   _ReminderPlan(this.items, this.clock, this.endMs);
 }
 
-// A restarted series can use the same IDs for later dates. Carry just
-// the first alarm time, never the listening receipt, in the local payload.
-int? _firstAlarm(String? payload) {
+// A restarted series can use the same IDs for later dates. Keep the
+// first and scheduling times locally, without the listening receipt.
+int? _firstAlarm(String? payload, {DateTime? by}) {
   try {
     if (payload == null) return null;
-    if (jsonDecode(payload) case {'firstAlarm': final int ms}) {
+    final data = jsonDecode(payload);
+    if (data case {'firstAlarm': final int ms}) {
+      if (data case {'scheduledAt': final int at}) {
+        if (by != null && at > by.millisecondsSinceEpoch) return null;
+      }
       return ms;
     }
   } on FormatException {
@@ -42,7 +46,11 @@ int? _firstAlarm(String? payload) {
   return null;
 }
 
-Future<void> _writeSlot(ReminderProvider reminders, int index) async {
+Future<void> _writeSlot(
+  ReminderProvider reminders,
+  int index, [
+  VoidCallback? incomplete,
+]) async {
   _ReminderPlan? target;
   do {
     target = _desired;
@@ -59,7 +67,8 @@ Future<void> _writeSlot(ReminderProvider reminders, int index) async {
           final installed = (await reminders.pendingSeries())[id];
           if (identical(target, _desired) &&
               _firstAlarm(installed) != null &&
-              installed != target.items[index].payload) {
+              _firstAlarm(installed) !=
+                  _firstAlarm(target.items[index].payload)) {
             await reminders.cancelReminder(id);
           }
         }
@@ -67,6 +76,7 @@ Future<void> _writeSlot(ReminderProvider reminders, int index) async {
       } catch (e, s) {
         AppLogger.e('REMINDER', 'Failed to update reminder $id', e, s);
         if (!identical(target, _desired)) break;
+        if (attempt == 1) incomplete?.call();
       }
     }
   } while (!identical(target, _desired));
@@ -78,17 +88,19 @@ Future<void> _writeSlot(ReminderProvider reminders, int index) async {
 Future<void> _writeSeries(
   ReminderProvider reminders, [
   Set<int>? repair,
+  VoidCallback? incomplete,
 ]) async {
   final target = _desired;
   final pending = repair ?? {for (var i = 0; i <= reminderSeriesCount; i++) i};
   final writes = Future.wait<void>([
     reminders.cancelDailyNotification(),
     for (final i in pending)
-      _writeSlot(reminders, i).whenComplete(() => pending.remove(i)),
+      _writeSlot(reminders, i, incomplete).whenComplete(() => pending.remove(i)),
   ]);
   try {
     await writes.timeout(const Duration(seconds: 2));
   } on TimeoutException {
+    incomplete?.call();
     AppLogger.w(
       'REMINDER',
       'Notification reply delayed for ${pending.length} IDs',
@@ -188,7 +200,10 @@ class DailyRemindersScheduler {
 
   final DateTime Function() clock;
 
+  final VoidCallback? onIncomplete;
+
   DailyRemindersScheduler({
+    this.onIncomplete,
     required this.prefs,
     required this.reminders,
     this.clock = DateTime.now,
@@ -231,8 +246,10 @@ class DailyRemindersScheduler {
       );
     }
 
+    final first = series.onDay(1).millisecondsSinceEpoch;
     final payload = jsonEncode({
-      'firstAlarm': series.onDay(1).millisecondsSinceEpoch,
+      'firstAlarm': first,
+      'scheduledAt': now.millisecondsSinceEpoch,
     });
     for (var i = 0; i < reminderSeriesCount; i++) {
       final when = series.onDay(i + 1);
@@ -298,13 +315,13 @@ class DailyRemindersScheduler {
         final prior = installed[item.id];
         if ((!installed.containsKey(item.id) &&
                 item.scheduledDate.isAfter(now)) ||
-            (_firstAlarm(prior) != null && prior != payload)) {
+            (installed.containsKey(item.id) && _firstAlarm(prior) != first)) {
           repair.add(index);
         }
       }
       if (repair.isEmpty) return series.onDay(1);
     }
-    await _writeSeries(reminders, repair);
+    await _writeSeries(reminders, repair, onIncomplete);
     return series.onDay(1);
   }
 
@@ -352,6 +369,7 @@ class DailyRemindersScheduler {
           const Duration(seconds: 2),
         );
       } catch (e) {
+        onIncomplete?.call();
         AppLogger.w('REMINDER', 'Could not check pending dates: $e');
         return;
       }
@@ -359,6 +377,10 @@ class DailyRemindersScheduler {
       final checkedAt = clock();
       if (!series.onDay(30).isAfter(checkedAt)) return;
       if (pending.isNotEmpty) {
+        // Legacy IDs have no dates. Filling their gaps from a different
+        // calendar can double the same morning. Leave the set intact,
+        // including delayed alarms, until a fresh session or choice.
+        if (pending.values.any((value) => _firstAlarm(value) == null)) return;
         installed = pending;
         // A cold retry after an empty-queue restart must use that actual
         // calendar, even when one of the replacement dates is missing.
@@ -370,7 +392,9 @@ class DailyRemindersScheduler {
           checkedAt.day + 2,
         );
         for (final payload in pending.values.toSet()) {
-          final first = _firstAlarm(payload);
+          // Even tomorrow's series may have been installed after the
+          // corrected clock (for example at noon before a rewind to 9).
+          final first = _firstAlarm(payload, by: checkedAt);
           if (first == null ||
               first <= series.onDay(1).millisecondsSinceEpoch ||
               first >= limit.millisecondsSinceEpoch) {

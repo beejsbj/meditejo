@@ -227,6 +227,7 @@ class _ParentWidgetState extends ConsumerState<ParentWidget>
   Timer? _dayTick;
 
   Future<void> _recoverPreviousSession() async {
+    await retryCompletionReminders();
     if (Platform.isIOS) await processPendingCompletedTracks();
   }
 
