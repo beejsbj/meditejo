@@ -12,6 +12,22 @@ class ReminderSeries {
 
   ReminderSeries._(this._wallTime, [this._first]);
 
+  // An installed alarm can include seconds from the original session or
+  // be the second copy of a repeated hour. Keep that exact first instant.
+  ReminderSeries.withFirst(DateTime first, int hour, int minute)
+    : this._(
+        DateTime.utc(
+          first.year,
+          first.month,
+          first.day,
+          hour,
+          minute,
+          first.second,
+          first.millisecond,
+        ),
+        first,
+      );
+
   factory ReminderSeries.tomorrow(DateTime now) => ReminderSeries._(
     DateTime.utc(now.year, now.month, now.day + 1, now.hour, now.minute),
   );

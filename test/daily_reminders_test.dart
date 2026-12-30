@@ -23,12 +23,12 @@ class _Reminders implements ReminderProvider {
   Completer<void>? entered;
   Completer<void>? resume;
 
-  Completer<Set<int>>? pendingCheck;
+  Completer<Map<int, String?>>? pendingCheck;
 
   @override
-  Future<Set<int>> pendingSeriesIds() =>
+  Future<Map<int, String?>> pendingSeries() =>
       pendingCheck?.future ??
-      Future.value(items.map((item) => item.id).toSet());
+      Future.value({for (final item in items) item.id: item.payload});
 
   @override
   Future<void> cancelDailyNotification() async {}
@@ -157,7 +157,11 @@ void main() {
         reminders.items.removeAt(1);
         await replay();
         expect(reminders.items, hasLength(10));
-        expect(reminders.items.last.scheduledDate, last);
+        expect(reminders.issued, [reminderSeriesBaseId + 7]);
+        final dates = {
+          for (final item in reminders.items) item.id: item.scheduledDate,
+        };
+        expect(dates[reminderSeriesBaseId + 15], last);
         expect(reminders.items.first.id, reminderSeriesBaseId + 6);
       },
     );
@@ -192,11 +196,106 @@ void main() {
       },
     );
 
+    test('a late reply leaves a pending inexact alarm alone', () async {
+      var now = DateTime(2026, 3, 7, 7, 59);
+      final settings = DailyRemindersService(
+        prefs: prefs,
+        reminders: reminders,
+        clock: () => now,
+      );
+      reminders.holdAfterCommit = true;
+      reminders.entered = Completer<void>();
+      reminders.resume = Completer<void>();
+      final slow = settings.enableAt(const TimeOfDay(hour: 9, minute: 0));
+      await reminders.entered!.future;
+      await settings.enableAt(const TimeOfDay(hour: 8, minute: 0));
+      final first = reminders.items.first;
+      now = DateTime(2026, 3, 7, 8, 1);
+      reminders.resume!.complete();
+      await slow;
+      expect(reminders.items, hasLength(16));
+      expect(reminders.items, contains(same(first)));
+      expect(reminders.cancelled, isEmpty);
+    });
+
+    for (final newestFirst in [false, true]) {
+      test(
+        'two late sessions choose the later anchor (newest first $newestFirst)',
+        () async {
+          var now = DateTime(2026, 10, 11, 12);
+          await prefs.setInt(SharedPreferenceConstants.savedHours, 8);
+          await prefs.setInt(SharedPreferenceConstants.savedMinutes, 0);
+          final active = DailyRemindersScheduler(
+            prefs: prefs,
+            reminders: reminders,
+            clock: () => now,
+          );
+          Future<void> replay(int day) => active.rescheduleAfterSession(
+            endMs: DateTime(2026, 10, day, 12).millisecondsSinceEpoch,
+            durationMs: 600000,
+          );
+          await replay(11);
+          now = DateTime(2026, 10, 20, 9);
+          reminders.items.removeWhere(
+            (item) => !item.scheduledDate.isAfter(now),
+          );
+          final before = await reminders.pendingSeries();
+          final gates = List.generate(2, (_) => Completer<Map<int, String?>>());
+          final runs = <Future<void>>[];
+          for (final (i, day) in [14, 18].indexed) {
+            reminders.pendingCheck = gates[i];
+            runs.add(replay(day));
+          }
+          for (final i in newestFirst ? [1, 0] : [0, 1]) {
+            gates[i].complete(before);
+            await runs[i];
+          }
+          expect(reminders.items, hasLength(14));
+          final last = reminders.items.singleWhere(
+            (i) => i.id == reminderSeriesBaseId + 15,
+          );
+          expect(
+            last.scheduledDate.millisecondsSinceEpoch,
+            DateTime(2026, 11, 17, 8).millisecondsSinceEpoch,
+          );
+        },
+      );
+    }
+
+    test(
+      'repair keeps a restarted calendar and the pending inexact first slot',
+      () async {
+        var now = DateTime(2026, 10, 20, 9);
+        await prefs.setInt(SharedPreferenceConstants.savedHours, 8);
+        await prefs.setInt(SharedPreferenceConstants.savedMinutes, 0);
+        Future<void> replay() =>
+            DailyRemindersScheduler(
+              prefs: prefs,
+              reminders: reminders,
+              clock: () => now,
+            ).rescheduleAfterSession(
+              endMs: DateTime(2026, 10, 14, 12).millisecondsSinceEpoch,
+              durationMs: 600000,
+            );
+        await replay();
+        final first = reminders.items.first;
+        final last = reminders.items.last;
+        final missing = reminders.items.removeAt(7);
+        now = DateTime(2026, 10, 21, 8, 1);
+        reminders.issued.clear();
+        await replay();
+        expect(reminders.issued, [missing.id]);
+        expect(reminders.items, hasLength(16));
+        expect(reminders.items, containsAll([first, last]));
+        expect(reminders.cancelled, isEmpty);
+      },
+    );
+
     test('a recovering schedule cannot replace a newer completion', () async {
       await prefs.setInt(SharedPreferenceConstants.savedHours, 8);
       await prefs.setInt(SharedPreferenceConstants.savedMinutes, 0);
       await StatsManager().initialize();
-      reminders.pendingCheck = Completer<Set<int>>();
+      reminders.pendingCheck = Completer<Map<int, String?>>();
       final recovery = scheduler.rescheduleAfterSession(
         endMs: DateTime(2026, 3, 5, 7).millisecondsSinceEpoch,
         durationMs: 600000,
@@ -205,7 +304,7 @@ void main() {
         endMs: service.clock().millisecondsSinceEpoch,
         durationMs: 600000,
       );
-      reminders.pendingCheck!.complete(<int>{});
+      reminders.pendingCheck!.complete(<int, String?>{});
       await Future.wait([recovery, newer]);
       expect(reminders.schedules, 1);
       checkSeries(8, 0);

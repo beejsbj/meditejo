@@ -84,7 +84,7 @@ class ReminderProvider {
     await _flutterLocalNotificationsPlugin.cancel(id: id);
   }
 
-  Future<Set<int>> pendingSeriesIds() async {
+  Future<Map<int, String?>> pendingSeries() async {
     await _initFuture;
     final pending = await _flutterLocalNotificationsPlugin
         .pendingNotificationRequests();
@@ -92,7 +92,7 @@ class ReminderProvider {
       for (final item in pending)
         if (item.id >= reminderSeriesBaseId &&
             item.id <= reminderSeriesBaseId + reminderSeriesCount)
-          item.id,
+          item.id: item.payload,
     };
   }
 
