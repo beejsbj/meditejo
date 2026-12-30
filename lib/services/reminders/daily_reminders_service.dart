@@ -164,6 +164,7 @@ class DailyRemindersScheduler {
   Future<void> _scheduleSeries(
     ReminderSeries series, {
     AppLocalizations? l10n,
+    bool Function()? stillCurrent,
   }) async {
     final generation = _generation;
     final localizations = l10n ?? _getFallbackLocalizations();
@@ -228,7 +229,9 @@ class DailyRemindersScheduler {
       'Scheduling daily reminder series from anchor: ${series.onDay(1)}',
     );
 
+    // A newer completion can finish while recovery reads the stats.
     if (generation != _generation ||
+        stillCurrent?.call() == false ||
         prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
             false ||
         prefs.getInt(SharedPreferenceConstants.savedHours) != series.hour ||
@@ -264,11 +267,13 @@ class DailyRemindersScheduler {
       savedMinute: savedMinute,
     );
     final now = clock();
+    bool Function()? stillCurrent;
     if (!series.onDay(1).isAfter(now)) {
       // Late recovery must neither install past dates nor discard the
       // remaining ones. Preserve an intact replacement (e.g. after deletion).
       if (!series.onDay(30).isAfter(now)) return;
       final previous = _desired;
+      stillCurrent = () => identical(previous, _desired);
       try {
         if (await reminders.hasFullSeries().timeout(
           const Duration(seconds: 2),
@@ -278,7 +283,7 @@ class DailyRemindersScheduler {
       } catch (e) {
         AppLogger.w('REMINDER', 'Could not check pending dates: $e');
       }
-      if (generation != _generation || !identical(previous, _desired)) return;
+      if (generation != _generation || !stillCurrent()) return;
       series = ReminderSeries.next(
         now.add(const Duration(milliseconds: 1)),
         series.hour,
@@ -291,7 +296,9 @@ class DailyRemindersScheduler {
         prefs.setInt(SharedPreferenceConstants.savedMinutes, series.minute),
       ]);
     }
-    if (generation == _generation) await _scheduleSeries(series, l10n: l10n);
+    if (generation == _generation) {
+      await _scheduleSeries(series, l10n: l10n, stillCurrent: stillCurrent);
+    }
   }
 
   (String, String) _copyForDay(

@@ -23,8 +23,11 @@ class _Reminders implements ReminderProvider {
   Completer<void>? entered;
   Completer<void>? resume;
 
+  Completer<bool>? pendingCheck;
+
   @override
-  Future<bool> hasFullSeries() async => items.length == 16;
+  Future<bool> hasFullSeries() =>
+      pendingCheck?.future ?? Future.value(items.length == 16);
 
   @override
   Future<void> cancelDailyNotification() async {}
@@ -127,6 +130,25 @@ void main() {
         checkSeries(7, 30);
       },
     );
+
+    test('a recovering schedule cannot replace a newer completion', () async {
+      await prefs.setInt(SharedPreferenceConstants.savedHours, 8);
+      await prefs.setInt(SharedPreferenceConstants.savedMinutes, 0);
+      await StatsManager().initialize();
+      reminders.pendingCheck = Completer<bool>();
+      final recovery = scheduler.rescheduleAfterSession(
+        endMs: DateTime(2026, 3, 5, 7).millisecondsSinceEpoch,
+        durationMs: 600000,
+      );
+      final newer = scheduler.rescheduleAfterSession(
+        endMs: service.clock().millisecondsSinceEpoch,
+        durationMs: 600000,
+      );
+      reminders.pendingCheck!.complete(false);
+      await Future.wait([recovery, newer]);
+      expect(reminders.schedules, 1);
+      checkSeries(8, 0);
+    });
 
     test('the shared choice updates before notification replies', () async {
       final scope = ProviderContainer(
