@@ -291,6 +291,39 @@ void main() {
       },
     );
 
+    test(
+      'clock repair retires superseded future alarms on elapsed IDs',
+      () async {
+        var now = DateTime(2026, 11, 1, 12);
+        await prefs.setInt(SharedPreferenceConstants.savedHours, 8);
+        await prefs.setInt(SharedPreferenceConstants.savedMinutes, 0);
+        final active = DailyRemindersScheduler(
+          prefs: prefs,
+          reminders: reminders,
+          clock: () => now,
+        );
+        await active.rescheduleAfterSession(
+          endMs: now.millisecondsSinceEpoch,
+          durationMs: 600000,
+        );
+        expect(reminders.items, hasLength(16));
+        now = DateTime(2026, 10, 20, 9);
+        await active.rescheduleAfterSession(
+          endMs: DateTime(2026, 10, 14, 12).millisecondsSinceEpoch,
+          durationMs: 600000,
+        );
+        expect(
+          reminders.cancelled,
+          List.generate(6, (i) => reminderSeriesBaseId + i),
+        );
+        expect(reminders.items, hasLength(10));
+        expect(
+          reminders.items.last.scheduledDate.millisecondsSinceEpoch,
+          DateTime(2026, 11, 13, 8).millisecondsSinceEpoch,
+        );
+      },
+    );
+
     test('a recovering schedule cannot replace a newer completion', () async {
       await prefs.setInt(SharedPreferenceConstants.savedHours, 8);
       await prefs.setInt(SharedPreferenceConstants.savedMinutes, 0);

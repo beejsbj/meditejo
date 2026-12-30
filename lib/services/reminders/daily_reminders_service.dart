@@ -293,9 +293,11 @@ class DailyRemindersScheduler {
     if (installed != null) {
       repair = {};
       for (final (index, item) in items.indexed) {
-        if (!item.scheduledDate.isAfter(now)) continue;
+        // A clock correction can strand future alarms on IDs already
+        // elapsed in this calendar. Recheck ownership before cancelling.
         final prior = installed[item.id];
-        if (!installed.containsKey(item.id) ||
+        if ((!installed.containsKey(item.id) &&
+                item.scheduledDate.isAfter(now)) ||
             (_firstAlarm(prior) != null && prior != payload)) {
           repair.add(index);
         }
