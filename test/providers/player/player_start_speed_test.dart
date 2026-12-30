@@ -31,6 +31,17 @@ class _Engine extends IosAudioHandler {
   bool speedFails = false;
   bool rejectPlay = false;
   int? playbackId;
+  final seeking = Completer<void>();
+  final finishSeek = Completer<void>();
+
+  @override
+  Duration? get duration => const Duration(hours: 1);
+
+  @override
+  Future<void> seek(Duration position) {
+    seeking.complete();
+    return finishSeek.future;
+  }
 
   @override
   Future<void> setSpeed(double speed) async {
@@ -55,8 +66,9 @@ class _Engine extends IosAudioHandler {
   @override
   Future<void> configureCues(
     CueSettings settings,
-    PlaybackRequest request,
-  ) async {}
+    PlaybackRequest request, {
+    void Function(pigeon.Track track, int positionMs)? onRestart,
+  }) async {}
 
   @override
   Future<void> play() async {
@@ -201,6 +213,19 @@ void main() {
     await c.read(playerProvider.notifier).play(_talk);
     expect(engine.order, ['url', 'play']);
     expect(c.read(playerProvider), _talk);
+  });
+
+  test('a superseded Resume seek cannot replace a pending Restart', () async {
+    final c = await container({});
+    final player = c.read(playerProvider.notifier);
+    final old = player.play(_talk.copyWith(startPositionMs: 754000));
+    await engine.seeking.future;
+    player.prepareRestart(_talk);
+    engine.finishSeek.complete();
+    await old;
+    expect(c.read(playerProvider)!.restart, isTrue);
+    expect(c.read(playerProvider)!.startPositionMs, 0);
+    expect(player.positionSession, isNull);
   });
 
   test('a superseded lookup cannot replace the pending restart', () async {

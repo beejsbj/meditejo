@@ -354,7 +354,6 @@ class IosAudioHandler extends BaseAudioHandler {
   final _trackStateSubject = BehaviorSubject<Track>();
   String? _sourceId;
   Track? _startedRecording;
-  final _recordingStarts = StreamController<Duration>.broadcast();
 
   Track get trackState => _trackStateSubject.value;
 
@@ -422,7 +421,7 @@ class IosAudioHandler extends BaseAudioHandler {
           (state) => (state: state, owner: _trackStateSubject.valueOrNull),
         ),
         _trackStateStream,
-        Rx.merge([_player.positionStream, _recordingStarts.stream]),
+        _player.positionStream,
         _player.bufferedPositionStream,
         _player.durationStream,
         _sessionCompleted.stream,
@@ -731,8 +730,9 @@ class IosAudioHandler extends BaseAudioHandler {
   /// individual beat deadlines, and keeps terminal state separate from 90%.
   Future<void> configureCues(
     CueSettings settings,
-    PlaybackRequest request,
-  ) async {
+    PlaybackRequest request, {
+    void Function(Track track, int positionMs)? onRestart,
+  }) async {
     _cueGeneration++;
     _nativeCues = usesNativeCues;
     if (!_nativeCues) return;
@@ -758,14 +758,16 @@ class IosAudioHandler extends BaseAudioHandler {
         final start = call.arguments as Map;
         if (_sourceId == null ||
             start['sourceId'] != _sourceId ||
+            _startedRecording != null ||
             _nativeNeedsBegin ||
             nativeHold) {
           return;
         }
-        _startedRecording = _trackStateSubject.valueOrNull;
-        _recordingStarts.add(
-          Duration(milliseconds: start['positionMs'] as int),
-        );
+        final track = trackState;
+        _startedRecording = track;
+        // This is a historical start, possibly delivered after pause or seek.
+        // It must never move the live playhead, especially on ordinary Resume.
+        if (request.restart) onRestart?.call(track, start['positionMs'] as int);
       } else if (call.method == 'countdownFinished') {
         _nativeCountdown = false;
         unawaited(_player.play());

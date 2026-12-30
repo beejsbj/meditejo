@@ -64,6 +64,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     // now is applied as soon as it is ready.
     if (request.startPositionMs > 0) {
       await seekToPosition(request.startPositionMs);
+      if (generation != _generation) return;
     }
     state = request;
   }
@@ -319,11 +320,44 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
       await iosAudioHandler.setUrl(downloadPath, request, trackData);
       if (generation != _generation) return;
       AppLogger.d('PLAYER', 'iOS setUrl succeeded');
-      await iosAudioHandler.configureCues(_cues!, request);
+      await iosAudioHandler.configureCues(
+        _cues!,
+        request,
+        onRestart: _recordRestart,
+      );
       if (generation != _generation) return;
       await iosAudioHandler.play();
       AppLogger.d('PLAYER', 'iOS play() called');
     }
+  }
+
+  // Queue the native sample immediately. By delivery the current transport
+  // can already be paused or buffering, or this attempt can have retired.
+  void _recordRestart(pigeon.Track track, int positionMs) {
+    final session = positionSession;
+    if (!ref.mounted ||
+        session == null ||
+        !session.restart ||
+        session.id != track.playbackId) {
+      return;
+    }
+    final tracker = ref.read(playbackPositionTrackerProvider);
+    unawaited(
+      tracker.onState(
+        session: session,
+        playbackId: track.playbackId,
+        trackId: track.id,
+        fileId: track.fileId,
+        positionMs: positionMs,
+        durationMs:
+            (iosAudioHandler.duration?.inMilliseconds ?? 0) +
+            iosAudioHandler.extensionMs,
+        isPlaying: true,
+        isRecordingPlaying: true,
+        historicalStart: true,
+        isCompleted: false,
+      ),
+    );
   }
 
   Future<bool> _waitForServiceReadiness() async {

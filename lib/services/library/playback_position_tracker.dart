@@ -82,10 +82,12 @@ class PlaybackPositionTracker {
     required bool isPlaying,
     required bool isCompleted,
     String fileId = '',
+    bool historicalStart = false,
   }) {
     // Check the attempt at receipt. Earlier valid writes already in the queue
     // finish before this attempt can replace them, even on a same-file retry.
     if (session == null ||
+        (historicalStart && !session.restart) ||
         session.id != playbackId ||
         session.trackId != trackId ||
         session.fileId != fileId ||
@@ -95,15 +97,20 @@ class PlaybackPositionTracker {
     }
     // Capture on receipt so even an in-flight periodic write cannot hide
     // the latest tick. A countdown alone has no recording position to save.
-    _playing =
-        isPlaying &&
-            !isCompleted &&
-            (isRecordingPlaying || _playing?.id == session.id)
-        ? (id: session.id, positionMs: positionMs, durationMs: durationMs)
-        : null;
+    // A delayed native start can prove Restart even after pause or seek.
+    // Its historical position is never the live position to flush on Close.
+    if (!historicalStart) {
+      _playing =
+          isPlaying &&
+              !isCompleted &&
+              (isRecordingPlaying || _playing?.id == session.id)
+          ? (id: session.id, positionMs: positionMs, durationMs: durationMs)
+          : null;
+    }
     final turn = _queue.then(
       (_) => _handle(
         session: session,
+        historicalStart: historicalStart,
         isRecordingPlaying: isRecordingPlaying,
         trackId: trackId,
         positionMs: positionMs,
@@ -122,6 +129,7 @@ class PlaybackPositionTracker {
 
   Future<void> _handle({
     required PlaybackPositionSession session,
+    required bool historicalStart,
     required bool isRecordingPlaying,
     required String trackId,
     required int positionMs,
@@ -149,6 +157,7 @@ class PlaybackPositionTracker {
       _waitingForRestart = false;
     }
 
+    if (historicalStart) return;
     if (isCompleted) {
       _wasPlaying = false;
       await store.clearPosition(trackId);

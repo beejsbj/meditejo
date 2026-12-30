@@ -207,6 +207,7 @@ void main() {
       String fileId = 'file1',
       bool playing = true,
       bool recording = true,
+      bool historicalStart = false,
       bool completed = false,
     }) => tracker.onState(
       session: session,
@@ -217,6 +218,7 @@ void main() {
       durationMs: 3600000,
       isPlaying: playing,
       isRecordingPlaying: recording,
+      historicalStart: historicalStart,
       isCompleted: completed,
     );
 
@@ -269,6 +271,27 @@ void main() {
         expect((await store.resumePoint(current.trackId))!.fileId, 'file1');
       },
     );
+
+    test(
+      'a short recording between countdown and Close replaces 12:34',
+      () async {
+        await report(0, recording: false);
+        await report(0, playing: false, recording: false);
+        // The matching native start can arrive after the paused state or
+        // between Android polls. Close must queue behind this first sample.
+        final started = report(350);
+        await tracker.onStop(current);
+        await started;
+        expect(await position(), isNull);
+      },
+    );
+
+    test('a delayed start cannot turn a stale pause into a rewind', () async {
+      await report(17000, historicalStart: true);
+      await report(0, playing: false, recording: false);
+      await tracker.onStop(current);
+      expect(await position(), 17000);
+    });
 
     test('close uses the last matching tick after a stale callback', () async {
       await report(0);

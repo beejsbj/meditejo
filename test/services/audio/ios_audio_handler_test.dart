@@ -710,14 +710,17 @@ void main() {
       playbackId: id,
     );
 
+    final starts = <(int?, int)>[];
     Future<void> started(int id) => _fromSwift('recordingStarted', {
       'sourceId': 'source-$id',
-      'positionMs': 350,
+      'positionMs': id == 1 ? 0 : 350,
     });
     Future<void> play() async {
       await handler.configureCues(
         CueSettings(countdownSeconds: countdown),
-        _guided,
+        _guided.copyWith(restart: loads == 2),
+        onRestart: (track, position) =>
+            starts.add((track.playbackId, position)),
       );
       expect((calls.last.arguments as Map)['sourceId'], 'source-$loads');
       await handler.play();
@@ -733,7 +736,13 @@ void main() {
     streams.playerState.add(PlayerState(true, ProcessingState.ready));
     await _settle();
     expect(events.last.isRecordingPlaying, isFalse);
+    // Resume has already sought to 12:34. A late native zero must not
+    // rewind this timeline, even if Close is the very next action.
     await started(1);
+    await _settle();
+    expect(events.last.position.inMilliseconds, 754000);
+    expect(starts, isEmpty);
+    streams.position.add(const Duration(milliseconds: 754350));
     await _settle();
     expect(events.last.isRecordingPlaying, isTrue);
 
@@ -767,21 +776,32 @@ void main() {
       isEmpty,
     );
 
-    streams.playerState.add(PlayerState(true, ProcessingState.ready));
+    expect(starts, isEmpty);
+
+    // On Retry, the matching one-shot sample survives either ordering.
+    final paused = countdown == 0;
+    final processing = paused
+        ? ProcessingState.ready
+        : ProcessingState.buffering;
+    when(() => player.playing).thenReturn(!paused);
+    when(() => player.processingState).thenReturn(processing);
+    streams.playerState.add(PlayerState(!paused, processing));
     await _settle();
     await started(2);
+    await started(2);
     await _settle();
+    expect(starts, [(2, 350)]);
     expect(events.last.track.playbackId, 2);
-    expect(events.last.isRecordingPlaying, isTrue);
-    expect(events.last.position.inMilliseconds, 350);
+    expect(events.last.playerState.playing, !paused);
+    expect(events.last.position.inMilliseconds, 9000);
   }
 
   test(
-    'a rejected iOS start keeps the recording unconfirmed',
+    'iOS distinguishes rejection from a start reported after pause',
     () => checkRecordingStart(0),
   );
   test(
-    'a rejected iOS start after countdown keeps the recording unconfirmed',
+    'iOS accepts a start reported while buffering after countdown',
     () => checkRecordingStart(5),
   );
 
