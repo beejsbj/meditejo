@@ -156,6 +156,9 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   ProviderSubscription<CueSettings>? _cueSubscription;
   bool _customized = false;
   bool _playRequested = false;
+  // A stopped queue can share both IDs with a new timer. Wait for a fresh
+  // position after play has accepted this request, even on a warm restart.
+  Object? _timerStateAtLoad;
   bool _dndRequested = false;
   bool _autoplayPending = false;
   bool _finishing = false;
@@ -359,6 +362,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         !_popped &&
         !_isClosing &&
         identical(ref.read(playerProvider), request);
+    _timerStateAtLoad = null;
     _completionGate.reset();
     ref.read(cueRuntimeProvider.notifier).reset();
     try {
@@ -412,6 +416,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       await ref.read(playerProvider.notifier).play(request);
       // Back can cancel a pending start while this route is still mounted.
       if (!ownsStart() || !_playRequested) return;
+      if (request.isTimer) _timerStateAtLoad = ref.read(audioStateProvider);
       _completionGate.trackLoaded(
         isCompleted: ref.read(audioStateProvider).isCompleted,
       );
@@ -874,9 +879,17 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     if (request == null || !request.isTimer) return;
     if (_endScreenOpened || _isClosing) return;
 
-    final elapsed = Duration(
-      seconds: ref.read(audioStateProvider).position ~/ 1000,
-    );
+    if (!_ownsPreparation || _popped) return;
+    final sample = ref.read(audioStateProvider);
+    if (!_playRequested ||
+        _timerStateAtLoad == null ||
+        identical(sample, _timerStateAtLoad) ||
+        sample.track.id != request.trackId ||
+        sample.track.fileId != request.fileId) {
+      _handleClose();
+      return;
+    }
+    final elapsed = Duration(seconds: sample.position ~/ 1000);
     final recorded = elapsed >= kMinRecordedTimerSession;
 
     if (!recorded) {

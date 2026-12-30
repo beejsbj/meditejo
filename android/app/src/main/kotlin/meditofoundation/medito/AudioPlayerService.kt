@@ -105,16 +105,13 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
     private val serviceJob = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.Main + serviceJob)
-    private val backgroundScope = CoroutineScope(Dispatchers.Default + serviceJob)
     private var positionUpdateJob: Job? = null
     private val fadeOutDurationMillis = 10000
     private val handler = Handler(Looper.myLooper() ?: Looper.getMainLooper())
-    @Volatile
-    private var isUpdatingPlaybackState = false
 
     private fun startPositionUpdates() {
         positionUpdateJob?.cancel()
-        positionUpdateJob = backgroundScope.launch {
+        positionUpdateJob = serviceScope.launch {
             while (isActive) {
                 updatePlaybackState()
                 delay(1000) // 1 second interval
@@ -126,61 +123,32 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         positionUpdateJob?.cancel()
     }
 
-    private suspend fun updatePlaybackState() {
+    // Sample and send on main in one turn. A handler post could deliver the
+    // old position after Stop, registration or even a same-timer restart.
+    private fun updatePlaybackState() {
+        if (notificationOwner == null || !launch.canUseQueue(startPending)) return
         if (!::primaryPlayer.isInitialized) return
-        
-        // Skip if previous update is still in progress to prevent accumulation
-        if (isUpdatingPlaybackState) {
-            return
-        }
-
         try {
-            isUpdatingPlaybackState = true
-            
-            // ExoPlayer methods should be called on main thread for thread safety
-            val state = withContext(Dispatchers.Main) {
-                if (!::primaryPlayer.isInitialized) return@withContext null
-                
-                sampleListeningFromPlayer()
-                // The countdown and the silence are part of the session: report it as running.
-                val sessionRunning = primaryPlayer.isPlaying || (::cues.isInitialized && cues.isHoldRunning())
-                // A guided session reads as if the recording were longer by Extend.
-                PlaybackState(
-                    isPlaying = sessionRunning,
-                    position = sessionPositionMs(),
-                    volume = primaryPlayer.volume.toLong(),
-                    speed = Speed(primaryPlayer.playbackParameters.speed.toDouble()),
-                    isBuffering = primaryPlayer.playbackState == Player.STATE_BUFFERING,
-                    duration = sessionDurationMs(),
-                    isSeeking = primaryPlayer.playbackState == Player.STATE_BUFFERING,
-                    isCompleted = false, // Completion is emitted by the native listener.
-                    track = trackFromCurrentMediaItem()
-                )
-            } ?: return
-
-            // Apply background sound volume on main thread (touches ExoPlayer)
-            withContext(Dispatchers.Main) {
-                applyBackgroundSoundVolume(state.duration, state.position)
-                recordThresholdCompletionIfEarned()
-            }
-
-            // Pigeon channel communication - already async/non-blocking
-            // Post to main thread handler to ensure thread safety for callback
-            val api = meditoAudioApi
-            if (api != null) {
-                handler.post {
-                    api.updatePlaybackState(state) {
-                        if (state.isCompleted && !isCompletionHandled) {
-                            isCompletionHandled = true
-                            handleTrackCompletion(state)
-                        }
-                    }
-                }
-            }
+            sampleListeningFromPlayer()
+            // The countdown and the silence are part of the session: report it as running.
+            val sessionRunning = primaryPlayer.isPlaying || (::cues.isInitialized && cues.isHoldRunning())
+            // A guided session reads as if the recording were longer by Extend.
+            val state = PlaybackState(
+                isPlaying = sessionRunning,
+                position = sessionPositionMs(),
+                volume = primaryPlayer.volume.toLong(),
+                speed = Speed(primaryPlayer.playbackParameters.speed.toDouble()),
+                isBuffering = primaryPlayer.playbackState == Player.STATE_BUFFERING,
+                duration = sessionDurationMs(),
+                isSeeking = primaryPlayer.playbackState == Player.STATE_BUFFERING,
+                isCompleted = false, // Completion is emitted by the native listener.
+                track = trackFromCurrentMediaItem()
+            )
+            applyBackgroundSoundVolume(state.duration, state.position)
+            recordThresholdCompletionIfEarned()
+            meditoAudioApi?.updatePlaybackState(state) { /* no reply needed */ }
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error updating playback state: ${e.message}")
-        } finally {
-            isUpdatingPlaybackState = false
         }
     }
 
@@ -223,27 +191,6 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         )
 
         api.updatePlaybackState(state) { /* fire-and-forget */ }
-    }
-
-    private fun handleTrackCompletion(state: PlaybackState) {
-        val completionData = createCompletionData(state)
-        saveAndSendCompletionData(completionData)
-    }
-
-    private fun createCompletionData(state: PlaybackState): CompletionData {
-        // The state reads as the extended session; the completion's length is
-        // the recording's own, with Extend in the real time beside it.
-        val recording = if (extendsTimeline() && ::primaryPlayer.isInitialized) {
-            primaryPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: state.duration
-        } else state.duration
-        return CompletionData(
-            trackId = state.track.id,
-            duration = recording,
-            fileId = state.track.fileId,
-            guideId = state.track.artist,
-            timestamp = System.currentTimeMillis(),
-            realDuration = realDurationOf(recording),
-        )
     }
 
     // The real time this pass took, beside the recording's length: the
@@ -825,7 +772,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         if (playbackState == Player.STATE_ENDED) {
             // Drive completion + notification teardown natively and immediately.
             // This fires regardless of whether the Flutter engine is alive, unlike
-            // the Dart-reply-gated poll path in updatePlaybackState(). Skipping the
+            // the position updates sent to the UI. Skipping the
             // updateNotification() below avoids re-posting the stuck "ended" card.
             if (!isCompletionHandled) {
                 isCompletionHandled = true
@@ -1015,6 +962,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             flutterEngine = engine
             if (requested) {
                 handler.removeCallbacks(pendingFinish)
+                stopPositionUpdates()
                 val owner = launch.register()
                 // Dart may die while configuring. Bound this hold even if no
                 // abort arrives. Never expire a replacement or a countdown.
@@ -1024,7 +972,6 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                     }
                 }, (startDeadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
             }
-            startPositionUpdates()
         } catch (e: Exception) {
             Log.e(TAG, "Could not register audio channels", e)
             clearNotification()
@@ -1175,9 +1122,6 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 // Update notification
                 updateNotification()
                 
-                // Start position updates
-                startPositionUpdates()
-                
                 // Restart background sound if it was playing before
                 if (wasBackgroundPlaying && backgroundSoundUri != null && !backgroundMusicPlayer.isPlaying) {
                     Log.d(TAG, "🔊 Restarting background sound that was playing before")
@@ -1214,6 +1158,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             }
 
             launch.beginPlayback()
+            startPositionUpdates()
             Log.d(TAG, "🔊 Started primary audio playback preparation")
 
             return true

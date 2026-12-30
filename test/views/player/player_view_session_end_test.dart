@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -42,6 +43,7 @@ PlaybackState _state({
   required int positionMs,
   required int durationMs,
   bool playing = false,
+  PlaybackRequest? source,
 }) {
   return PlaybackState(
     isPlaying: playing,
@@ -53,9 +55,9 @@ PlaybackState _state({
     speed: Speed(speed: 1),
     volume: 100,
     track: pigeon.Track(
-      id: '',
+      id: source?.trackId ?? '',
       title: '',
-      fileId: '',
+      fileId: source?.fileId ?? '',
       description: '',
       imageUrl: '',
       artist: '',
@@ -64,7 +66,8 @@ PlaybackState _state({
 }
 
 class _FakePlayer extends PlayerProvider {
-  _FakePlayer(this.initial);
+  _FakePlayer(this.initial, {this.pending});
+  final Completer<void>? pending;
 
   final PlaybackRequest initial;
   final played = <PlaybackRequest>[];
@@ -77,6 +80,7 @@ class _FakePlayer extends PlayerProvider {
   Future<void> play(PlaybackRequest request) async {
     played.add(request);
     state = request;
+    if (pending != null) await pending!.future;
   }
 
   @override
@@ -302,6 +306,47 @@ void main() {
     );
   });
 
+  for (final previous in [_first, _timer]) {
+    for (final accepted in [false, true]) {
+      testWidgets(
+        'Timer stop ignores ${previous.trackId} before a new sample (accepted: $accepted)',
+        (tester) async {
+          final pending = Completer<void>();
+          final player = _FakePlayer(_timer, pending: pending);
+          final bell = _Bell();
+          await tester.pumpWidget(
+            _player(player: player, prefs: prefsDark, bell: bell),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(player.played, [_timer]);
+          final audio = ProviderScope.containerOf(
+            tester.element(find.byType(PlayerView)),
+          ).read(audioStateProvider.notifier);
+          audio.updatePlaybackState(
+            _state(
+              completed: false,
+              positionMs: 95000,
+              durationMs: 600000,
+              source: previous,
+            ),
+          );
+          if (accepted) pending.complete();
+          await tester.pump();
+          await tester.tap(find.byIcon(Icons.stop_rounded));
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 1));
+          expect(player.stops, 1);
+          expect(find.byType(EndScreenView), findsNothing);
+          expect(bell.rung, isEmpty);
+          await tester.pumpWidget(const SizedBox());
+          if (!accepted) pending.complete();
+          await tester.pump(const Duration(seconds: 4));
+        },
+      );
+    }
+  }
+
   Future<void> endTimerEarly(
     WidgetTester tester, {
     required CueSettings practice,
@@ -325,6 +370,7 @@ void main() {
     audio.updatePlaybackState(
       _state(
         completed: false,
+        source: _timer,
         positionMs: 120000,
         durationMs: 600000,
         playing: true,
