@@ -301,7 +301,19 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     } else {
       // A handoff stop is asynchronous on iOS. Let it finish before
       // reusing the shared player for a replacement.
-      if (_iosStop != null) await _iosStop;
+      final stopping = _iosStop;
+      if (stopping != null) {
+        try {
+          await stopping.timeout(const Duration(seconds: 10));
+        } on TimeoutException {
+          // Fail visibly. Retry can use a fresh stop acknowledgement even
+          // when a platform reply to the first request was lost.
+          if (generation == _generation && identical(stopping, _iosStop)) {
+            _stopIosAudio();
+          }
+          rethrow;
+        }
+      }
       if (generation != _generation) return;
       AppLogger.d('PLAYER', 'On iOS - setting up audio');
       setRepeatMode(repeatMode);
@@ -354,10 +366,14 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     if (Platform.isAndroid) {
       _stopAndroidAudio();
     } else {
-      _iosStop = iosAudioHandler.stop().catchError((Object error) {
-        AppLogger.w('PLAYER', 'Could not stop iOS audio: $error');
-      });
+      _stopIosAudio();
     }
+  }
+
+  void _stopIosAudio() {
+    _iosStop = iosAudioHandler.stop().catchError((Object error) {
+      AppLogger.w('PLAYER', 'Could not stop iOS audio: $error');
+    });
   }
 
   void setSpeed(double speed) => unawaited(_applySpeed(speed));

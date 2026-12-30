@@ -156,6 +156,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   ProviderSubscription<CueSettings>? _cueSubscription;
   bool _customized = false;
   bool _playRequested = false;
+  bool _dndRequested = false;
   bool _autoplayPending = false;
   bool _finishing = false;
   bool _cancelAutoplay = false;
@@ -460,6 +461,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       AppLogger.e('PLAYER', 'Failed to start playback', e, st);
       // Android already aborted this attempt. On iOS retain the existing
       // stop-on-Back behavior if a resume seek failed after playback began.
+      _releaseDnd();
       if (!Platform.isIOS) _playRequested = false;
       _countdownPoll?.cancel();
       _countdownPoll = null;
@@ -494,11 +496,19 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     // Retry after Back belongs to this route's failed recording.
     if (!_ownsPreparation) {
       final player = ref.read(playerProvider.notifier);
-      player.prepare(request);
-      _preparation = player.preparation;
-      ref
-          .read(backgroundSoundsNotifierProvider.notifier)
-          .setTimerScope(request.isTimer);
+      // Reusing this State would also reuse its cancelled interlude,
+      // polling, completion gate and continuations for the old recording.
+      final route = PlayerView.prepareRoute(
+        ModalRoute.of(context),
+        player,
+        request,
+        expected: player.preparation,
+        skipCustomize: widget.skipCustomize || _customized,
+      );
+      if (route != null) {
+        unawaited(Navigator.of(context).pushReplacement<void, void>(route));
+      }
+      return;
     }
     setState(() {
       _startError = null;
@@ -593,14 +603,18 @@ class _PlayerViewState extends ConsumerState<PlayerView>
               : ref.read(cueSettingsProvider(scope)).soundscapeSelection),
     );
 
-    // Only enable DND if permission is already granted and toggle is on
-    if (Platform.isAndroid) {
-      final dndNotifier = ref.read(dndProvider.notifier);
-      final hasAccess = await dndNotifier.hasAccess();
-      if (hasAccess && _ownsPreparation && !_popped && !_isClosing) {
-        await dndNotifier.setDndMode(true);
-      }
+    // The notifier checks permission and the user's preference. Enqueue
+    // now so a handoff always releases after this request.
+    if (Platform.isAndroid && _ownsPreparation && !_popped && !_isClosing) {
+      _dndRequested = true;
+      await ref.read(dndProvider.notifier).setDndMode(true);
     }
+  }
+
+  void _releaseDnd() {
+    if (!_dndRequested) return;
+    _dndRequested = false;
+    unawaited(ref.read(dndProvider.notifier).setDndMode(false));
   }
 
   @override
@@ -942,11 +956,11 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     }
     _isClosing = true;
 
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_ownsPreparation || _popped) return;
       _resetState();
       _stopAudio();
 
-      await ref.read(dndProvider.notifier).setDndMode(false);
       _endScreenOpened = false;
 
       if (shouldPop && Navigator.canPop(context)) {
@@ -965,7 +979,9 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   }
 
   void _stopAudio() {
-    if (!_playRequested || !_ownsPreparation) return;
+    if (!_ownsPreparation) return;
+    _releaseDnd();
+    if (!_playRequested) return;
     _playRequested = false;
     // Leaving during an autoplay interlude: the native hold goes now.
     if (_autoplayPending) {
@@ -1026,7 +1042,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         // statsProvider via refreshFromLocal — so no refresh() is needed
         // here. We pass the pre-session snapshot so EndScreenView can
         // animate from the old streak to the current one.
-        unawaited(ref.read(dndProvider.notifier).setDndMode(false));
+        _releaseDnd();
 
         // pushReplacement swaps whatever route is on top. If a sheet (repeat,
         // speed, background sound) is open when the session ends, that would

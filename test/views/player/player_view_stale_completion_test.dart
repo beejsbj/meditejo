@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/models/local_all_stats.dart';
+import 'package:medito/models/pack/pack_model.dart';
 import 'package:medito/models/player/playback_request.dart';
 import 'package:medito/providers/background_sounds/background_sounds_notifier.dart';
 import 'package:medito/providers/cues/cue_settings_provider.dart';
@@ -416,6 +417,83 @@ void main() {
     },
   );
 
+  testWidgets('Retry replaces a displaced autoplay interlude', (tester) async {
+    final player = _RetryPlayer()..accepted = true;
+    final pending = Completer<PackModel>();
+    await tester.pumpWidget(
+      PreviewShell(
+        prefs: {
+          ...prefsDark,
+          'cues.v1.practice': '{"version":1,"autoplay":true}',
+        },
+        overrides: [
+          playerProvider.overrideWith(() => player),
+          cueScopeForRequestProvider.overrideWith(
+            (ref, request) async =>
+                const CueScope(CueKind.practice, courseId: 'course'),
+          ),
+          packDataProvider(
+            packId: 'course',
+          ).overrideWith((ref) => pending.future),
+          audioStateProvider.overrideWith(AudioStateNotifier.new),
+          backgroundSoundsNotifierProvider.overrideWith(
+            _SilentBackgroundSounds.new,
+          ),
+          statsProvider.overrideWith(_Stats.new),
+          reviewServiceProvider.overrideWithValue(_Review()),
+        ],
+        child: const PlayerView(skipCustomize: true),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    final context = tester.element(find.byType(PlayerView));
+    final nav = Navigator.of(context);
+    final container = ProviderScope.containerOf(context, listen: false);
+    final audio = container.read(audioStateProvider.notifier);
+    Future<void> finish() async {
+      audio.updatePlaybackState(
+        _state(completed: false, positionMs: 1, playing: true),
+      );
+      await tester.pump();
+      audio.updatePlaybackState(_state(completed: true, positionMs: 48024));
+      await tester.pump();
+      await tester.pump();
+    }
+
+    await finish();
+    expect(find.text('Next session'), findsOneWidget);
+    final route = PlayerView.prepareRoute(
+      ModalRoute.of(context),
+      player,
+      _welcome.copyWith(trackId: 'timer-60'),
+      expected: player.preparation,
+      skipCustomize: true,
+    )!;
+    unawaited(nav.push(route));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    nav.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    pending.complete(const PackModel(id: 'course', title: 'Course'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(PlayerScreenLayout), findsOneWidget);
+    expect(find.text('Next session'), findsNothing);
+    expect(find.byType(EndScreenView), findsNothing);
+    expect(player.requests.last, _welcome);
+    await finish();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(EndScreenView), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
   for (final exit in ['Back', 'replacement', 'same recording']) {
     testWidgets('pending cue scope loses ownership on $exit', (tester) async {
       final scope = Completer<CueScope>();
@@ -626,6 +704,10 @@ void main() {
         await tester.tap(find.text('Retry'));
         await tester.pump();
         await tester.pump();
+        if (replacement) {
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(find.byType(PlayerView, skipOffstage: false), findsOneWidget);
+        }
         expect(player.requests, [
           request,
           if (replacement) _welcome.copyWith(trackId: 'timer-60'),

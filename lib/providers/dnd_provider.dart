@@ -77,17 +77,24 @@ class DndNotifier extends Notifier<bool> {
     await prefs.setBool(SharedPreferenceConstants.dndEnabled, value);
   }
 
+  Future<void> _filterTail = Future<void>.value();
+  bool _applied = false;
+
   /// Applies or lifts Do Not Disturb around playback. Best effort: no-op when
   /// the preference is off or access has been revoked.
-  Future<void> setDndMode(bool enable) async {
+  Future<void> setDndMode(bool enable) =>
+      _filterTail = _filterTail.then((_) => _applyFilter(enable));
+
+  Future<void> _applyFilter(bool enable) async {
     if (!Platform.isAndroid) return;
 
     try {
       final hasAccess = await _dndPlugin.isNotificationPolicyAccessGranted();
-      if (hasAccess && state) {
+      if (hasAccess && (enable ? state : _applied)) {
         await _dndPlugin.setInterruptionFilter(
           enable ? InterruptionFilter.alarms : InterruptionFilter.all,
         );
+        _applied = enable;
       }
     } catch (e) {
       // Handle the error silently as this is a best-effort feature
