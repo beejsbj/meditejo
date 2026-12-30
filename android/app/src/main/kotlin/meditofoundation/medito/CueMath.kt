@@ -245,9 +245,10 @@ internal object CueMath {
     fun spokenAt(intervalMs: Double, bellRang: Boolean): Double =
         intervalMs + if (bellRang) SPOKEN_LEAD_MS else 0.0
 
-    /** Whether a line due at [atMs] may start: not in the session's last minute. An unknown end allows it. */
-    fun spokenAllowed(atMs: Double, endMs: Double?): Boolean =
-        endMs == null || atMs <= endMs - SPOKEN_QUIET_END_MS
+    /** A late tick may still start a line if the full quiet minute remains at playback time. */
+    fun spokenAllowed(dueMs: Double, sessionMs: Double, endMs: Double?): Boolean =
+        sessionMs - dueMs in 0.0..SPOKEN_LATE_TOLERANCE_MS &&
+            (endMs == null || sessionMs <= endMs - SPOKEN_QUIET_END_MS)
 
     /**
      * Index of the next line to speak: the first at or after [from] in [lines]

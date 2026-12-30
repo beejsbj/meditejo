@@ -190,12 +190,28 @@ class CueMathTest {
     }
 
     @Test fun aLineFollowsItsBellAndNeverStartsInTheLastMinute() {
-        assertEquals(304_000.0, CueMath.spokenAt(300_000.0, bellRang = true), 0.0)
-        assertEquals(300_000.0, CueMath.spokenAt(300_000.0, bellRang = false), 0.0)
-        val end = 600_000.0
-        assertTrue(CueMath.spokenAllowed(end - 60_000.0, end))
-        assertFalse(CueMath.spokenAllowed(end - 59_999.0, end))
-        assertTrue(CueMath.spokenAllowed(10_000_000.0, null)) // open-ended: no end to keep quiet before
+        val due = CueMath.spokenAt(300_000.0, bellRang = true)
+        assertEquals(304_000.0, due, 0.0)
+        val end = 364_000.0
+        assertTrue(CueMath.spokenAllowed(due, due, end))
+        assertFalse(CueMath.spokenAllowed(due, due + 1, end))
+        assertFalse(CueMath.spokenAllowed(due, due, end - 1))
+    }
+
+    @Test fun aLateIntervalWithoutABellAlsoKeepsTheLastMinuteQuiet() {
+        val due = CueMath.spokenAt(300_000.0, bellRang = false)
+        assertEquals(300_000.0, due, 0.0)
+        assertTrue(CueMath.spokenAllowed(due, due + 1000, 361_000.0))
+        assertFalse(CueMath.spokenAllowed(due, due + 1000, 360_000.0))
+    }
+
+    @Test fun aLineCanWaitAtMostThreeSecondsEvenWithNoEnd() {
+        val due = 300_000.0
+        for (end in listOf(600_000.0, null)) {
+            assertFalse(CueMath.spokenAllowed(due, due - 1, end))
+            assertTrue(CueMath.spokenAllowed(due, due + 3000, end))
+            assertFalse(CueMath.spokenAllowed(due, due + 3001, end))
+        }
     }
 
     @Test fun noLineIsSpokenTwiceEvenAfterAReshuffle() {

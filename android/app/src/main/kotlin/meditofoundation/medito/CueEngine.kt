@@ -740,7 +740,7 @@ internal class CueEngine(
         if (sessionMs >= spokenAtMs) {
             val due = spokenAtMs
             spokenAtMs = Double.MAX_VALUE
-            if (sessionMs - due <= CueMath.SPOKEN_LATE_TOLERANCE_MS && CueMath.spokenAllowed(due, endMs)) speakNext(cfg)
+            if (CueMath.spokenAllowed(due, sessionMs, endMs)) speakNext(cfg)
         }
     }
 
