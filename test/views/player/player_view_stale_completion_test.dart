@@ -17,6 +17,7 @@ import 'package:medito/providers/providers.dart';
 import 'package:medito/providers/review_service_provider.dart';
 import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/services/library/library_models.dart';
+import 'package:medito/services/library/playback_position_tracker.dart';
 import 'package:medito/services/review_service.dart';
 import 'package:medito/src/audio_pigeon.g.dart';
 import 'package:medito/views/end_screen/end_screen_view.dart';
@@ -28,15 +29,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../helpers/memory_session_store.dart';
 
 class _DisplacedStore extends MemorySessionStore {
+  final lookup = Completer<void>();
+
   @override
-  Future<ResumePoint?> resumePoint(String trackId) async =>
-      trackId == _welcome.trackId
-      ? const ResumePoint(
-          positionMs: 754000,
-          durationMs: 3600000,
-          fileId: 'welcome-file',
-        )
-      : null;
+  Future<ResumePoint?> resumePoint(String trackId) async {
+    await lookup.future;
+    return trackId == _welcome.trackId
+        ? const ResumePoint(
+            positionMs: 754000,
+            durationMs: 3600000,
+            fileId: 'welcome-file',
+          )
+        : null;
+  }
 }
 
 const _welcome = PlaybackRequest(
@@ -387,6 +392,7 @@ void main() {
   testWidgets(
     'a cancelled replacement cannot leave the first recording playing',
     (tester) async {
+      final store = _DisplacedStore();
       final player = _RetryPlayer()
         ..accepted = true
         ..seekable = true;
@@ -397,7 +403,10 @@ void main() {
           prefs: prefsDark,
           overrides: [
             playerProvider.overrideWith(() => player),
-            libraryStoreProvider.overrideWithValue(_DisplacedStore()),
+            libraryStoreProvider.overrideWithValue(store),
+            playbackPositionTrackerProvider.overrideWithValue(
+              PlaybackPositionTracker(store, parentsOf: (_) async => []),
+            ),
             cueScopeForRequestProvider.overrideWith((ref, request) async {
               if (request.trackId == 'replacement') return held.future;
               return const CueScope(CueKind.practice);
@@ -450,6 +459,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.text('Retry'), findsOneWidget);
       expect(player.stops, 1);
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await tester.pump(const Duration(seconds: 6));
+      store.lookup.complete();
+      await tester.pump();
+      expect(player.requests, [_welcome]);
       await tester.tap(find.text('Retry'));
       await tester.pump();
       await tester.pump();

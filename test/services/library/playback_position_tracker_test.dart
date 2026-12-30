@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
@@ -50,6 +52,26 @@ void main() {
     isPlaying: playing,
     isCompleted: done,
   );
+
+  test('Retry waits for a pending seek and respects later clears', () async {
+    final lookup = Completer<List<String>>();
+    tracker = PlaybackPositionTracker(store, parentsOf: (_) => lookup.future);
+    final first = play(1000);
+    final seek = play(354000);
+    final retry = tracker.retryPosition('lib-track-1', 'file');
+    lookup.complete([]);
+    await Future.wait([first, seek]);
+    expect(await retry, 354000);
+    for (final cleared in [2000, 585000]) {
+      await play(354000);
+      final pause = play(cleared, playing: false);
+      expect(await tracker.retryPosition('lib-track-1', 'file'), 0);
+      await pause;
+    }
+    await store.savePosition('lib-track-1', 45000, 600000, fileId: 'other');
+    expect(await tracker.retryPosition('lib-track-1', 'file'), 0);
+    expect(await tracker.retryPosition('lib-track-1', 'other'), 45000);
+  });
 
   test('saves every few seconds of listening, quietly', () async {
     final before = store.positionsRevision.value;

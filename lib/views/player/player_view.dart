@@ -140,6 +140,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   AppError? _startError;
   PlaybackRequest? _retryRequest;
   bool _recordingLoaded = false;
+  bool _readingPosition = false;
 
   /// Whether playback has actually started on this screen. Until it has, the
   /// play button shows a spinner regardless of the shared audio state, which
@@ -531,17 +532,20 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       // A displaced recording can have progressed since its original
       // request. A failed or unfinished start still retries that request.
       if (!restart && _recordingLoaded && !_autoplayPending) {
+        if (_readingPosition) return;
+        setState(() => _readingPosition = true);
         try {
-          final point = await ref
-              .read(libraryStoreProvider)
-              .resumePoint(request.trackId);
-          if (point != null && point.appliesTo(request.fileId)) {
-            request = request.copyWith(startPositionMs: point.positionMs);
-          }
+          final position = await ref
+              .read(playbackPositionTrackerProvider)
+              .retryPosition(request.trackId, request.fileId)
+              .timeout(const Duration(seconds: 5));
+          request = request.copyWith(startPositionMs: position);
         } catch (e) {
           // A read failure is not permission to start at zero.
           AppLogger.w('PLAYER', 'Could not read the current bookmark: $e');
           return;
+        } finally {
+          if (mounted) setState(() => _readingPosition = false);
         }
       }
       if (!mounted || _popped || _isClosing) return;
@@ -694,17 +698,19 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     if (failure case final error?) {
       return PopScope<void>(
         onPopInvokedWithResult: _onPop,
-        child: MeditoErrorWidget(
-          error: error,
-          onTap: _retryPlayback,
-          onStartFromBeginning:
-              error is TimeoutError &&
-                  Theme.of(context).platform == TargetPlatform.android &&
-                  (_retryRequest?.startPositionMs ?? 0) > 0 &&
-                  !_retryRequest!.isTimer
-              ? () => _retryPlayback(restart: true)
-              : null,
-        ),
+        child: _readingPosition
+            ? const Center(child: CircularProgressIndicator())
+            : MeditoErrorWidget(
+                error: error,
+                onTap: _retryPlayback,
+                onStartFromBeginning:
+                    error is TimeoutError &&
+                        Theme.of(context).platform == TargetPlatform.android &&
+                        (_retryRequest?.startPositionMs ?? 0) > 0 &&
+                        !_retryRequest!.isTimer
+                    ? () => _retryPlayback(restart: true)
+                    : null,
+              ),
       );
     }
 
