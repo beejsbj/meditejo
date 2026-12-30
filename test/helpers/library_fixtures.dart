@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:drift/drift.dart' show DatabaseConnection;
 import 'package:drift/native.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -19,7 +20,14 @@ String libraryFixture(String name) =>
 
 LibraryDatabase memoryLibraryDb() {
   useSystemSqlite();
-  return LibraryDatabase(NativeDatabase.memory());
+  // Widget subscriptions detach on the fake clock. Teardown closes the
+  // database on the real clock, which cannot advance a pending cache timer.
+  return LibraryDatabase(
+    DatabaseConnection(
+      NativeDatabase.memory(),
+      closeStreamsSynchronously: true,
+    ),
+  );
 }
 
 /// A scripted web: addresses map to responses, and every request is recorded.

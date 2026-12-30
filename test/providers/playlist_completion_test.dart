@@ -347,6 +347,34 @@ void main() {
     },
   );
 
+  test('disposing the final reader leaves no fake-clock cache timer', () async {
+    final timers = <Timer>[];
+    final local = memoryLibraryDb();
+    addTearDown(local.close);
+    final localStore = LibraryStore(local);
+    addTearDown(localStore.dispose);
+    await runZoned(
+      () async {
+        final reader = ProviderContainer(
+          overrides: [libraryStoreProvider.overrideWithValue(localStore)],
+        );
+        final sub = reader.listen(completedOccurrencesProvider, (_, _) {});
+        await reader.read(completedOccurrencesProvider.future);
+        sub.close();
+        reader.dispose();
+      },
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, action) {
+          final timer = parent.createTimer(zone, duration, action);
+          if (duration == Duration.zero) timers.add(timer);
+          return timer;
+        },
+      ),
+    );
+    // Inspect before the real event loop can run the zero-duration callback.
+    expect(timers.where((timer) => timer.isActive), isEmpty);
+  });
+
   test(
     'a partly heard repeat resumes as row three after checking row one',
     () async {
