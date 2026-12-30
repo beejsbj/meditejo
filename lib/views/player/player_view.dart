@@ -89,11 +89,16 @@ class PlayerView extends ConsumerStatefulWidget {
 
   final Object? preparation;
 
-  // Both prepare/push pairs may run before either route builds.
-  static MaterialPageRoute<void> route(
-    PlayerProvider player, {
+  // Two lookups from one screen may finish frames apart. Once that
+  // screen is covered, a late result must not replace the active player.
+  static MaterialPageRoute<void>? prepareRoute(
+    ModalRoute<dynamic>? source,
+    PlayerProvider player,
+    PlaybackRequest request, {
     bool skipCustomize = false,
   }) {
+    if (source?.isCurrent == false) return null;
+    player.prepare(request);
     final owner = player.preparation;
     return MaterialPageRoute<void>(
       builder: (_) =>
@@ -200,15 +205,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       _expectCountdown(ref.read(cueSettingsProvider(timerCueScope)));
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _popped) return;
-      if (!_ownsPreparation) {
-        // A superseded launch never started. Back must not reveal it.
-        final route = ModalRoute.of(context);
-        if (route != null && route.isActive && !route.isCurrent) {
-          Navigator.of(context).removeRoute(route);
-        }
-        return;
-      }
+      if (!_ownsPreparation || _popped) return;
       // A new player is a new listen: no sleep timer carried over.
       unawaited(ref.read(sleepTimerProvider.notifier).cancel());
       _startPlayback();
@@ -289,9 +286,17 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   }
 
   Future<void> _pollCueState() async {
+    final owner = _preparation;
+    bool current() =>
+        _ownsPreparation &&
+        identical(owner, _preparation) &&
+        !_popped &&
+        !_isClosing &&
+        _playRequested;
+    if (!current()) return;
     try {
       final cueState = await NativeCueController.state();
-      if (!mounted) return;
+      if (!current()) return;
       ref.read(cueRuntimeProvider.notifier).updateFromMap(cueState);
       // Seen, or the voice is already playing (no countdown after all): the
       // phase itself decides from here, however long the source buffered.
@@ -314,6 +319,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       }
       _syncCuePoll();
     } catch (e) {
+      if (!current()) return;
       AppLogger.e('CUES', 'Countdown state unavailable: $e');
       _cueStateFailed = true;
       if (mounted) {
@@ -605,7 +611,10 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     }
 
     if (_startError case final error?) {
-      return MeditoErrorWidget(error: error, onTap: _retryPlayback);
+      return PopScope<void>(
+        onPopInvokedWithResult: _onPop,
+        child: MeditoErrorWidget(error: error, onTap: _retryPlayback),
+      );
     }
 
     final isPlaying = ref.watch(audioStateProvider.select((s) => s.isPlaying));
@@ -628,13 +637,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         (!_playbackStarted || audioState.isBuffering);
 
     return PopScope<void>(
-      onPopInvokedWithResult: (didPop, result) {
-        if (didPop) {
-          _popped = true;
-          _resetState();
-          _stopAudio();
-        }
-      },
+      onPopInvokedWithResult: _onPop,
       child: Stack(
         children: [
           PlayerScreenLayout(
@@ -935,6 +938,13 @@ class _PlayerViewState extends ConsumerState<PlayerView>
 
       _isClosing = false;
     });
+  }
+
+  void _onPop(bool didPop, Object? result) {
+    if (!didPop) return;
+    _popped = true;
+    _resetState();
+    _stopAudio();
   }
 
   void _stopAudio() {

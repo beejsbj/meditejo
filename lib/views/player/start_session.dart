@@ -84,6 +84,8 @@ Future<void> startSession(
     if (!context.mounted) return;
     final player = ref.read(playerProvider.notifier);
     final navigator = Navigator.of(context);
+    final source = ModalRoute.of(context);
+    if (source?.isCurrent == false) return;
     if (fromStart) {
       // Forgetting the place may rebuild the list this was started from and
       // unmount its card, so nothing below reads the context or ref.
@@ -94,13 +96,8 @@ Future<void> startSession(
     }
     // Prepare + open the player immediately; PlayerView starts playback and
     // shows its own loading state. Callers' spinners cover only the fetch.
-    player.prepare(request);
-    unawaited(
-      navigator.push(
-        // Capture this preparation before the first frame.
-        PlayerView.route(player),
-      ),
-    );
+    final route = PlayerView.prepareRoute(source, player, request);
+    if (route != null) unawaited(navigator.push(route));
   } catch (e, st) {
     // The track fetch failed (offline / bad response) so we never reached
     // the player — surface it rather than leaving a dead tap.

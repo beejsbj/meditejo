@@ -643,12 +643,16 @@ class _TrackViewState extends ConsumerState<TrackView>
       request = await withResumePosition(ref, request);
     }
     if (!mounted) return;
-    ref.read(playerProvider.notifier).prepare(request);
-
-    Navigator.push(
-      context,
-      PlayerView.route(ref.read(playerProvider.notifier)),
-    ).whenComplete(() {
+    final route = PlayerView.prepareRoute(
+      ModalRoute.of(context),
+      ref.read(playerProvider.notifier),
+      request,
+    );
+    if (route == null) {
+      setState(() => _isStarting = false);
+      return;
+    }
+    Navigator.push(context, route).whenComplete(() {
       if (mounted) setState(() => _isStarting = false);
     });
   }

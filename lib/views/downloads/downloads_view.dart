@@ -266,13 +266,12 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
     );
     // Prepare + open the player immediately; PlayerView starts playback and
     // shows its own loading state (no wait on this screen).
-    ref.read(playerProvider.notifier).prepare(request);
-    unawaited(
-      Navigator.push(
-        context,
-        PlayerView.route(ref.read(playerProvider.notifier)),
-      ),
+    final route = PlayerView.prepareRoute(
+      ModalRoute.of(context),
+      ref.read(playerProvider.notifier),
+      request,
     );
+    if (route != null) unawaited(Navigator.push(context, route));
   }
 
   /// Hides the row at once and offers Undo; the audio file is only deleted

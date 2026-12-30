@@ -63,23 +63,19 @@ Future<bool> _startTimerSession(
   try {
     final path = await TimerAudioFile.prepare(duration);
     if (!context.mounted) return false;
-    container
-        .read(playerProvider.notifier)
-        .prepare(
-          timerPlaybackRequest(
-            mode: mode,
-            duration: duration,
-            filePath: path,
-            title: l10n.timerTitle,
-            soundscape: soundscape?.encode(),
-          ),
-        );
-    unawaited(
-      Navigator.push(
-        context,
-        PlayerView.route(container.read(playerProvider.notifier)),
+    final route = PlayerView.prepareRoute(
+      ModalRoute.of(context),
+      container.read(playerProvider.notifier),
+      timerPlaybackRequest(
+        mode: mode,
+        duration: duration,
+        filePath: path,
+        title: l10n.timerTitle,
+        soundscape: soundscape?.encode(),
       ),
     );
+    if (route == null) return false;
+    unawaited(Navigator.push(context, route));
     return true;
   } catch (e, st) {
     AppLogger.e('TIMER', 'Failed to start timer', e, st);
