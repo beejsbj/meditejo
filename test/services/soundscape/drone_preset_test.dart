@@ -65,10 +65,11 @@ void main() {
         final selection = SoundscapeSelection.layers(saved.mix).encode();
         final session = SoundscapeSelection.parse(selection).mix!;
         expect(session, mix);
-        expect(
-          DroneParams.fromJson(session.layer(kSynthDroneId)!.params).partials(),
-          params.partials(),
-        );
+        final partials = DroneParams.fromJson(
+          session.layer(kSynthDroneId)!.params,
+        ).partials();
+        expect(partials, params.partials());
+        expect(partials.map((partial) => partial.hz), contains(100.0));
       }
       expect(saved, original);
       expect(saved.toJson(), old);
