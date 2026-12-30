@@ -65,6 +65,18 @@ class PendingCompletionsTest {
         assertEquals("other", replay().single().trackId)
     }
 
+    @Test fun keyedPlaysCarryTheirOwnFirstCreditOnLiveAndColdDelivery() {
+        entries[legacy] = PendingCompletions.encode(first)
+        save(second)
+        assertEquals(second.timestamp, PendingCompletions.keyedPlay(second).firstCreditMs)
+        assertEquals(listOf(null, second.timestamp), replay().map { it.firstCreditMs })
+        acknowledge(first)
+        acknowledge(first)
+        repeat(2) {
+            assertEquals(second.timestamp, replay().single().firstCreditMs)
+        }
+    }
+
     @Test fun legacyReceiptSurvivesAnotherAckAndCoalescesWithItsOwnCopy() {
         entries[legacy] = """{"trackId":"talk","duration":60000,"fileId":"file","timestamp":100}"""
         save(second)
@@ -72,6 +84,7 @@ class PendingCompletionsTest {
         assertNull(replay().single().realDuration)
         save(first)
         assertEquals(50_000L, replay().single().realDuration)
+        assertNull(replay().single().firstCreditMs)
         acknowledge(first)
         assertTrue(entries.isEmpty())
     }

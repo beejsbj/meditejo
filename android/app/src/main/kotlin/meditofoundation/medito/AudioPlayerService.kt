@@ -498,7 +498,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         // Send without delaying teardown. Clear only when Dart confirms the stats
         // were saved; false replies and transport failures remain for replay.
         CoroutineScope(Dispatchers.Main).launch {
-            meditoAudioApi?.handleCompletedTrack(completionData) { result ->
+            meditoAudioApi?.handleCompletedTrack(PendingCompletions.keyedPlay(completionData)) { result ->
                 if (result.getOrNull() == true) {
                     SharedPreferencesManager.acknowledgeCompletion(this@AudioPlayerService, completionData)
                 }

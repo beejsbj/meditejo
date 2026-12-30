@@ -28,6 +28,19 @@ class _ReminderPlan {
   _ReminderPlan(this.items, this.clock, this.endMs);
 }
 
+const _pendingSeries = SharedPreferenceConstants.reminderSeriesPending;
+
+String _calendar(int first, DateTime now) => jsonEncode({
+  'firstAlarm': first,
+  'scheduledAt': now.millisecondsSinceEpoch,
+});
+
+Future<void> _retainSeries(SharedPreferences prefs, String payload) async {
+  if (!await prefs.setString(_pendingSeries, payload)) {
+    throw StateError('Could not retain the reminder calendar');
+  }
+}
+
 // A restarted series can use the same IDs for later dates. Keep the
 // first and scheduling times locally, without the listening receipt.
 int? _firstAlarm(String? payload, {DateTime? by}) {
@@ -169,13 +182,18 @@ class DailyRemindersService {
     AppLocalizations? l10n,
   ) async {
     final generation = ++_generation;
+    final now = clock();
     await Future.wait<void>([
       prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true),
       prefs.setInt(SharedPreferenceConstants.savedHours, time.hour),
       prefs.setInt(SharedPreferenceConstants.savedMinutes, time.minute),
       prefs.setInt(
         SharedPreferenceConstants.reminderChosenAt,
-        clock().millisecondsSinceEpoch,
+        now.millisecondsSinceEpoch,
+      ),
+      _retainSeries(
+        prefs,
+        _calendar(series.onDay(1).millisecondsSinceEpoch, now),
       ),
     ]);
     if (generation != _generation) return series.onDay(1);
@@ -191,7 +209,10 @@ class DailyRemindersService {
   Future<void> disable() async {
     final generation = ++_generation;
     _desired = null;
-    await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, false);
+    await Future.wait<void>([
+      prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, false),
+      prefs.remove(_pendingSeries),
+    ]);
     if (generation != _generation) return;
     onChoiceSaved?.call();
     await _writeSeries(reminders);
@@ -254,10 +275,7 @@ class DailyRemindersScheduler {
     final first = series.onDay(1).millisecondsSinceEpoch;
     final payload = firstOnly
         ? installed![reminderSeriesBaseId]!
-        : jsonEncode({
-            'firstAlarm': first,
-            'scheduledAt': now.millisecondsSinceEpoch,
-          });
+        : _calendar(first, now);
     for (var i = 0; i < reminderSeriesCount; i++) {
       final when = series.onDay(i + 1);
       final tzWhen = tz.TZDateTime.from(when, tz.local);
@@ -312,7 +330,7 @@ class DailyRemindersScheduler {
     }
     // Replace the IDs in place. An interrupted refresh must not
     // delete the entire previous schedule before the first write.
-    _desired = _ReminderPlan(items, clock, endMs);
+    final plan = _desired = _ReminderPlan(items, clock, endMs);
     Set<int>? repair;
     if (firstOnly) {
       repair = {0};
@@ -328,16 +346,83 @@ class DailyRemindersScheduler {
           repair.add(index);
         }
       }
-      if (repair.isEmpty) return series.onDay(1);
     }
-    await _writeSeries(reminders, repair, onIncomplete);
+    var complete = true;
+    if (repair == null || repair.isNotEmpty) {
+      // No installed tag may survive until launch. Keep the intended first
+      // alarm before dispatch, including a restart after the first date passed.
+      if (!firstOnly &&
+          _firstAlarm(prefs.getString(_pendingSeries), by: now) != first) {
+        await _retainSeries(prefs, payload);
+        if (generation != _generation || !identical(plan, _desired)) {
+          return series.onDay(1);
+        }
+      }
+      await _writeSeries(reminders, repair, () {
+        complete = false;
+        onIncomplete?.call();
+      });
+    }
+    if (complete &&
+        !firstOnly &&
+        generation == _generation &&
+        identical(plan, _desired) &&
+        prefs.getString(_pendingSeries) != null) {
+      await prefs.remove(_pendingSeries);
+    }
     return series.onDay(1);
+  }
+
+  /// Settings can leave work even when there is no completion to replay.
+  Future<void> retryPendingSeries({AppLocalizations? l10n}) async {
+    final payload = prefs.getString(_pendingSeries);
+    if (payload == null) return;
+    final now = clock();
+    final first = _firstAlarm(payload, by: now);
+    final hour = prefs.getInt(SharedPreferenceConstants.savedHours);
+    final minute = prefs.getInt(SharedPreferenceConstants.savedMinutes);
+    if (first == null ||
+        hour == null ||
+        minute == null ||
+        prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
+            false) {
+      await prefs.remove(_pendingSeries);
+      return;
+    }
+    final series = ReminderSeries.withFirst(
+      DateTime.fromMillisecondsSinceEpoch(first),
+      hour,
+      minute,
+    );
+    if (!series.onDay(30).isAfter(now)) {
+      await prefs.remove(_pendingSeries);
+      return;
+    }
+
+    final generation = _generation;
+    final previous = _desired;
+    bool current() =>
+        generation == _generation &&
+        identical(previous, _desired) &&
+        prefs.getString(_pendingSeries) == payload;
+    final installed = await reminders.pendingSeries().timeout(
+      const Duration(seconds: 2),
+    );
+    if (!current()) return;
+    await _scheduleSeries(
+      series,
+      l10n: l10n,
+      stillCurrent: current,
+      installed: installed,
+      endMs: previous?.endMs,
+    );
   }
 
   Future<void> rescheduleAfterSession({
     required int endMs,
     required int durationMs,
     bool manualEdit = false,
+    bool recovering = false,
     AppLocalizations? l10n,
   }) async {
     final generation = _generation;
@@ -373,7 +458,7 @@ class DailyRemindersScheduler {
     }
 
     Map<int, String?>? installed;
-    if (copyOnly || !series.onDay(1).isAfter(now)) {
+    if (copyOnly || recovering || !series.onDay(1).isAfter(now)) {
       // Late recovery must neither install past dates nor discard the
       // remaining ones. Preserve an intact replacement (e.g. after deletion).
       if (!copyOnly && !series.onDay(30).isAfter(now)) return;
@@ -425,10 +510,12 @@ class DailyRemindersScheduler {
       }
       if (!series.onDay(30).isAfter(checkedAt)) return;
       if (pending.isNotEmpty) {
-        // An entirely untagged calendar has no recoverable dates. Mixed
-        // slots are an interrupted replacement. Use the tagged anchor
-        // and retry missing and mismatched future IDs, including legacy ones.
-        if (pending.values.every((value) => _firstAlarm(value) == null)) return;
+        // Leave an unrelated untagged series together on late replay.
+        // A pending completion refresh can predate the first tagged write.
+        if (!recovering &&
+            pending.values.every((value) => _firstAlarm(value) == null)) {
+          return;
+        }
         installed = pending;
         // A cold retry after an empty-queue restart must use that actual
         // calendar, even when one of the replacement dates is missing.

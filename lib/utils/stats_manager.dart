@@ -197,6 +197,7 @@ class StatsManager {
     int? realDuration,
     bool updateWidget = true,
     String? completionId,
+    bool legacyReplay = false,
     String? kind,
     String? courseId,
     String? courseTitle,
@@ -235,6 +236,10 @@ class StatsManager {
       final history = _allStats!.audioCompleted ?? <LocalAudioCompleted>[];
       var legacy = history.indexWhere(
         (entry) =>
+            // A keyed midnight play can start at an older session's end.
+            // Only an old pending payload could have written a shifted
+            // row without its exact credit. This also protects deletions.
+            (legacyReplay || audioCompleted.creditTimeMs == null) &&
             entry.id == audioCompleted.id &&
             entry.timestamp == audioCompleted.timestamp &&
             entry.creditTimeMs == null &&

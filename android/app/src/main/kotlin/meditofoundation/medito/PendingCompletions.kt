@@ -14,6 +14,11 @@ internal object PendingCompletions {
     // Same identity as stats_updater.dart's _completionId for a normal play.
     fun key(data: CompletionData) = "$PREFIX${data.timestamp}:${data.trackId}"
 
+    // A keyed normal play is its own first credit. Leave this absent on
+    // lastCompletedTrack: only that old writer could already have recorded
+    // a session without a receipt. The key carries the time on disk.
+    fun keyedPlay(data: CompletionData) = data.copy(firstCreditMs = data.timestamp)
+
     fun encode(data: CompletionData): String = JSONObject().apply {
         put("trackId", data.trackId)
         put("duration", data.duration)
@@ -47,7 +52,10 @@ internal object PendingCompletions {
         for ((name, raw) in entries) {
             if (!name.startsWith(PREFIX)) continue
             val receipt = decode(raw) ?: continue
-            if (name == key(receipt)) pending[name] = receipt
+            if (name != key(receipt)) continue
+            // Coalesce duplicate keys using the richer data but retain
+            // the legacy origin for Dart's history repair.
+            pending[name] = if (name in pending) receipt else keyedPlay(receipt)
         }
         return pending.values.sortedBy { it.timestamp }
     }

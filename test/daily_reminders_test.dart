@@ -21,6 +21,9 @@ class _Reminders implements ReminderProvider {
   int? failAlways;
   int schedules = 0;
   bool holdAfterCommit = false;
+  int? stopAfter;
+  final interrupted = Completer<void>();
+  final release = Completer<void>();
   Completer<void>? entered;
   Completer<void>? resume;
 
@@ -43,6 +46,11 @@ class _Reminders implements ReminderProvider {
   @override
   Future<void> scheduleReminder(ScheduledReminder item) async {
     issued.add(item.id);
+    if (stopAfter != null && issued.length > stopAfter!) {
+      if (!interrupted.isCompleted) interrupted.complete();
+      await release.future;
+      return;
+    }
     if (failAlways == item.id) throw StateError('interrupted replacement');
     if (failOnce == item.id) {
       failOnce = null;
@@ -372,6 +380,132 @@ void main() {
             reminders.items.last.scheduledDate.millisecondsSinceEpoch,
             DateTime(2026, 11, 13, 8).millisecondsSinceEpoch,
           );
+        },
+      );
+    }
+
+    Future<void> relaunch(DateTime now) async {
+      await prefs.reload();
+      await DailyRemindersScheduler(
+        prefs: prefs,
+        reminders: reminders,
+        clock: () => now,
+      ).retryPendingSeries();
+    }
+
+    test(
+      'a failed Settings change repairs just the old hour on launch',
+      () async {
+        final now = DateTime(2026, 10, 18, 12);
+        final settings = DailyRemindersService(
+          prefs: prefs,
+          reminders: reminders,
+          clock: () => now,
+        );
+        await settings.enableAt(const TimeOfDay(hour: 20, minute: 0));
+        final slot = reminderSeriesBaseId + 9;
+        reminders.issued.clear();
+        reminders.failAlways = slot;
+        await settings.enableAt(const TimeOfDay(hour: 8, minute: 0));
+        expect(reminders.issued.where((id) => id == slot), hasLength(2));
+        expect(
+          reminders.items.map((i) => i.scheduledDate.day).toSet(),
+          hasLength(15),
+        );
+
+        reminders.issued.clear();
+        await relaunch(now);
+        expect(reminders.issued, [slot, slot]);
+        reminders.failAlways = null;
+        reminders.issued.clear();
+        await relaunch(now);
+        expect(reminders.issued, [slot]);
+        expect(reminders.items, hasLength(16));
+        for (final item in reminders.items) {
+          final i = item.id - reminderSeriesBaseId;
+          expect(
+            item.scheduledDate.millisecondsSinceEpoch,
+            DateTime(
+              2026,
+              10,
+              19 + (i == 15 ? 29 : i),
+              8,
+            ).millisecondsSinceEpoch,
+          );
+        }
+        reminders.issued.clear();
+        await relaunch(now);
+        expect(reminders.issued, isEmpty);
+        expect(
+          prefs.getString(SharedPreferenceConstants.reminderSeriesPending),
+          isNull,
+        );
+      },
+    );
+
+    for (final committed in [0, 1]) {
+      test(
+        'upgrade interrupted after $committed writes has no surviving tag',
+        () async {
+          final now = DateTime(2026, 10, 18, 12);
+          await prefs.setInt(SharedPreferenceConstants.savedHours, 8);
+          await prefs.setInt(SharedPreferenceConstants.savedMinutes, 0);
+          final old = reminders..stopAfter = committed;
+          for (var i = 7; i <= 15; i++) {
+            old.items.add(
+              ScheduledReminder(
+                id: reminderSeriesBaseId + i,
+                scheduledDate: tz.TZDateTime(
+                  tz.UTC,
+                  2026,
+                  10,
+                  14 + (i == 15 ? 29 : i),
+                  8,
+                ),
+                title: 'legacy',
+                body: '',
+                payload: '{}',
+              ),
+            );
+          }
+          final refresh =
+              DailyRemindersScheduler(
+                prefs: prefs,
+                reminders: old,
+                clock: () => now,
+              ).rescheduleAfterSession(
+                endMs: now.millisecondsSinceEpoch,
+                durationMs: 600000,
+              );
+          await old.interrupted.future;
+          try {
+            // Snapshot while the writes are outstanding. At launch, even
+            // day one of the replacement has already delivered.
+            final later = DateTime(2026, 10, 20, 9);
+            reminders = _Reminders()
+              ..items = old.items
+                  .where((item) => item.scheduledDate.isAfter(later))
+                  .toList();
+            expect(reminders.items, hasLength(9));
+            await relaunch(later);
+            expect(reminders.issued, [
+              for (var i = 2; i <= 15; i++) reminderSeriesBaseId + i,
+            ]);
+            expect(
+              reminders.items.map((i) => i.scheduledDate).toSet(),
+              hasLength(14),
+            );
+            expect(
+              reminders.items.last.scheduledDate.millisecondsSinceEpoch,
+              DateTime(2026, 11, 17, 8).millisecondsSinceEpoch,
+            );
+            reminders.issued.clear();
+            await relaunch(later);
+            expect(reminders.issued, isEmpty);
+          } finally {
+            old.release.complete();
+            await refresh;
+          }
         },
       );
     }

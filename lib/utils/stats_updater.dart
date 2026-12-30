@@ -86,6 +86,7 @@ Future<void> _rescheduleReminders({
   required int durationMs,
   int? revision,
   bool manualEdit = false,
+  bool recovering = false,
   void Function()? onIncomplete,
 }) async {
   try {
@@ -118,6 +119,7 @@ Future<void> _rescheduleReminders({
     final context = navigatorKey.currentContext;
     await scheduler.rescheduleAfterSession(
       manualEdit: manualEdit,
+      recovering: recovering,
       endMs: endMs,
       durationMs: durationMs,
       l10n: context != null && context.mounted
@@ -255,6 +257,21 @@ int _refreshAttempt = 0;
 Future<void> retryCompletionReminders() async {
   try {
     final prefs = await SharedPreferences.getInstance();
+    // Finish a half-written calendar first, even if Settings chose it and
+    // there is no session. A newer session can still supersede it below.
+    const pending = SharedPreferenceConstants.reminderSeriesPending;
+    if (prefs.getString(pending) != null) {
+      final context = navigatorKey.currentContext;
+      await DailyRemindersScheduler(
+        prefs: prefs,
+        reminders: ReminderProvider(),
+      ).retryPendingSeries(
+        l10n: context != null && context.mounted
+            ? AppLocalizations.of(context)
+            : null,
+      );
+      if (prefs.getString(pending) != null) return;
+    }
     if (prefs.getBool(SharedPreferenceConstants.reminderRefreshPending) ==
         true) {
       await _scheduleLatestCompletion(
@@ -336,6 +353,7 @@ Future<void> _scheduleLatestCompletion(
           endMs: latest,
           durationMs: duration,
           revision: revision,
+          recovering: trigger == null,
           onIncomplete: () => complete = false,
         );
         if (complete && attempt == _refreshAttempt) await prefs.remove(marker);
@@ -364,15 +382,20 @@ Future<bool> _joinCompletion(String id, Future<bool> Function() operation) {
 Future<bool> handleStats(
   Map<String, dynamic> payload, {
   StatsManager? statsManager,
+  bool legacyReplay = false,
 }) {
   final id = _completionId('completion', payload);
-  return _joinCompletion(id, () => _handleStats(payload, id, statsManager));
+  return _joinCompletion(
+    id,
+    () => _handleStats(payload, id, statsManager, legacyReplay),
+  );
 }
 
 Future<bool> _handleStats(
   Map<String, dynamic> payload,
   String completionId,
   StatsManager? statsManager,
+  bool legacyReplay,
 ) async {
   final revision = DailyRemindersService.revision;
   final write = Completer<bool>();
@@ -410,6 +433,7 @@ Future<bool> _handleStats(
       duration,
       realDuration: _realDurationOf(payload),
       completionId: completionId,
+      legacyReplay: legacyReplay,
       kind: label.kind,
       courseId: label.courseId,
       courseTitle: label.courseTitle,
@@ -582,7 +606,10 @@ Future<int> processPendingCompletedTracks([SharedPreferences? prefs]) async {
           'repeat': final Map<String, dynamic> event,
         }) {
           repeats.add((raw: trackJson, first: first, event: event));
-        } else if (await handleStats(payload)) {
+        } else if (await handleStats(
+          payload,
+          legacyReplay: !payload.containsKey('firstCreditMs'),
+        )) {
           acknowledgedTracks.add(trackJson);
         }
       } catch (e) {
@@ -619,7 +646,13 @@ Future<void> storeTrackCompletion(
   Map<String, dynamic> payload,
 ) async {
   final storage = CompletedTracksStorage(prefs);
-  await storage.addCompletedTrack(payload);
+  // Preserve the origin of new iOS plays on retry. Older queued sessions
+  // have no firstCreditMs and may already exist in receipt-less history.
+  await storage.addCompletedTrack({
+    ...payload,
+    if (payload.containsKey(TypeConstants.timestampIdKey))
+      'firstCreditMs': payload[TypeConstants.timestampIdKey],
+  });
 }
 
 @visibleForTesting

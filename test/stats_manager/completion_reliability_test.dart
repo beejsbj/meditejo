@@ -398,6 +398,84 @@ void main() {
   );
 
   test(
+    'a new midnight play survives a lost reply beside receipt-less history',
+    () async {
+      final shown = DateTime(2026, 10, 14, 23, 55).millisecondsSinceEpoch;
+      final end = shown + 600000;
+      final event = payload(end: end);
+      await manager.addAudioCompleted(
+        LocalAudioCompleted(id: 'new', timestamp: shown),
+        600000,
+      );
+      await restart();
+      store.onWrite = (key, value, persist) async {
+        final saved = await persist();
+        if (key == 'flutter.$statsKey') throw StateError('Lost reply');
+        return saved;
+      };
+      expect(await handleStats(event), isFalse);
+      store.onWrite = null;
+      for (var launch = 0; launch < 2; launch++) {
+        await restart();
+        expect(await handleStats(event), isTrue);
+        final stats = await manager.localAllStats;
+        expect(stats.totalTracksCompleted, 2);
+        expect(stats.totalTimeListened, 1200000);
+        expect(stats.audioCompleted!.map((r) => r.timestamp), [shown, shown]);
+        expect(stats.audioCompleted!.map((r) => r.creditTimeMs), [null, end]);
+        expect(stats.completionReceipts, [
+          jsonEncode(['completion', 'new', end]),
+        ]);
+      }
+      await manager.removeAudioCompleted(
+        (await manager.localAllStats).audioCompleted!.last,
+      );
+      await restart();
+      expect(await handleStats(event), isTrue);
+      final remaining = await manager.localAllStats;
+      expect(remaining.totalTimeListened, 600000);
+      expect(remaining.audioCompleted!.single.creditTimeMs, isNull);
+    },
+  );
+
+  for (final legacy in [false, true]) {
+    test(
+      'queued midnight play preserves its origin (pre-upgrade: $legacy)',
+      () async {
+        final shown = DateTime(2026, 10, 14, 23, 55).millisecondsSinceEpoch;
+        final end = shown + 600000;
+        final event = payload(end: end);
+        await manager.addAudioCompleted(
+          LocalAudioCompleted(id: 'new', timestamp: legacy ? end : shown),
+          600000,
+        );
+        if (legacy) {
+          await prefs.setStringList(completedTracksKey, [jsonEncode(event)]);
+        } else {
+          await storeTrackCompletion(prefs, event);
+        }
+        store.onWrite = (key, value, persist) async =>
+            key == 'flutter.$completedTracksKey' ? false : persist();
+        await restart();
+        expect(await processPendingCompletedTracks(prefs), 0);
+        store.onWrite = null;
+        await restart();
+        expect(await processPendingCompletedTracks(prefs), 1);
+        await restart();
+        expect(await processPendingCompletedTracks(prefs), 0);
+        final stats = await manager.localAllStats;
+        expect(stats.totalTracksCompleted, legacy ? 1 : 2);
+        expect(stats.totalTimeListened, legacy ? 600000 : 1200000);
+        expect(stats.audioCompleted!.map((r) => r.creditTimeMs), [
+          if (!legacy) null,
+          end,
+        ]);
+        expect(stats.completionReceipts, hasLength(1));
+      },
+    );
+  }
+
+  test(
     'legacy midnight ordering does not assign credit until a matching replay',
     () async {
       final midnight = DateTime(2026, 10, 15).millisecondsSinceEpoch;
@@ -441,13 +519,13 @@ void main() {
       expect(await handleStats(payload(end: first)), isTrue);
       await pendingCompletionReminders;
       expect(anchors, isEmpty);
-      expect(await handleStats(payload(end: last)), isTrue);
+      expect(await handleStats(payload(end: last), legacyReplay: true), isTrue);
       await pendingCompletionReminders;
       await restart();
       final matched = (await manager.localAllStats).audioCompleted!.last;
       expect(matched.creditTimeMs, last);
       await manager.removeAudioCompleted(matched);
-      expect(await handleStats(payload(end: last)), isTrue);
+      expect(await handleStats(payload(end: last), legacyReplay: true), isTrue);
       await pendingCompletionReminders;
       expect(anchors, [last]);
     },
@@ -527,7 +605,8 @@ void main() {
         await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
         final stale = (await manager.localAllStats).audioCompleted!.last;
         expect(stale.creditTimeMs, isNull);
-        Future<bool> normal() => handleStats(payload(end: last));
+        Future<bool> normal() =>
+            handleStats(payload(end: last), legacyReplay: true);
         Future<bool> repeat() => handleRepeatPlaythrough(
           payload(end: midnight - 30000),
           retainedUntilAcknowledged: true,
@@ -601,9 +680,9 @@ void main() {
         isTrue,
       );
       await restart();
-      expect(await handleStats(payload(end: end)), isTrue);
+      expect(await handleStats(payload(end: end), legacyReplay: true), isTrue);
       await restart();
-      expect(await handleStats(payload(end: end)), isTrue);
+      expect(await handleStats(payload(end: end), legacyReplay: true), isTrue);
       final stats = await manager.localAllStats;
       expect(stats.totalTracksCompleted, 1);
       expect(stats.audioCompleted!.single.durationMs, 1200000);
@@ -889,6 +968,7 @@ void main() {
             expect(
               await handleStats(
                 payload(end: shown + offset, duration: duration),
+                legacyReplay: offset != 0,
               ),
               isTrue,
             );
@@ -948,6 +1028,7 @@ void main() {
             expect(
               await handleStats(
                 payload(end: shown + elapsed, duration: elapsed),
+                legacyReplay: true,
               ),
               isTrue,
             );
@@ -992,7 +1073,7 @@ void main() {
           anchors.add((endMs, durationMs));
         };
     addTearDown(() => reminderReschedulerOverride = null);
-    expect(await handleStats(payload(end: end)), isTrue);
+    expect(await handleStats(payload(end: end), legacyReplay: true), isTrue);
     await pendingCompletionReminders;
     await restart();
     final stats = await manager.localAllStats;
@@ -1032,7 +1113,10 @@ void main() {
           isTrue,
         );
         await restart();
-        expect(await handleStats(payload(end: end)), isTrue);
+        expect(
+          await handleStats(payload(end: end), legacyReplay: true),
+          isTrue,
+        );
         await restart();
         final stats = await manager.localAllStats;
         final row = stats.audioCompleted!.single;
@@ -1128,10 +1212,10 @@ void main() {
             anchors.add((endMs, durationMs));
           };
       addTearDown(() => reminderReschedulerOverride = null);
-      expect(await handleStats(payload(end: end)), isTrue);
+      expect(await handleStats(payload(end: end), legacyReplay: true), isTrue);
       await pendingCompletionReminders;
       await restart();
-      expect(await handleStats(payload(end: end)), isTrue);
+      expect(await handleStats(payload(end: end), legacyReplay: true), isTrue);
       await pendingCompletionReminders;
       expect(anchors, [(end, 600000), (end, 600000)]);
       final stats = await manager.localAllStats;
