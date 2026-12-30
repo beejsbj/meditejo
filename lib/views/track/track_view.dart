@@ -14,6 +14,7 @@ import 'package:medito/providers/meditation/track_provider.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/routes/routes.dart';
 import 'package:medito/providers/library/library_providers.dart';
+import 'package:medito/providers/library/session_origin.dart';
 import 'package:medito/services/dharma_seed/dharma_seed_ids.dart';
 import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/library/library_models.dart';
@@ -664,6 +665,18 @@ class _TrackViewState extends ConsumerState<TrackView>
     if (_isStarting) return;
     fromStart = fromStart || widget.fromStart;
     setState(() => _isStarting = true);
+
+    // The same video can have been opened from another course while this
+    // page was on the stack. Resume joins positions with the current origin.
+    if (track.id.startsWith('yt-video-')) {
+      await noteSessionOrigin(
+        ref.read(libraryStoreProvider),
+        track.id,
+        widget.occurrenceCourseId,
+        occurrenceOrdinal: widget.occurrenceOrdinal,
+      );
+      if (!mounted) return;
+    }
 
     // Prepare the request (sets player state synchronously) then open the
     // player immediately. PlayerView starts playback and shows its own loading

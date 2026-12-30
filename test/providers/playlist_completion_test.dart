@@ -128,6 +128,9 @@ void main() {
         statsManagerProvider.overrideWithValue(checks),
         statsProvider.overrideWith(() => _Stats(checks)),
         packDataProvider(packId: _id).overrideWith((ref) async => pack),
+        packDataProvider(
+          packId: _other,
+        ).overrideWith((ref) async => pack.copyWith(id: _other, items: [])),
         packTrackIdsProvider.overrideWith(
           (ref) async => const {_id: _ids, _other: _ids},
         ),
@@ -348,6 +351,16 @@ void main() {
     'a partly heard repeat resumes as row three after checking row one',
     () async {
       await loadStats();
+      await store.add(
+        const LibraryDraft(
+          sourceId: _other,
+          kind: LibraryKind.course,
+          title: 'Another course',
+        ),
+      );
+      // An intervening detail page can replace the same file’s context.
+      await noteSessionOrigin(store, _a, _other);
+      expect((await store.sessionOccurrence(_a))?.courseId, _other);
       await noteSessionOrigin(store, _a, _id, occurrenceOrdinal: 1);
       await store.savePosition(_a, 20000, 120000);
       final place = (await container.read(partialPlacesProvider.future))[_a]!;
