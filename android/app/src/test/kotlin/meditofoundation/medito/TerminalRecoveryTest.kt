@@ -80,8 +80,20 @@ class TerminalRecoveryTest {
         recovery.configure(mapOf("update" to true, "extendMinutes" to 5))
         assertNull(recovery.finish("other", "file", 100_000L, "original"))
         assertNull(recovery.finish("talk", "other", 100_000L, "original"))
-        assertNull(recovery.finish("talk", "file", 5_000L, "original"))
         assertEquals("original", recovery.finish("talk", "file", 400_000L, "original"))
+    }
+
+    @Test fun shortClipsKeepTheirTransportIdWithoutSavingAnEndScreen() {
+        val saved = mutableListOf<String>()
+        for (duration in listOf(4_000L, 5_000L, 5_001L)) {
+            val id = "play-$duration"
+            prepare(id)
+            start(id)
+            val transportId = recovery.finish("talk", "file", duration, id) { saved.add(it) }
+            assertEquals(id, transportId)
+            assertFalse(recovery.alreadyAccepted("talk", "file", id))
+        }
+        assertEquals(listOf("play-5001"), saved)
     }
 
     @Test fun aCancelledOrUnmatchedPlayNeverRestores() {

@@ -63,6 +63,8 @@ class PendingEndScreenEntry extends EndScreenPresentation {
   }) : super._();
 }
 
+enum _TerminalWrite { idle, saving, failed }
+
 /// Remembers the session the player is running so its end screen can be
 /// rebuilt after the app process dies.
 ///
@@ -105,6 +107,7 @@ class PendingEndScreen {
   }
 
   static EndScreenPresentation? _claim;
+  static _TerminalWrite _terminalWrite = _TerminalWrite.idle;
 
   /// The outgoing player can still be mounted when its replacement paints,
   /// or already disposed if the animation ran while the app was inactive.
@@ -135,20 +138,22 @@ class PendingEndScreen {
   static Future<bool> endedNatively(SharedPreferences prefs, String id) async {
     final read = readTerminal;
     if (read == null || !ownsSession(id)) return false;
-    final time = await _terminalTime(read, id);
+    final time = (await _terminalTime(read, id))?.time;
     if (time == null || !ownsSession(id)) return false;
     // A clock correction can put the true end before the saved wall-clock
     // start. The native lookup already matched this exact play's random ID.
     return _read(prefs)?[_sessionIdKey] == id;
   }
 
-  static Future<int?> _terminalTime(
+  // A failed lookup leaves the end unknown. A successful lookup can
+  // establish that no marker exists, even for a start older than maxAge.
+  static Future<({int? time})?> _terminalTime(
     Future<int?> Function(String) read,
     String id,
   ) async {
     try {
       final time = await read(id);
-      return time != null && time > 0 ? time : null;
+      return (time: time != null && time > 0 ? time : null);
     } catch (e) {
       AppLogger.w('END_SCREEN', 'Could not check for a terminal event: $e');
       return null;
@@ -181,6 +186,7 @@ class PendingEndScreen {
         List.generate(16, (_) => random.nextInt(256)),
       );
       _claim = null;
+      _terminalWrite = _TerminalWrite.idle;
       _running = (id: id, track: request.trackId, file: request.fileId);
       await prefs.setString(
         prefsKey,
@@ -212,6 +218,7 @@ class PendingEndScreen {
 
   static Future<bool> _remove(SharedPreferences prefs) async {
     _running = null;
+    _terminalWrite = _TerminalWrite.idle;
     try {
       return await prefs.remove(prefsKey);
     } catch (e) {
@@ -233,7 +240,9 @@ class PendingEndScreen {
     final record = _read(prefs);
     if (record == null ||
         record[_sessionIdKey] != sessionId ||
-        record[_completedAtKey] != null) {
+        _terminalWrite == _TerminalWrite.saving ||
+        (record[_completedAtKey] != null &&
+            _terminalWrite != _TerminalWrite.failed)) {
       return;
     }
     final request = record[_requestKey] as Map<String, dynamic>;
@@ -243,15 +252,31 @@ class PendingEndScreen {
       return;
     }
 
-    record[_completedAtKey] = timestampMs;
-    try {
-      await prefs.setString(prefsKey, jsonEncode(record));
-    } catch (e) {
-      AppLogger.w('END_SCREEN', 'Could not save the terminal event: $e');
-      return;
+    // SharedPreferences updates its cache before the platform replies.
+    // Retry the identical marker only while this play still owns the slot.
+    final original = prefs.getString(prefsKey);
+    record[_completedAtKey] ??= timestampMs;
+    final completed = jsonEncode(record);
+    _terminalWrite = _TerminalWrite.saving;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var saved = false;
+      try {
+        saved = await prefs.setString(prefsKey, completed);
+      } catch (e) {
+        AppLogger.w('END_SCREEN', 'Could not save the terminal event: $e');
+      }
+      if (!ownsSession(sessionId)) return;
+      final current = prefs.getString(prefsKey);
+      if (current != completed && current != original) break;
+      if (saved) {
+        _terminalWrite = _TerminalWrite.idle;
+        AppLogger.d('END_SCREEN', 'Running session completed: $fileId');
+        completions.value++;
+        return;
+      }
     }
-    AppLogger.d('END_SCREEN', 'Running session completed: $fileId');
-    completions.value++;
+    _terminalWrite = _TerminalWrite.failed;
+    AppLogger.w('END_SCREEN', 'Could not confirm the terminal event');
   }
 
   /// Claim in memory only. Process death before presentation leaves the
@@ -272,11 +297,18 @@ class PendingEndScreen {
       return null;
     }
     final saved = prefs.getString(prefsKey)!;
-    var completedAt = record[_completedAtKey] as int?;
+    // A rejected cached marker cannot prove an end. Independent native
+    // evidence for this play is still valid.
+    if (ownsSession(id) && _terminalWrite == _TerminalWrite.saving) return null;
+    var completedAt = ownsSession(id) && _terminalWrite == _TerminalWrite.failed
+        ? null
+        : record[_completedAtKey] as int?;
     final startedAt = record[_startedAtKey] as int;
     final read = readTerminal ?? PendingEndScreen.readTerminal;
     if (completedAt == null && read != null) {
-      completedAt = await _terminalTime(read, id);
+      final result = await _terminalTime(read, id);
+      if (result == null) return null;
+      completedAt = result.time;
       // Playback or another restore may have won while the channel replied.
       if (hasLivePlayer ||
           _claim != null ||

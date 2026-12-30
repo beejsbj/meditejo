@@ -100,19 +100,129 @@ void main() {
     );
   });
 
+  const timer = PlaybackRequest(
+    trackId: 'timer-600',
+    fileId: 'timer-countdown-600000',
+    title: 'Timer',
+    description: '',
+    coverUrl: '',
+    remoteUrl: '/timer.wav',
+    duration: 600000,
+    hasBackgroundSound: false,
+  );
+
+  Future<void> endTimer(String id) => PendingEndScreen.markCompleted(
+    prefs,
+    sessionId: id,
+    trackId: timer.trackId,
+    fileId: timer.fileId,
+    timestampMs: started.add(const Duration(minutes: 4)).millisecondsSinceEpoch,
+  );
+
+  for (final throws in [false, true]) {
+    test(
+      'a failed timer end retries the same marker (throws=$throws)',
+      () async {
+        final store = StatsPreferencesStore.install({});
+        prefs = await SharedPreferences.getInstance();
+        await PendingEndScreen.start(prefs, timer, null, now: started);
+        final id = PendingEndScreen.sessionIdFor(timer)!;
+        final before = PendingEndScreen.completions.value;
+        final attempts = <Object>[];
+        store.onWrite = (_, value, persist) async {
+          attempts.add(value);
+          if (attempts.length == 1) {
+            if (throws) throw StateError('write failed');
+            return false;
+          }
+          return persist();
+        };
+        await endTimer(id);
+        expect(attempts, hasLength(2));
+        expect(attempts.last, attempts.first);
+        await endTimer(id);
+        expect(attempts, hasLength(2));
+        expect(PendingEndScreen.completions.value, before + 1);
+
+        final now = started.add(const Duration(minutes: 5));
+        await prefs.reload();
+        final entry = await PendingEndScreen.claimCompleted(prefs, now: now);
+        expect(entry?.completedAt, started.add(const Duration(minutes: 4)));
+        await entry!.presented();
+        await prefs.reload();
+        expect(await PendingEndScreen.claimCompleted(prefs, now: now), isNull);
+      },
+    );
+  }
+
+  test(
+    'unconfirmed cached ends can be retried after storage recovers',
+    () async {
+      final store = StatsPreferencesStore.install({});
+      prefs = await SharedPreferences.getInstance();
+      await PendingEndScreen.start(prefs, timer, null, now: started);
+      final id = PendingEndScreen.sessionIdFor(timer)!;
+      final before = PendingEndScreen.completions.value;
+      store.onWrite = (_, _, _) async => false;
+      await endTimer(id);
+      expect(PendingEndScreen.completions.value, before);
+      final now = started.add(const Duration(minutes: 5));
+      expect(await PendingEndScreen.claimCompleted(prefs, now: now), isNull);
+
+      final native = await PendingEndScreen.claimCompleted(
+        prefs,
+        now: now,
+        readTerminal: (key) async =>
+            key == id ? now.millisecondsSinceEpoch : null,
+      );
+      expect(native?.completedAt, now);
+      native!.release();
+
+      // The preferences cache still contains the rejected marker.
+      store.onWrite = null;
+      await endTimer(id);
+      expect(PendingEndScreen.completions.value, before + 1);
+      await prefs.reload();
+      expect(await PendingEndScreen.claimCompleted(prefs, now: now), isNotNull);
+    },
+  );
+
+  for (final replace in [false, true]) {
+    test(
+      'failed end write during a live claim, replacement=$replace',
+      () async {
+        final store = StatsPreferencesStore.install({});
+        prefs = await SharedPreferences.getInstance();
+        await PendingEndScreen.start(prefs, timer, null, now: started);
+        final id = PendingEndScreen.sessionIdFor(timer)!;
+        final before = PendingEndScreen.completions.value;
+        final first = Completer<bool>();
+        var writes = 0;
+        store.onWrite = (_, _, persist) =>
+            ++writes == 1 ? first.future : persist();
+        final saving = endTimer(id);
+        await endTimer(id);
+        expect(writes, 1);
+        final live = PendingEndScreen.claimForPlayer(prefs, id)!;
+        if (replace) {
+          await PendingEndScreen.start(prefs, timer, null, now: started);
+        } else {
+          await live.presented();
+        }
+        final expected = prefs.getString(PendingEndScreen.prefsKey);
+        first.completeError(StateError('write failed'));
+        await saving;
+        expect(writes, replace ? 2 : 1);
+        expect(PendingEndScreen.completions.value, before);
+        await prefs.reload();
+        expect(prefs.getString(PendingEndScreen.prefsKey), expected);
+      },
+    );
+  }
+
   test(
     'an explicit timer end survives clock rewind and two relaunches',
     () async {
-      const timer = PlaybackRequest(
-        trackId: 'timer-600',
-        fileId: 'timer-countdown-600000',
-        title: 'Timer',
-        description: '',
-        coverUrl: '',
-        remoteUrl: '/timer.wav',
-        duration: 600000,
-        hasBackgroundSound: false,
-      );
       await PendingEndScreen.start(prefs, timer, null, now: started);
       final old = PendingEndScreen.sessionIdFor(timer)!;
       await PendingEndScreen.start(prefs, timer, null, now: started);
@@ -462,30 +572,41 @@ void main() {
     );
   });
 
-  test(
-    'a lost channel reply can retry, but expired evidence is dropped',
-    () async {
-      await PendingEndScreen.start(prefs, request, null, now: started);
-      expect(
-        await PendingEndScreen.claimCompleted(
-          prefs,
-          now: started.add(const Duration(hours: 2)),
-          readTerminal: (_) async => throw StateError('service unavailable'),
-        ),
-        isNull,
-      );
-      expect(prefs.getString(PendingEndScreen.prefsKey), isNotNull);
-      expect(
-        await PendingEndScreen.claimCompleted(
-          prefs,
-          now: started.add(const Duration(days: 2)),
-          readTerminal: (_) async => finishedMs,
-        ),
-        isNull,
-      );
-      expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
-    },
-  );
+  for (final marker in [finishedMs, null]) {
+    test(
+      'retry a failed lookup after the start expires, marker=$marker',
+      () async {
+        await PendingEndScreen.start(prefs, request, null, now: started);
+        final id = PendingEndScreen.sessionIdFor(request)!;
+        final now = started.add(const Duration(hours: 24, minutes: 1));
+        expect(
+          await PendingEndScreen.claimCompleted(
+            prefs,
+            now: now,
+            readTerminal: (_) async => throw StateError('service unavailable'),
+          ),
+          isNull,
+        );
+        await prefs.reload();
+        expect(prefs.getString(PendingEndScreen.prefsKey), isNotNull);
+
+        Future<PendingEndScreenEntry?> retry(DateTime at) =>
+            PendingEndScreen.claimCompleted(
+              prefs,
+              now: at,
+              readTerminal: (key) async => key == id ? marker : null,
+            );
+        final entry = await retry(now);
+        expect(entry?.completedAt.millisecondsSinceEpoch, marker);
+        entry?.release();
+        if (marker != null) {
+          expect(await retry(started.add(const Duration(days: 2))), isNull);
+        }
+        await prefs.reload();
+        expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
+      },
+    );
+  }
 
   test('a pre-upgrade 91% credit cannot restore an end screen', () async {
     final legacy = jsonEncode({

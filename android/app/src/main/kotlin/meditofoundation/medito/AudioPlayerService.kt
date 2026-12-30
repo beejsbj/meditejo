@@ -221,8 +221,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         val duration = sessionDurationMs().takeIf { it != C.TIME_UNSET && it > 0 }
             ?: sessionPositionMs()
         val track = trackFromCurrentMediaItem()
-        val terminalId = terminalRecovery.finish(track.id, track.fileId, duration, track.endScreenId)
-        terminalId?.let { id ->
+        val terminalId = terminalRecovery.finish(track.id, track.fileId, duration, track.endScreenId) { id ->
             SharedPreferencesManager.saveTerminal(this, id, System.currentTimeMillis())
         }
         val api = meditoAudioApi ?: return

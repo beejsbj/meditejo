@@ -46,11 +46,18 @@ internal class TerminalRecovery {
         playing = null
     }
 
-    fun finish(trackId: String, fileId: String, positionMs: Long, id: String?): String? {
-        // Same guard as SessionCompletionGate.minCompletedPositionMs in Dart.
-        if (positionMs <= 5_000L) return null
+    fun finish(
+        trackId: String,
+        fileId: String,
+        positionMs: Long,
+        id: String?,
+        saveTerminal: (String) -> Unit = {},
+    ): String? {
         val session = playing?.takeIf { it.id == id && it.matches(trackId, fileId) } ?: return null
         playing = null
+        // Short clips still need an owned transport update. Only recovery
+        // shares SessionCompletionGate.minCompletedPositionMs with Dart.
+        if (positionMs > 5_000L) saveTerminal(session.id)
         return session.id
     }
 }
