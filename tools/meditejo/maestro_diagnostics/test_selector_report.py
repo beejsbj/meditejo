@@ -1,6 +1,7 @@
 """Offline controls for the selector report. No command in the YAML is executed."""
 import io
 import re
+import shlex
 import unittest
 from contextlib import redirect_stdout
 
@@ -39,10 +40,25 @@ class SelectorReportTest(unittest.TestCase):
                 lines = '\n'.join(scripts).replace('\\\n', ' ').splitlines()
                 code = '\n'.join(line for line in lines if not line.lstrip().startswith('#'))
                 self.assertIn('git archive "${{ steps.prev.outputs.sha }}" .maestro', code)
-                calls = re.findall(r'maestro test [^\n]*? (\S+\.yaml)\s', code)
-                self.assertGreaterEqual(len(calls), 2)
-                self.assertEqual(set(calls[:-1]), {'/tmp/old-maestro/.maestro/smoke.yaml'})
-                self.assertEqual(calls[-1], '.maestro/upgrade.yaml')
+                self.assert_seed_order(code, 2 if platform == 'android' else 1)
+
+    def assert_seed_order(self, code, seeds):
+        # Check each invocation separately, including a retry on the same line.
+        calls = re.split(r'\bmaestro\s+test\s+', code)[1:]
+        expected = ['/tmp/old-maestro/.maestro/smoke.yaml'] * seeds + ['.maestro/upgrade.yaml']
+        self.assertEqual(len(calls), len(expected))
+        for call, path in zip(calls, expected):
+            args = shlex.split(call.splitlines()[0], comments=True)
+            self.assertEqual(args[:2], ['-e', 'APP_ID=io.github.beejsbj.meditejo'])
+            self.assertEqual(args[2:3], [path])
+
+    def test_quoted_retry_must_still_use_the_old_seed(self):
+        command = 'maestro test -e APP_ID=io.github.beejsbj.meditejo '
+        seed = command + '"/tmp/old-maestro/.maestro/smoke.yaml"'
+        upgrade = command + '.maestro/upgrade.yaml'
+        self.assert_seed_order(f'{seed} || {seed}\n{upgrade}', 2)
+        with self.assertRaises(AssertionError):
+            self.assert_seed_order(f'{seed} || {command}".maestro/smoke.yaml"\n{upgrade}', 2)
 
     def test_a_matching_upgrade_home_cannot_confirm_an_old_seed(self):
         checks = navigation(read_flow('smoke.yaml'), read_flow('upgrade.yaml'))

@@ -78,7 +78,8 @@ def timer(commands):
     s = STRINGS
     # A fresh dial starts at ten minutes. Probe playback separately with a
     # three-minute timer already selected, even if the dial step missed.
-    dial = ('Duration', '10 minutes', s['timerStart'])
+    # customize_sheet.dart uses a literal on the start button.
+    dial = ('Duration', '10 minutes', 'Start')
     clock = s['playbackPositionValue'].format(position='00:02', duration='03:00')
     active = (s['pause'], s['close'], clock)
     underlying = (s['home'], s['youButton'])
