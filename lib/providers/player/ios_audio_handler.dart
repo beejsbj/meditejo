@@ -488,14 +488,21 @@ class IosAudioHandler extends BaseAudioHandler {
   Future<void> recordRepeatPlaythrough() async {
     try {
       if (duration == null) return;
-      await handleRepeatPlaythrough({
+      final first = _firstCreditMs;
+      final payload = <String, dynamic>{
         TypeConstants.trackIdKey: trackState.id,
         TypeConstants.durationIdKey: duration!.inMilliseconds,
         TypeConstants.realDurationIdKey: completionRealDurationMs,
         TypeConstants.fileIdKey: trackState.fileId,
         TypeConstants.guideIdKey: trackState.artist ?? '',
         TypeConstants.timestampIdKey: DateTime.now().millisecondsSinceEpoch,
-      }, firstCreditMs: _firstCreditMs);
+      };
+      if (!await handleRepeatPlaythrough(payload, firstCreditMs: first) &&
+          first != null) {
+        // The first credit may itself be queued. Keep the pair identifiable
+        // even if this write wins the race into pending storage.
+        await _storeForLaterProcessing({'repeatOf': first, 'repeat': payload});
+      }
     } catch (e) {
       AppLogger.e('IOS', 'Error recording repeat play-through: $e');
     }

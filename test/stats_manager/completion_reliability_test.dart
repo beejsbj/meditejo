@@ -245,6 +245,39 @@ void main() {
     );
   }
 
+  test(
+    'queued iOS repeat waits for its first credit, even when queued first',
+    () async {
+      final first = now.millisecondsSinceEpoch;
+      final repeat = payload(end: first + 600000);
+      expect(await handleStats(payload(end: first - 86400000)), isTrue);
+      var failed = false;
+      store.onWrite = (key, value, persist) async {
+        if (key == 'flutter.$statsKey' && !failed) {
+          failed = true;
+          return false;
+        }
+        return persist();
+      };
+      expect(await handleStats(payload()), isFalse);
+      expect(
+        await handleRepeatPlaythrough(repeat, firstCreditMs: first),
+        isFalse,
+      );
+      await storeTrackCompletion(prefs, {'repeatOf': first, 'repeat': repeat});
+      expect(await processPendingCompletedTracks(prefs), 0);
+      await storeTrackCompletion(prefs, payload());
+      await restart();
+      expect(await processPendingCompletedTracks(prefs), 2);
+      expect(await processPendingCompletedTracks(prefs), 0);
+      await restart();
+      final rows = (await manager.localAllStats).audioCompleted!;
+      expect(rows.map((r) => r.durationMs), [600000, 1200000]);
+      await manager.removeAudioCompleted(rows.first);
+      expect((await manager.localAllStats).totalTimeListened, 1200000);
+    },
+  );
+
   for (final retained in [false, true]) {
     test(
       'first write fails while a repeat arrives (retained: $retained)',

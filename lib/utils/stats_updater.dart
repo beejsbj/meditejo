@@ -439,9 +439,9 @@ Future<bool> handleRepeatPlaythrough(
 }) {
   final id = _completionId('repeat', payload);
   return _joinCompletion(id, () async {
-    // Only Android retains this repeat when the normal write fails.
-    // A fire-and-forget caller must still record its listening credit.
-    if (retainedUntilAcknowledged) {
+    // Android keeps unacknowledged repeats. iOS queues a failed repeat
+    // with its exact parent. Only legacy events may lack both protections.
+    if (retainedUntilAcknowledged || firstCreditMs != null) {
       try {
         if (!await _sessionReady(
           payload,
@@ -527,19 +527,22 @@ Future<int> processPendingCompletedTracks([SharedPreferences? prefs]) async {
       return 0;
     }
 
-    int successCount = 0;
     final acknowledgedTracks = <String>[];
+    final repeats = <({String raw, int first, Map<String, dynamic> event})>[];
 
-    // Process each pending track
+    // Always deliver ordinary completions first.
     for (var trackJson in pendingTracksJson) {
       try {
         final payload = Map<String, dynamic>.from(
           jsonDecode(trackJson) as Map<dynamic, dynamic>,
         );
 
-        final success = await handleStats(payload);
-        if (success) {
-          successCount++;
+        if (payload case {
+          'repeatOf': final int first,
+          'repeat': final Map<String, dynamic> event,
+        }) {
+          repeats.add((raw: trackJson, first: first, event: event));
+        } else if (await handleStats(payload)) {
           acknowledgedTracks.add(trackJson);
         }
       } catch (e) {
@@ -547,11 +550,20 @@ Future<int> processPendingCompletedTracks([SharedPreferences? prefs]) async {
       }
     }
 
+    for (final repeat in repeats) {
+      if (await handleRepeatPlaythrough(
+        repeat.event,
+        firstCreditMs: repeat.first,
+      )) {
+        acknowledgedTracks.add(repeat.raw);
+      }
+    }
+
     // Remove only acknowledged snapshot entries from the current queue.
     // Enqueues that happened while awaiting a completion must survive.
     await storage.removeCompletedTracks(acknowledgedTracks);
 
-    return successCount;
+    return acknowledgedTracks.length;
   } catch (e) {
     AppLogger.e('STATS', 'Error processing pending tracks', e);
     return 0;

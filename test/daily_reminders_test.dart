@@ -23,11 +23,12 @@ class _Reminders implements ReminderProvider {
   Completer<void>? entered;
   Completer<void>? resume;
 
-  Completer<bool>? pendingCheck;
+  Completer<Set<int>>? pendingCheck;
 
   @override
-  Future<bool> hasFullSeries() =>
-      pendingCheck?.future ?? Future.value(items.length == 16);
+  Future<Set<int>> pendingSeriesIds() =>
+      pendingCheck?.future ??
+      Future.value(items.map((item) => item.id).toSet());
 
   @override
   Future<void> cancelDailyNotification() async {}
@@ -131,11 +132,71 @@ void main() {
       },
     );
 
+    test(
+      'replaying after six deliveries keeps day 30, even with a gap',
+      () async {
+        var now = DateTime(2026, 10, 14, 12);
+        final end = now.millisecondsSinceEpoch;
+        await prefs.setInt(SharedPreferenceConstants.savedHours, 8);
+        await prefs.setInt(SharedPreferenceConstants.savedMinutes, 0);
+        final active = DailyRemindersScheduler(
+          prefs: prefs,
+          reminders: reminders,
+          clock: () => now,
+        );
+        Future<void> replay() =>
+            active.rescheduleAfterSession(endMs: end, durationMs: 600000);
+        await replay();
+        final last = reminders.items.last.scheduledDate;
+        now = DateTime(2026, 10, 20, 9);
+        reminders.items.removeWhere((item) => !item.scheduledDate.isAfter(now));
+        reminders.issued.clear();
+        await replay();
+        expect(reminders.issued, isEmpty);
+        expect(reminders.items, hasLength(10));
+        reminders.items.removeAt(1);
+        await replay();
+        expect(reminders.items, hasLength(10));
+        expect(reminders.items.last.scheduledDate, last);
+        expect(reminders.items.first.id, reminderSeriesBaseId + 6);
+      },
+    );
+
+    test(
+      'a late reply cannot restore an older time after the new alarm fired',
+      () async {
+        var now = DateTime(2026, 3, 7, 7, 59, 59);
+        final settings = DailyRemindersService(
+          prefs: prefs,
+          reminders: reminders,
+          clock: () => now,
+        );
+        reminders.entered = Completer<void>();
+        reminders.resume = Completer<void>();
+        final slow = settings.enableAt(const TimeOfDay(hour: 9, minute: 0));
+        await reminders.entered!.future;
+        await settings.enableAt(const TimeOfDay(hour: 8, minute: 0));
+        now = DateTime(2026, 3, 7, 8, 1);
+        reminders.items.removeWhere((item) => !item.scheduledDate.isAfter(now));
+        reminders.resume!.complete();
+        await slow;
+        expect(reminders.items, hasLength(15));
+        expect(
+          reminders.items.any((item) => item.id == reminderSeriesBaseId),
+          isFalse,
+        );
+        expect(
+          reminders.items.every((item) => item.scheduledDate.hour == 8),
+          isTrue,
+        );
+      },
+    );
+
     test('a recovering schedule cannot replace a newer completion', () async {
       await prefs.setInt(SharedPreferenceConstants.savedHours, 8);
       await prefs.setInt(SharedPreferenceConstants.savedMinutes, 0);
       await StatsManager().initialize();
-      reminders.pendingCheck = Completer<bool>();
+      reminders.pendingCheck = Completer<Set<int>>();
       final recovery = scheduler.rescheduleAfterSession(
         endMs: DateTime(2026, 3, 5, 7).millisecondsSinceEpoch,
         durationMs: 600000,
@@ -144,7 +205,7 @@ void main() {
         endMs: service.clock().millisecondsSinceEpoch,
         durationMs: 600000,
       );
-      reminders.pendingCheck!.complete(false);
+      reminders.pendingCheck!.complete(<int>{});
       await Future.wait([recovery, newer]);
       expect(reminders.schedules, 1);
       checkSeries(8, 0);

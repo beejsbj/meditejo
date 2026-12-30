@@ -18,19 +18,28 @@ export 'reminder_series.dart' show anchorPreferringSavedTime;
 // platform reply can be lost. Never make a newer choice wait for that
 // reply. If it does arrive late, restore only its ID to the latest choice.
 int _generation = 0;
-List<ScheduledReminder>? _desired;
+_ReminderPlan? _desired;
+
+class _ReminderPlan {
+  final List<ScheduledReminder> items;
+  final DateTime Function() clock;
+  _ReminderPlan(this.items, this.clock);
+}
 
 Future<void> _writeSlot(ReminderProvider reminders, int index) async {
-  List<ScheduledReminder>? target;
+  _ReminderPlan? target;
   do {
     target = _desired;
     final id = reminderSeriesBaseId + index;
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
-        if (target == null) {
+        // A superseded write may finish after its replacement already
+        // fired. Cancel that ID instead of trying to install a past date.
+        if (target == null ||
+            !target.items[index].scheduledDate.isAfter(target.clock())) {
           await reminders.cancelReminder(id);
         } else {
-          await reminders.scheduleReminder(target[index]);
+          await reminders.scheduleReminder(target.items[index]);
         }
         break;
       } catch (e, s) {
@@ -133,10 +142,9 @@ class DailyRemindersService {
     final scheduler = DailyRemindersScheduler(
       prefs: prefs,
       reminders: reminders,
+      clock: clock,
     );
-    await scheduler._scheduleSeries(series, l10n: l10n);
-
-    return series.onDay(1);
+    return scheduler._scheduleSeries(series, l10n: l10n);
   }
 
   Future<void> disable() async {
@@ -161,10 +169,11 @@ class DailyRemindersScheduler {
     this.clock = DateTime.now,
   });
 
-  Future<void> _scheduleSeries(
+  Future<DateTime> _scheduleSeries(
     ReminderSeries series, {
     AppLocalizations? l10n,
     bool Function()? stillCurrent,
+    bool preserveAnchor = false,
   }) async {
     final generation = _generation;
     final localizations = l10n ?? _getFallbackLocalizations();
@@ -183,6 +192,16 @@ class DailyRemindersScheduler {
       AppLogger.w(
         'REMINDER',
         'Failed to fetch stats for daily reminders, using defaults: $e',
+      );
+    }
+
+    // Stats and preferences can take us across the selected minute.
+    final now = clock();
+    if (!preserveAnchor && !series.onDay(1).isAfter(now)) {
+      series = ReminderSeries.next(
+        now.add(const Duration(milliseconds: 1)),
+        series.hour,
+        series.minute,
       );
     }
 
@@ -236,12 +255,13 @@ class DailyRemindersScheduler {
             false ||
         prefs.getInt(SharedPreferenceConstants.savedHours) != series.hour ||
         prefs.getInt(SharedPreferenceConstants.savedMinutes) != series.minute) {
-      return;
+      return series.onDay(1);
     }
     // Replace the IDs in place. An interrupted refresh must not
     // delete the entire previous schedule before the first write.
-    _desired = items;
+    _desired = _ReminderPlan(items, clock);
     await _writeSeries(reminders);
+    return series.onDay(1);
   }
 
   Future<void> rescheduleAfterSession({
@@ -260,7 +280,7 @@ class DailyRemindersScheduler {
     }
     final savedHour = prefs.getInt(SharedPreferenceConstants.savedHours);
     final savedMinute = prefs.getInt(SharedPreferenceConstants.savedMinutes);
-    var series = ReminderSeries.afterSession(
+    final series = ReminderSeries.afterSession(
       endMs: endMs,
       durationMs: durationMs,
       savedHour: savedHour,
@@ -268,27 +288,39 @@ class DailyRemindersScheduler {
     );
     final now = clock();
     bool Function()? stillCurrent;
+    var preserveAnchor = false;
     if (!series.onDay(1).isAfter(now)) {
       // Late recovery must neither install past dates nor discard the
       // remaining ones. Preserve an intact replacement (e.g. after deletion).
       if (!series.onDay(30).isAfter(now)) return;
       final previous = _desired;
       stillCurrent = () => identical(previous, _desired);
+      // Delivered dates naturally drop out of the pending list. Only a
+      // completely missing series restarts at day one. For a partial repair
+      // keep the original day numbers and final date.
+      final Set<int> pending;
       try {
-        if (await reminders.hasFullSeries().timeout(
+        pending = await reminders.pendingSeriesIds().timeout(
           const Duration(seconds: 2),
-        )) {
-          return;
-        }
+        );
       } catch (e) {
         AppLogger.w('REMINDER', 'Could not check pending dates: $e');
+        return;
       }
       if (generation != _generation || !stillCurrent()) return;
-      series = ReminderSeries.next(
-        now.add(const Duration(milliseconds: 1)),
-        series.hour,
-        series.minute,
-      );
+      final checkedAt = clock();
+      if (!series.onDay(30).isAfter(checkedAt)) return;
+      preserveAnchor = pending.isNotEmpty;
+      if (preserveAnchor) {
+        final missing = {
+          for (var i = 0; i <= reminderSeriesCount; i++)
+            if (series
+                .onDay(i == reminderSeriesCount ? 30 : i + 1)
+                .isAfter(checkedAt))
+              reminderSeriesBaseId + i,
+        }..removeAll(pending);
+        if (missing.isEmpty) return;
+      }
     }
     if (savedHour == null || savedMinute == null) {
       await Future.wait<void>([
@@ -297,7 +329,12 @@ class DailyRemindersScheduler {
       ]);
     }
     if (generation == _generation) {
-      await _scheduleSeries(series, l10n: l10n, stillCurrent: stillCurrent);
+      await _scheduleSeries(
+        series,
+        l10n: l10n,
+        stillCurrent: stillCurrent,
+        preserveAnchor: preserveAnchor,
+      );
     }
   }
 
