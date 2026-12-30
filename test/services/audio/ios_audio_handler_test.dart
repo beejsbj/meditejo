@@ -107,10 +107,18 @@ class _WiredHandler extends IosAudioHandler {
   int repeats = 0;
 
   @override
-  Future<void> recordSessionCompletion() async => sessions++;
+  Future<void> recordSessionCompletion() async {
+    sessions++;
+    await creditFollowUp;
+  }
 
   @override
-  Future<void> recordRepeatPlaythrough() async => repeats++;
+  Future<void> recordRepeatPlaythrough() async {
+    repeats++;
+    await creditFollowUp;
+  }
+
+  Future<void>? creditFollowUp;
 }
 
 class _Streams {
@@ -367,6 +375,18 @@ void main() {
       when(() => player.duration).thenReturn(const Duration(minutes: 20));
     });
 
+    test('a natural timer end is published while credit is pending', () async {
+      final followUp = Completer<void>();
+      addTearDown(() => followUp.complete());
+      final handler = _WiredHandler(player)..creditFollowUp = followUp.future;
+      await handler.configureCues(const CueSettings(), timer);
+      final end = _fromSwift('sessionEnded', {'interlude': true});
+      await _settle();
+      expect(handler.sessions, 1);
+      expect(handler.sessionCompleted, isTrue);
+      await end;
+    });
+
     test('a timer that never started is its length', () async {
       final handler = _WiredHandler(player);
       await handler.ensureInitialized();
@@ -463,6 +483,42 @@ void main() {
       streams.playerState.add(PlayerState(true, ProcessingState.ready));
       await _settle();
     }
+
+    test('credit at EOF cannot delay voiceEnded or bypass silence', () async {
+      final followUp = Completer<void>();
+      addTearDown(() => followUp.complete());
+      handler.creditFollowUp = followUp.future;
+      swift['sampleListening'] = true;
+      final calls = _mockSwift(swift);
+      streams.processing.add(ProcessingState.completed);
+      await _settle();
+      expect(handler.sessions, 1);
+      expect(calls.map((c) => c.method), contains('voiceEnded'));
+      expect(handler.sessionCompleted, isFalse);
+      await _fromSwift('sessionEnded', {'interlude': true});
+      expect(handler.sessionCompleted, isTrue);
+    });
+
+    test('the final repeat ends while its credit is pending', () async {
+      await handler.setCustomRepeatMode(pigeon.RepeatMode.once);
+      await heardNinetyPercent();
+      streams.processing.add(ProcessingState.completed);
+      await _settle();
+      expect(handler.sessionCompleted, isFalse);
+
+      final followUp = Completer<void>();
+      addTearDown(() => followUp.complete());
+      handler.creditFollowUp = followUp.future;
+      swift['endPass'] = true;
+      streams.processing.add(ProcessingState.completed);
+      await _settle();
+      expect(handler.sessionCompleted, isFalse);
+      final end = _fromSwift('sessionEnded', {'interlude': true});
+      await _settle();
+      expect((handler.sessions, handler.repeats), (1, 1));
+      expect(handler.sessionCompleted, isTrue);
+      await end;
+    });
 
     test(
       'repeat once: a session earned in pass two is not also a repeat',

@@ -19,17 +19,32 @@ object SharedPreferencesManager {
     // One bounded slot, independent of listening receipts and their ACKs.
     // Commit both fields before notifying Dart or stopping the service.
     fun saveTerminal(context: Context, sessionId: String, timestamp: Long) {
-        try {
-            val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = commitTerminal {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_TERMINAL_SESSION, sessionId)
                 .putLong(KEY_TERMINAL_AT, timestamp)
                 .commit()
-            if (!saved) Log.w(TAG, "Could not persist the session end")
-        } catch (e: Exception) {
-            // Recovery is best effort. Never prevent live teardown.
-            Log.w(TAG, "Could not persist the session end", e)
         }
+        if (!saved) Log.w(TAG, "Could not persist the session end")
+    }
+
+    private var terminalGeneration = 0L
+
+    // A failed commit can still update the cache and notify observers.
+    // Retry once with a fresh editor unless a newer end took the slot.
+    @Synchronized
+    internal fun commitTerminal(write: () -> Boolean): Boolean {
+        val generation = ++terminalGeneration
+        repeat(2) {
+            try {
+                if (write()) return true
+            } catch (_: Exception) {
+                // Storage failures must not prevent live teardown.
+            }
+            if (generation != terminalGeneration) return false
+        }
+        return false
     }
 
     // A replacement engine may be on Home before the service finishes.

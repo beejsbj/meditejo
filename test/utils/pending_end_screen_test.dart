@@ -38,6 +38,54 @@ void main() {
     await PendingEndScreen.clear(prefs);
   });
 
+  for (final throws in [false, true]) {
+    test(
+      'a transient start failure retains native proof, throws=$throws',
+      () async {
+        final store = StatsPreferencesStore.install({});
+        prefs = await SharedPreferences.getInstance();
+        var attempts = 0;
+        store.onWrite = (_, _, persist) async {
+          if (++attempts != 1) return persist();
+          if (throws) throw StateError('first start failed');
+          return false;
+        };
+        await PendingEndScreen.start(prefs, request, null, now: started);
+        final id = PendingEndScreen.sessionIdFor(request);
+        await prefs.reload();
+        final entry = await PendingEndScreen.claimCompleted(
+          prefs,
+          now: started.add(const Duration(hours: 2)),
+          readTerminal: (key) async => key == id ? finishedMs : null,
+        );
+        expect(entry?.request, request);
+        expect(attempts, 2);
+        await entry!.presented();
+        expect(await PendingEndScreen.claimCompleted(prefs), isNull);
+      },
+    );
+  }
+
+  test('late start failure cannot overwrite a replacement', () async {
+    final store = StatsPreferencesStore.install({});
+    prefs = await SharedPreferences.getInstance();
+    final reply = Completer<bool>();
+    var attempts = 0;
+    store.onWrite = (_, _, persist) =>
+        ++attempts == 1 ? reply.future : persist();
+    final first = PendingEndScreen.start(prefs, request, null, now: started);
+    await PendingEndScreen.start(prefs, request, null, now: started);
+    final next = PendingEndScreen.sessionIdFor(request);
+    reply.complete(false);
+    await first;
+    await prefs.reload();
+    expect(attempts, 2);
+    expect(
+      jsonDecode(prefs.getString(PendingEndScreen.prefsKey)!)['sessionId'],
+      next,
+    );
+  });
+
   test('a completed session is returned once, with its prior stats', () async {
     final prior = LocalAllStats.empty();
     await PendingEndScreen.start(prefs, request, prior, now: started);
@@ -601,6 +649,17 @@ void main() {
         entry?.release();
         if (marker != null) {
           expect(await retry(started.add(const Duration(days: 2))), isNull);
+        } else {
+          // A missing hint can mean the Android service is still playing.
+          final late = started.add(const Duration(hours: 25));
+          final ended = await PendingEndScreen.claimCompleted(
+            prefs,
+            now: late,
+            readTerminal: (key) async =>
+                key == id ? late.millisecondsSinceEpoch : null,
+          );
+          expect(ended?.request, request);
+          await ended!.presented();
         }
         await prefs.reload();
         expect(prefs.getString(PendingEndScreen.prefsKey), isNull);

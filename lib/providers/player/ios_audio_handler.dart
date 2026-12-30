@@ -464,7 +464,9 @@ class IosAudioHandler extends BaseAudioHandler {
       await _endNativePass();
       return recorded;
     }
+    final generation = _cueGeneration;
     final heardPass = await _endNativePass();
+    if (generation != _cueGeneration) return;
     if (_completedPlaythroughs > _completionPlaythroughIndex + 1 &&
         (heardPass || _isTimer)) {
       return recordRepeatPlaythrough();
@@ -474,13 +476,12 @@ class IosAudioHandler extends BaseAudioHandler {
   /// Closes the pass that just finished in Swift's listening record and starts
   /// the next one fresh. Whether 90% of the finished pass was heard.
   Future<bool> _endNativePass() async {
-    final generation = _cueGeneration;
     try {
       final heard = await NativeCueController.channel.invokeMethod<bool>(
         'endPass',
         {'durationMs': _player.duration?.inMilliseconds ?? 0},
       );
-      return generation == _cueGeneration && (heard ?? false);
+      return heard ?? false;
     } catch (e) {
       AppLogger.e('CUES', 'Could not close the listening pass: $e');
       return false;
@@ -797,7 +798,8 @@ class IosAudioHandler extends BaseAudioHandler {
         _nativeCompletionEarned = true;
         _thresholdRecorded = true;
         _completionPlaythroughIndex = _completedPlaythroughs;
-        await recordSessionCompletion();
+        // The final sample can earn credit just before voiceEnded.
+        unawaited(recordSessionCompletion());
       }
     } catch (e) {
       AppLogger.e('CUES', 'Could not report iOS transport: $e');
@@ -874,9 +876,9 @@ class IosAudioHandler extends BaseAudioHandler {
     final generation = _cueGeneration;
     await iosBackgroundPlayer.pause();
     if (generation != _cueGeneration) return;
-    await _recordPlaythrough();
-    if (generation != _cueGeneration) return;
-    // The true end is terminal whether or not it earned the stats above.
+    // Start credit for this pass before autoplay can replace the track.
+    // Publishing its end must not wait for reminders or HealthKit.
+    unawaited(_recordPlaythrough());
     _sessionCompleted.add((id: _trackStateSubject.valueOrNull?.endScreenId));
     _nativeTailMs = tailMs;
     // With autoplay Swift holds the session through the interlude; the next

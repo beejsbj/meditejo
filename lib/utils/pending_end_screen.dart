@@ -138,22 +138,21 @@ class PendingEndScreen {
   static Future<bool> endedNatively(SharedPreferences prefs, String id) async {
     final read = readTerminal;
     if (read == null || !ownsSession(id)) return false;
-    final time = (await _terminalTime(read, id))?.time;
+    final time = await _terminalTime(read, id);
     if (time == null || !ownsSession(id)) return false;
     // A clock correction can put the true end before the saved wall-clock
     // start. The native lookup already matched this exact play's random ID.
     return _read(prefs)?[_sessionIdKey] == id;
   }
 
-  // A failed lookup leaves the end unknown. A successful lookup can
-  // establish that no marker exists, even for a start older than maxAge.
-  static Future<({int? time})?> _terminalTime(
+  // A missing marker may still arrive while the service is playing.
+  static Future<int?> _terminalTime(
     Future<int?> Function(String) read,
     String id,
   ) async {
     try {
       final time = await read(id);
-      return (time: time != null && time > 0 ? time : null);
+      return time != null && time > 0 ? time : null;
     } catch (e) {
       AppLogger.w('END_SCREEN', 'Could not check for a terminal event: $e');
       return null;
@@ -188,27 +187,39 @@ class PendingEndScreen {
       _claim = null;
       _terminalWrite = _TerminalWrite.idle;
       _running = (id: id, track: request.trackId, file: request.fileId);
-      await prefs.setString(
-        prefsKey,
-        jsonEncode({
-          _sessionIdKey: id,
-          _requestKey:
-              // A YouTube address expires and an Audiobookshelf one carries the
-              // server key: neither belongs in plain preferences. The record
-              // is only read back to show the end screen, never replayed.
-              (request.trackId.startsWith('yt-video-') ||
-                          needsFreshAddress(request.trackId)
-                      ? request.copyWith(remoteUrl: '')
-                      : request)
-                  .toJson(),
-          if (priorStats != null) _priorStatsKey: priorStats.toJson(),
-          _startedAtKey: (now ?? DateTime.now()).millisecondsSinceEpoch,
-        }),
-      );
+      final pending = jsonEncode({
+        _sessionIdKey: id,
+        _requestKey:
+            // A YouTube address expires and an Audiobookshelf one carries the
+            // server key: neither belongs in plain preferences. The record
+            // is only read back to show the end screen, never replayed.
+            (request.trackId.startsWith('yt-video-') ||
+                        needsFreshAddress(request.trackId)
+                    ? request.copyWith(remoteUrl: '')
+                    : request)
+                .toJson(),
+        if (priorStats != null) _priorStatsKey: priorStats.toJson(),
+        _startedAtKey: (now ?? DateTime.now()).millisecondsSinceEpoch,
+      });
+      if (!await _write(prefs, pending)) {
+        // start() runs alongside playback. A newer play, an end marker or
+        // an acknowledgement can replace the optimistic cache while waiting.
+        if (!ownsSession(id) || prefs.getString(prefsKey) != pending) return;
+        if (!await _write(prefs, pending)) return;
+      }
       AppLogger.d('END_SCREEN', 'Running session saved: ${request.fileId}');
     } catch (e) {
       AppLogger.w('END_SCREEN', 'Could not save running session: $e');
     }
+  }
+
+  static Future<bool> _write(SharedPreferences prefs, String value) async {
+    try {
+      if (await prefs.setString(prefsKey, value)) return true;
+    } catch (e) {
+      AppLogger.w('END_SCREEN', 'Could not save playback record: $e');
+    }
+    return false;
   }
 
   static Future<void> clear(SharedPreferences prefs) async {
@@ -259,12 +270,7 @@ class PendingEndScreen {
     final completed = jsonEncode(record);
     _terminalWrite = _TerminalWrite.saving;
     for (var attempt = 0; attempt < 2; attempt++) {
-      var saved = false;
-      try {
-        saved = await prefs.setString(prefsKey, completed);
-      } catch (e) {
-        AppLogger.w('END_SCREEN', 'Could not save the terminal event: $e');
-      }
+      final saved = await _write(prefs, completed);
       if (!ownsSession(sessionId)) return;
       final current = prefs.getString(prefsKey);
       if (current != completed && current != original) break;
@@ -306,9 +312,8 @@ class PendingEndScreen {
     final startedAt = record[_startedAtKey] as int;
     final read = readTerminal ?? PendingEndScreen.readTerminal;
     if (completedAt == null && read != null) {
-      final result = await _terminalTime(read, id);
-      if (result == null) return null;
-      completedAt = result.time;
+      completedAt = await _terminalTime(read, id);
+      if (completedAt == null) return null;
       // Playback or another restore may have won while the channel replied.
       if (hasLivePlayer ||
           _claim != null ||
@@ -320,7 +325,7 @@ class PendingEndScreen {
     // Both terminal writers verify the play ID. Age a proven end from its own timestamp.
     final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
     if (completedAt == null || completedAt <= 0) {
-      // Killed mid-session, or the native session is still running.
+      // No native reader can supply a later hint for this request.
       if (nowMs - startedAt > maxAge.inMilliseconds) await clear(prefs);
       return null;
     }
