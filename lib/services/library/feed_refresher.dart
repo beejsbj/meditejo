@@ -70,7 +70,7 @@ class FeedRefresher {
       checked++;
       try {
         added += await refresh(course, force: force);
-        deferred += (await PendingEpisodes.read(db, course.id)).deferred.length;
+        deferred += (await PendingEpisodes.read(db, course.id)).count;
       } catch (e, st) {
         failed++;
         AppLogger.e(
@@ -139,6 +139,7 @@ class FeedRefresher {
             feed,
             result,
             body,
+            inUse: lib.episodeInUse,
           )).ids,
           etag: result.etag,
           lastModified: result.lastModified,

@@ -34,13 +34,17 @@ class LibSource
     required this.library,
     this.onCourseAvailabilityChanged,
     this.hasEpisodeDownload,
-  });
+    Future<bool> Function(String id, String url)? episodeInUse,
+  }) : episodeInUse = episodeInUse ?? hasEpisodeDownload;
 
   final LibraryDatabase db;
   final LibraryStore library;
 
   /// The app's downloads live outside the library database.
   final Future<bool> Function(String id, String url)? hasEpisodeDownload;
+
+  /// History, pins and download records outside SQLite.
+  final Future<bool> Function(String id, String url)? episodeInUse;
 
   /// A deleted course, or a newly stored feed whose URL may have been
   /// imported before. Either can change the answer to a cached pack lookup.
@@ -371,7 +375,7 @@ class LibSource
     required String courseId,
     required String feedUrl,
     required ParsedFeed feed,
-    Map<String, EpisodeIdentity> episodeIds = const {},
+    Map<String, EpisodeIdentity>? episodeIds,
     bool notifyIfCreated = true,
     Map<String, String> episodeMatches = const {},
     String episodeOrder = 'oldest',
@@ -399,11 +403,45 @@ class LibSource
     return added;
   }
 
+  Future<LibTrackRow?> _inspectEpisode(
+    PendingEpisodes pending,
+    String feedUrl,
+    EpisodeAliases aliases,
+    ParsedEpisode episode,
+    EpisodeIdentity? identity, {
+    bool checkPreview = true,
+  }) async {
+    final id = libEpisodeId(feedUrl, episode.guid);
+    if (checkPreview &&
+        pending.previousDuplicates.contains(id) &&
+        identity?.retryDuplicate != true &&
+        !pending.duplicates.contains(id)) {
+      // This preview predates a duplicate response. It cannot clear that hold.
+      throw const EpisodeDeferred();
+    }
+    if (identity != null &&
+        identity.persistent &&
+        identity.id == id &&
+        !aliases.byId.containsKey(id)) {
+      // A held item stays held if its original row disappeared since preview.
+      pending.deferred.add(id);
+    }
+    return pending.inspect(
+      db,
+      feedUrl,
+      aliases,
+      episode,
+      identity?.candidates ?? legacyCandidates(episode.guid),
+      unchangedDecoding: identity?.unchangedDecoding ?? false,
+      inUse: episodeInUse,
+    );
+  }
+
   Future<(int, bool)> _storeFeed({
     required String courseId,
     required String feedUrl,
     required ParsedFeed feed,
-    required Map<String, EpisodeIdentity> episodeIds,
+    required Map<String, EpisodeIdentity>? episodeIds,
     required Map<String, String> episodeMatches,
     required String episodeOrder,
     String? etag,
@@ -414,22 +452,17 @@ class LibSource
     // writes. A refresh may have committed since the preview was opened.
     final aliases = await episodeAliases(db, feedUrl);
     final pending = await PendingEpisodes.read(db, courseId);
+    pending.beginResponse(feedUrl, feed);
     final confirmed = <String, LibTrackRow>{};
     for (final e in feed.episodes) {
-      final identity = episodeIds[e.guid];
-      if (identity != null &&
-          identity.deferred &&
-          identity.id == libEpisodeId(feedUrl, e.guid) &&
-          !aliases.byId.containsKey(identity.id)) {
-        // A held item stays held if its original row disappeared since preview.
-        pending.deferred.add(identity.id);
-      }
-      final saved = await pending.inspect(
-        db,
+      final identity = episodeIds?[e.guid];
+      final saved = await _inspectEpisode(
+        pending,
         feedUrl,
         aliases,
-        e.guid,
-        identity?.candidates ?? legacyCandidates(e.guid),
+        e,
+        identity,
+        checkPreview: episodeIds != null,
       );
       if (saved != null && episodeMatches[saved.id] == e.guid) {
         if (saved != identity?.saved ||
@@ -448,7 +481,9 @@ class LibSource
     }
     final stamp = now ?? DateTime.now();
     final existing = await db.courseById(courseId);
-    if (pending.deferred.isNotEmpty || confirmed.isNotEmpty) {
+    if (pending.count > 0 ||
+        pending.previousDuplicates.isNotEmpty ||
+        confirmed.isNotEmpty) {
       await pending.save(db, courseId);
     }
     await db.upsertCourse(
@@ -481,17 +516,18 @@ class LibSource
         aliases: aliases,
         feedUrl: feedUrl,
         courseId: courseId,
-        preservedId: episodeIds[episode.guid],
+        preservedId: episodeIds?[episode.guid],
         now: stamp,
       );
       current[id] = episode.ordinal;
     }
-    if (current.isEmpty && known.isEmpty && pending.deferred.isNotEmpty) {
+    if (current.isEmpty && known.isEmpty && pending.count > 0) {
       throw const EpisodeDeferred();
     }
     await _renumber(courseId, current, {
       ...pending.frozen,
       ...pending.deferred,
+      ...pending.duplicates,
     });
     final added = current.keys.where((id) => !known.contains(id)).length;
     return (added, existing == null);
@@ -536,6 +572,8 @@ class LibSource
     ParsedEpisode episode, {
     required String feedUrl,
     EpisodeIdentity? preservedId,
+    ParsedFeed? feed,
+    Map<String, EpisodeIdentity> episodeIds = const {},
     String? courseId,
     String? licenseName,
     String? licenseUrl,
@@ -543,15 +581,30 @@ class LibSource
   }) => db.transaction(() async {
     final aliases = await episodeAliases(db, feedUrl);
     final pending = await PendingEpisodes.read(db, libCourseIdFor(feedUrl));
-    await pending.inspect(
-      db,
-      feedUrl,
-      aliases,
-      episode.guid,
-      preservedId?.candidates ?? legacyCandidates(episode.guid),
-    );
-    if (pending.blocks(libEpisodeId(feedUrl, episode.guid))) {
-      throw const EpisodeDeferred();
+    if (feed == null) {
+      await _inspectEpisode(pending, feedUrl, aliases, episode, preservedId);
+    } else {
+      pending.beginResponse(feedUrl, feed);
+      for (final e in feed.episodes) {
+        await _inspectEpisode(
+          pending,
+          feedUrl,
+          aliases,
+          e,
+          episodeIds[e.guid],
+          checkPreview: e.guid == episode.guid,
+        );
+      }
+    }
+    final id = libEpisodeId(feedUrl, episode.guid);
+    if (pending.blocks(id)) throw const EpisodeDeferred();
+    if (pending.previousDuplicates.contains(id)) {
+      // A fresh Single resolves just this item. Keep the course's other
+      // outstanding IDs and validators unchanged.
+      final course = libCourseIdFor(feedUrl);
+      final prior = await PendingEpisodes.read(db, course);
+      prior.duplicates.remove(id);
+      await prior.save(db, course);
     }
     return _storeEpisode(
       episode,
@@ -588,6 +641,17 @@ class LibSource
     final existing = await db.trackById(id);
     if (existing != null && existing.guid != episode.guid) {
       throw const FeedFormatException('Episode changed since preview');
+    }
+    if (existing == null &&
+        alias == null &&
+        preservedId != null &&
+        !hasReplacement(episode.guid) &&
+        preservedId.candidates.any(
+          (candidate) =>
+              !hasReplacement(candidate) &&
+              legacyCandidates(candidate).contains(episode.guid),
+        )) {
+      await db.setMeta(LibraryDatabase.decodedEpisodeKey(id), '1');
     }
     // A later format switch must not orphan a confirmed track's download.
     final keepMedia =

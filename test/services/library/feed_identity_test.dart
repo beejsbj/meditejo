@@ -215,6 +215,50 @@ void main() {
   );
 
   test(
+    'a corrected new GUID can refresh after duplicate entries and a 304',
+    () async {
+      final single = item('new', 'Talk', rotated);
+      body = single + safe;
+      final stale = await service.resolve(url);
+      body = single + item('new', 'Different', original) + safe;
+      var report = await refresh.refreshAll(force: true);
+      expect(
+        (report.failed, report.newEpisodes, report.deferredEpisodes),
+        (0, 1, 1),
+      );
+      for (final kind in [LibraryKind.single, LibraryKind.course]) {
+        await expectLater(
+          service.add(
+            stale,
+            ImportChoice(
+              kind: kind,
+              group: LibraryGroup.practice,
+              episodeId: 'new',
+            ),
+          ),
+          throwsA(isA<EpisodeDeferred>()),
+        );
+      }
+      expect(await db.trackById(id('new')), isNull);
+      await stop();
+      start();
+      report = await refresh.refreshAll();
+      expect(responses.last, 304);
+      expect(report.deferredEpisodes, 1);
+      body = single + safe;
+      report = await refresh.refreshAll(force: true);
+      expect(
+        (report.failed, report.newEpisodes, report.deferredEpisodes),
+        (0, 1, 0),
+      );
+      expect((await db.trackById(id('new')))?.title, 'Talk');
+      expect((await refresh.refreshAll()).deferredEpisodes, 0);
+      expect((await refresh.refreshAll(force: true)).newEpisodes, 0);
+      await intact();
+    },
+  );
+
+  test(
     'duplicate exact GUIDs cannot overwrite an independent saved talk',
     () async {
       body = item('fixed', 'Single talk', original);
@@ -226,8 +270,30 @@ void main() {
       expect(await db.trackById(id('fixed')), old);
       expect(report.newEpisodes, 1);
       expect(report.deferredEpisodes, 1);
+      body = item('fixed', 'Revised', rotated) + safe;
+      final repaired = await refresh.refreshAll(force: true);
+      expect(
+        (repaired.failed, repaired.newEpisodes, repaired.deferredEpisodes),
+        (0, 0, 0),
+      );
+      final row = (await db.trackById(id('fixed')))!;
+      expect((row.title, row.audioUrl), ('Revised', rotated));
     },
   );
+
+  test('a repaired duplicate cannot inherit saved progress', () async {
+    body = item('fixed', 'Single talk', original);
+    await refresh.refreshAll(force: true);
+    final old = await db.trackById(id('fixed'));
+    await db.savePosition(id('fixed'), 1234, 900000);
+    final replacement = item('fixed', 'Different talk', rotated);
+    body += replacement + safe;
+    expect((await refresh.refreshAll(force: true)).deferredEpisodes, 1);
+    body = replacement + safe;
+    expect((await refresh.refreshAll(force: true)).deferredEpisodes, 1);
+    expect(await db.trackById(id('fixed')), old);
+    expect((await db.positionOf(id('fixed')))?.positionMs, 1234);
+  });
 
   for (final conflict in ['duplicate feed GUID', 'recreated canonical row']) {
     test(
@@ -452,6 +518,7 @@ void main() {
     () async {
       final courseRow = await db.courseById(course);
       final revision = store.revision.value;
+      body += item('résumé', 'Additional', rotated);
       final view = await service.resolve(url);
       await db.customStatement(
         "CREATE TRIGGER abort_entry BEFORE UPDATE ON library_entries WHEN NEW.source_id = '$course' BEGIN SELECT RAISE(ABORT,'snapshot failure'); END;",
@@ -469,6 +536,10 @@ void main() {
         expect(store.revision.value, revision);
         expect(await db.courseById(course), courseRow);
         expect(await db.metaValue(PendingEpisodes.key(course)), isNull);
+        expect(
+          await db.metaValue(LibraryDatabase.decodedEpisodeKey(id('résumé'))),
+          isNull,
+        );
         expect(await db.trackById(id('plain')), isNull);
         await intact();
       }

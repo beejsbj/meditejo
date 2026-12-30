@@ -13,6 +13,9 @@ typedef EpisodeIdentity = ({
   String id,
   Set<String> candidates,
   bool deferred,
+  bool retryDuplicate,
+  bool persistent,
+  bool unchangedDecoding,
   LibTrackRow? saved,
 });
 
@@ -25,7 +28,9 @@ bool sameAudioExtension(String oldUrl, String newUrl) =>
 /// A second identity may have its own references even after its track was
 /// deleted. Confirming a match must never combine the two histories.
 Future<bool> episodeOwned(LibraryDatabase db, String id) async =>
-    await db.trackById(id) != null ||
+    await db.trackById(id) != null || await _referenced(db, id);
+
+Future<bool> _referenced(LibraryDatabase db, String id) async =>
     await db.positionOf(id) != null ||
     await db.entryById(id) != null ||
     await db.sessionContextOf(id) != null ||
@@ -93,13 +98,29 @@ class EpisodeDeferred implements Exception {
   const EpisodeDeferred();
 }
 
-/// Two independent sets of opaque IDs. Neither set maps a new GUID to an
+/// Independent sets of opaque IDs. No set maps a new GUID to an
 /// old row. No raw feed contents, URLs or titles are retained here.
 class PendingEpisodes {
-  PendingEpisodes(this.deferred, this.frozen);
+  PendingEpisodes(this.deferred, this.frozen, this.duplicates);
 
   final Set<String> deferred;
   final Set<String> frozen;
+
+  // A repeated GUID blocks this response (including a later 304). Only
+  // evidence of a saved conflict should outlive the response.
+  final Set<String> duplicates;
+  final previousDuplicates = <String>{};
+  final _listed = <String>{};
+
+  int get count => {...deferred, ...duplicates}.length;
+
+  void beginResponse(String feedUrl, ParsedFeed feed) {
+    previousDuplicates.addAll(duplicates);
+    duplicates.clear();
+    for (final e in feed.episodes) {
+      if (!_listed.add(e.guid)) duplicates.add(libEpisodeId(feedUrl, e.guid));
+    }
+  }
 
   static String key(String courseId) => 'pending-episodes:$courseId';
 
@@ -108,11 +129,12 @@ class PendingEpisodes {
     String courseId,
   ) async {
     final raw = await db.metaValue(key(courseId));
-    if (raw == null) return PendingEpisodes({}, {});
+    if (raw == null) return PendingEpisodes({}, {}, {});
     final data = jsonDecode(raw) as Map<String, dynamic>;
     return PendingEpisodes(
       Set<String>.from(data['deferred'] as List),
       Set<String>.from(data['frozen'] as List),
+      Set<String>.from(data['duplicates'] as List? ?? const []),
     );
   }
 
@@ -123,15 +145,18 @@ class PendingEpisodes {
   }
 
   Future<void> save(LibraryDatabase db, String courseId) async {
-    if (deferred.isEmpty) return clear(db, courseId);
+    if (count == 0) return clear(db, courseId);
     await db.setMeta(
       key(courseId),
-      jsonEncode({'deferred': deferred.toList(), 'frozen': frozen.toList()}),
+      jsonEncode({
+        'deferred': deferred.toList(),
+        'frozen': frozen.toList(),
+        'duplicates': duplicates.toList(),
+      }),
     );
   }
 
   // A pass inspects every playable item before writing any of them.
-  final _seen = <String>{};
   Map<String, List<String>>? _damaged;
 
   /// References can preserve any subset of accents while adjacent literal
@@ -178,14 +203,15 @@ class PendingEpisodes {
     LibraryDatabase db,
     String feedUrl,
     EpisodeAliases aliases,
-    String guid,
-    Set<String> candidates,
-  ) async {
+    ParsedEpisode episode,
+    Set<String> candidates, {
+    bool unchangedDecoding = false,
+    Future<bool> Function(String, String)? inUse,
+  }) async {
+    final guid = episode.guid;
     final id = libEpisodeId(feedUrl, guid);
     final alias = aliases.byId[id];
-    // A repeated GUID cannot identify a single talk, even on an exact ID.
-    final duplicate = !_seen.add(id);
-    if (duplicate) deferred.add(id);
+    final duplicate = duplicates.contains(id);
     if (alias != null) {
       // A duplicate or a canonical row recreated by an older build no
       // longer identifies one confirmed track. Preserve both ranks too.
@@ -194,6 +220,15 @@ class PendingEpisodes {
         frozen.add(alias);
       }
       return null;
+    }
+    if (duplicate || previousDuplicates.contains(id)) {
+      // A bare catalogue row can refresh once a publisher fixes its feed.
+      // A bookmark, play or download might belong to either of the talks.
+      final row = await db.trackById(id);
+      if (await _referenced(db, id) ||
+          await inUse?.call(id, row?.audioUrl ?? episode.audioUrl) == true) {
+        deferred.add(id);
+      }
     }
     if (candidates.isEmpty) return null;
     final found = <LibTrackRow>[];
@@ -205,12 +240,19 @@ class PendingEpisodes {
       if (aliases.reserved.contains(prior)) continue;
       final row = await db.trackById(prior);
       if (row != null && row.guid == candidate) {
-        // Two exact, undamaged IDs can be distinct even when one is
-        // also the other's speculative Latin-1 spelling.
-        if (!hasReplacement(guid) &&
-            !hasReplacement(candidate) &&
-            (await db.trackById(id))?.guid == guid) {
-          continue;
+        if (!hasReplacement(guid) && !hasReplacement(candidate)) {
+          if ((await db.trackById(id))?.guid == guid) continue;
+          // When only one spelling is stored, co-occurrence alone cannot
+          // rule out an old misdecode. Require two unique current GUIDs and
+          // evidence that the saved row started with the corrected decoder.
+          if (unchangedDecoding &&
+              !duplicate &&
+              _listed.contains(candidate) &&
+              !blocks(prior) &&
+              await db.metaValue(LibraryDatabase.decodedEpisodeKey(prior)) ==
+                  '1') {
+            continue;
+          }
         }
         deferred.add(id);
         frozen.add(prior);
@@ -247,7 +289,8 @@ class PendingEpisodes {
     frozen.remove(saved.id);
   }
 
-  bool blocks(String id) => deferred.contains(id) || frozen.contains(id);
+  bool blocks(String id) =>
+      deferred.contains(id) || frozen.contains(id) || duplicates.contains(id);
 }
 
 bool hasReplacement(String guid) =>
@@ -316,20 +359,24 @@ Future<FeedIdentities> preservedEpisodeIds(
   String feedUrl,
   ParsedFeed feed,
   FetchResult response,
-  String body,
-) async {
+  String body, {
+  Future<bool> Function(String, String)? inUse,
+}) async {
   final aliases = await episodeAliases(db, feedUrl);
   final previous = _previousFeed(response, body);
   final pending = await PendingEpisodes.read(db, libCourseIdFor(feedUrl));
+  pending.beginResponse(feedUrl, feed);
   final byItem = {
     for (final e in previous?.episodes ?? <ParsedEpisode>[])
       e.sourceIndex: e.guid,
   };
   final candidates = <String, Set<String>>{};
+  final changed = <String>{};
   final saved = <String, LibTrackRow?>{};
   for (final e in feed.episodes) {
     final old = byItem[e.sourceIndex];
     if (old != null && old != e.guid) {
+      changed.add(e.guid);
       (candidates[e.guid] ??= <String>{}).add(old);
     }
   }
@@ -343,8 +390,10 @@ Future<FeedIdentities> preservedEpisodeIds(
       db,
       feedUrl,
       aliases,
-      e.guid,
+      e,
       candidates[e.guid]!,
+      unchangedDecoding: !changed.contains(e.guid),
+      inUse: inUse,
     );
   }
   final ids = <String, EpisodeIdentity>{};
@@ -352,14 +401,19 @@ Future<FeedIdentities> preservedEpisodeIds(
     final id = libEpisodeId(feedUrl, e.guid);
     if (aliases.byId.containsKey(id) ||
         candidates[e.guid]!.isNotEmpty ||
-        pending.blocks(id)) {
+        pending.blocks(id) ||
+        pending.previousDuplicates.contains(id)) {
       ids[e.guid] = (
         id: aliases.byId[id] ?? id,
         candidates: candidates[e.guid]!,
         deferred: pending.blocks(id),
+        retryDuplicate: pending.previousDuplicates.contains(id),
+        persistent:
+            pending.deferred.contains(id) || pending.frozen.contains(id),
+        unchangedDecoding: !changed.contains(e.guid),
         saved: saved[e.guid],
       );
     }
   }
-  return (ids: ids, deferred: pending.deferred.length);
+  return (ids: ids, deferred: pending.count);
 }

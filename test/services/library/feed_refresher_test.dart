@@ -276,6 +276,69 @@ void main() {
     },
   );
 
+  for (final legacy in [false, true]) {
+    test(
+      'a new UTF-8 GUID beside its Latin-1 projection (legacy: $legacy)',
+      () async {
+        const first = 'cafÃ©';
+        final firstId = libEpisodeId(feedUrl, first);
+        final course = libCourseIdFor(feedUrl);
+        const second =
+            '<item><guid>café</guid><title>Second</title>'
+            '<enclosure type="audio/mpeg" url="https://cdn.example.org/2.mp3"/></item>';
+        http.Response response(int revision) => xmlResponse(
+          '<rss><channel><title>Sits</title>'
+          '${revision == 1 ? '' : second}'
+          '<item><guid>$first</guid><title>First $revision</title>'
+          '<enclosure type="audio/mpeg" url="$media?v=$revision"/></item>'
+          '</channel></rss>',
+        );
+        if (legacy) {
+          // A prior decoder could have produced this row for café.
+          await h.lib.storeEpisode(
+            ParsedEpisode(
+              guid: first,
+              title: 'Legacy',
+              audioUrl: media,
+              ordinal: 3,
+            ),
+            feedUrl: feedUrl,
+            courseId: course,
+          );
+        } else {
+          respond = (_) => response(1);
+          expect((await refresher.refreshAll(force: true)).newEpisodes, 1);
+        }
+        await h.db.savePosition(firstId, 42000, 900000);
+        final old = await h.db.trackById(firstId);
+        h.web.routes[feedUrl] = response(2);
+        respond = (_) => response(2);
+        final preview = await h.service.resolve(feedUrl);
+        final report = await refresher.refreshAll(force: true);
+        expect(report.failed, 0);
+        expect((await h.db.positionOf(firstId))?.positionMs, 42000);
+        expect(await h.db.positionOf(canonical), isNull);
+        expect((await episodeAliases(h.db, feedUrl)).byId, isEmpty);
+        if (legacy) {
+          expect(preview.episodeChecks.single.blocked, contains('café'));
+          expect(report.newEpisodes, 0);
+          expect(await h.db.trackById(firstId), old);
+          expect(await h.db.trackById(canonical), isNull);
+        } else {
+          expect(preview.episodeChecks, isEmpty);
+          expect((report.newEpisodes, report.deferredEpisodes), (1, 0));
+          expect((await h.db.trackById(firstId))?.title, 'First 2');
+          expect((await h.db.trackById(canonical))?.title, 'Second');
+          await h.lib.remove(course);
+          expect(
+            await h.db.metaValue(LibraryDatabase.decodedEpisodeKey(firstId)),
+            isNull,
+          );
+        }
+      },
+    );
+  }
+
   test(
     'two exact UTF-8 IDs refresh independently despite a Latin-1 projection',
     () async {

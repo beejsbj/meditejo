@@ -422,6 +422,7 @@ class ImportService {
         feed,
         response,
         body,
+        inUse: episodeInUse ?? lib.episodeInUse,
       );
     } on FeedFormatException catch (e) {
       throw ImportFailure(ImportFailureReason.brokenFeed, e.message);
@@ -858,7 +859,7 @@ class ImportService {
         final draft = await lib.draftFor(id, group: preview.group);
         if (draft == null) throw StateError('Missing feed content');
         final deferred = course
-            ? (await PendingEpisodes.read(lib.db, id)).deferred.length
+            ? (await PendingEpisodes.read(lib.db, id)).count
             : 0;
         return (draft: draft, result: (id: id, deferred: deferred));
       },
@@ -913,6 +914,8 @@ class ImportService {
       () => lib.storeEpisode(
         episode,
         preservedId: preview.episodeIds[picked.guid],
+        feed: feed,
+        episodeIds: preview.episodeIds,
         feedUrl: preview.feedUrl!,
         licenseName: feed.licenseName,
         licenseUrl: feed.licenseUrl,
