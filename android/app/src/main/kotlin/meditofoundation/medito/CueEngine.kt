@@ -590,7 +590,9 @@ internal class CueEngine(
         }
         lastPositionMs = position
         lastRealMs = now
-        fireDue(remainingEndMs(speed))
+        // Remaining time and sessionMs must use the very same sample.
+        // A second position here double-counts movement before Voice dispatch.
+        fireDue(remainingEndMs(speed, position))
         if (extendsTimeline && timeline.holdDue(position)) {
             beginHold()
             return
