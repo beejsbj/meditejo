@@ -170,6 +170,10 @@ class DailyRemindersScheduler {
       ),
     );
 
+    // A replay after deletion can leave only very old history. None of
+    // these expired dates can replace a still-active reminder series.
+    if (!day30When.isAfter(DateTime.now())) return;
+
     AppLogger.d(
       'REMINDER',
       'Scheduling daily reminder series from anchor: $anchorLocal',

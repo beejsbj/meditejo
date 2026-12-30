@@ -1,10 +1,62 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:medito/providers/notification/reminder_provider.dart';
 import 'package:medito/services/reminders/daily_reminders_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:timezone/data/latest.dart' as tzdata;
+
+class _Reminders extends Fake implements ReminderProvider {
+  final future = <DateTime>[];
+  int cancellations = 0;
+
+  @override
+  Future<void> cancelReminderSeries() async {
+    cancellations++;
+    future.clear();
+  }
+
+  @override
+  Future<void> cancelDailyNotification() async {}
+
+  @override
+  Future<void> scheduleReminderSeries(List<ScheduledReminder> items) async {
+    future.addAll(
+      items
+          .map((item) => item.scheduledDate)
+          .where((d) => d.isAfter(DateTime.now())),
+    );
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('DailyRemindersScheduler', () {
+    test(
+      'replay after deletion cannot replace a live series with expired dates',
+      () async {
+        tzdata.initializeTimeZones();
+        SharedPreferences.setMockInitialValues({});
+        final reminders = _Reminders();
+        final scheduler = DailyRemindersScheduler(
+          prefs: await SharedPreferences.getInstance(),
+          reminders: reminders,
+        );
+        final now = DateTime.now();
+        await scheduler.rescheduleAfterSession(
+          endMs: now.millisecondsSinceEpoch,
+          durationMs: 0,
+        );
+        final active = [...reminders.future];
+        expect(active, isNotEmpty);
+        await scheduler.rescheduleAfterSession(
+          endMs: now.subtract(const Duration(days: 60)).millisecondsSinceEpoch,
+          durationMs: 600000,
+        );
+        expect(reminders.cancellations, 1);
+        expect(reminders.future, active);
+      },
+    );
+
     test('rescheduleAfterSession calculates correct anchor time', () {
       final endMs = DateTime(
         2025,

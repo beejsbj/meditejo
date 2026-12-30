@@ -93,6 +93,57 @@ class AudioCompletionTracker {
     );
   }
 
+  // An older midnight row can include several loops. Its displayed
+  // duration is an upper bound, not its original elapsed time. Use the
+  // sole unclaimed normal receipt inside that span for ordering only.
+  // Leave the actual row and reminder anchor for its original replay.
+  static int _repeatCredit(
+    LocalAudioCompleted row,
+    Set<String> receipts,
+    List<LocalAudioCompleted> rows,
+  ) {
+    final known = row.creditTimeMs;
+    if (known != null) return known;
+    final shown = row.timestamp;
+    final length = row.realOrDurationMs;
+    if (length == null ||
+        !checkTrackCrossedMidnight(
+          endTimestamp: shown + length,
+          duration: length,
+        ) ||
+        receipts.contains(jsonEncode(['completion', row.id, shown]))) {
+      return shown;
+    }
+    int? candidate;
+    for (final id in receipts) {
+      try {
+        if (jsonDecode(id) case [
+          'completion',
+          final String track,
+          final int time,
+        ] when track == row.id && time > shown && time <= shown + length) {
+          if (!checkTrackCrossedMidnight(
+                endTimestamp: time,
+                duration: time - shown,
+              ) ||
+              rows.any(
+                (other) =>
+                    other.id == track &&
+                    (other.creditTimeMs ?? other.timestamp) == time,
+              )) {
+            continue;
+          }
+          if (candidate != null) return shown;
+          candidate = time;
+        }
+      } on FormatException {
+        // Older receipts may be opaque.
+        continue;
+      }
+    }
+    return candidate ?? shown;
+  }
+
   /// Adds the minutes of a repeated play-through (repeat once / forever).
   /// The first play-through is already recorded as the session via
   /// [updateStatsWithCompletedAudio]; repetitions only add listening time so
@@ -121,12 +172,12 @@ class AudioCompletionTracker {
     if (trackId != null && entries != null) {
       var latest = -1;
       int? latestCredit;
+      final receipts = base.completionReceipts.toSet();
       for (var i = 0; i < entries.length; i++) {
         final entry = entries[i];
-        final credited = entry.creditTimeMs ?? entry.timestamp;
-        if (entry.id == trackId &&
-            entry.durationMs != null &&
-            (repeatEndMs == null || credited <= repeatEndMs) &&
+        if (entry.id != trackId || entry.durationMs == null) continue;
+        final credited = _repeatCredit(entry, receipts, entries);
+        if ((repeatEndMs == null || credited <= repeatEndMs) &&
             (latestCredit == null || credited >= latestCredit)) {
           latest = i;
           latestCredit = credited;

@@ -335,9 +335,9 @@ void main() {
     },
   );
 
-  for (final parallel in [false, true]) {
+  for (final order in ['first', 'parallel', 'late', 'absent']) {
     test(
-      'repeat waits for a later midnight repair (parallel: $parallel)',
+      'repeat waits for a later midnight repair (normal replay: $order)',
       () async {
         final midnight = DateTime(2026, 10, 15).millisecondsSinceEpoch;
         final first = midnight - 900000;
@@ -366,18 +366,25 @@ void main() {
         await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
         final stale = (await manager.localAllStats).audioCompleted!.last;
         expect(stale.creditTimeMs, isNull);
-        final normal = handleStats(payload(end: last));
-        if (!parallel) expect(await normal, isTrue);
-        final repeat = handleRepeatPlaythrough(
+        Future<bool> normal() => handleStats(payload(end: last));
+        Future<bool> repeat() => handleRepeatPlaythrough(
           payload(end: midnight - 30000),
           retainedUntilAcknowledged: true,
         );
-        expect(await Future.wait([normal, repeat]), [true, true]);
-        expect(await deleteSession(session: stale), isFalse);
+        if (order == 'parallel') {
+          expect(await Future.wait([normal(), repeat()]), [true, true]);
+        } else {
+          if (order == 'first') expect(await normal(), isTrue);
+          expect(await repeat(), isTrue);
+          if (order == 'late') expect(await normal(), isTrue);
+        }
+        if (order != 'absent') {
+          expect(await deleteSession(session: stale), isFalse);
+        }
         await restart();
         final rows = (await manager.localAllStats).audioCompleted!;
         expect(rows.map((e) => e.durationMs), [1200000, 1200000]);
-        expect(rows.last.creditTimeMs, last);
+        expect(rows.last.creditTimeMs, order == 'absent' ? null : last);
         expect(await deleteSession(session: rows.last), isTrue);
         expect((await manager.localAllStats).totalTimeListened, 1200000);
       },
