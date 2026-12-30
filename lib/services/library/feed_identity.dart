@@ -6,6 +6,8 @@ import 'package:medito/services/library/import_http.dart';
 import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/library/library_database.dart';
 
+typedef EpisodeIdentity = ({String id, String? oldUrl});
+
 String episodeAliasPrefix(String feedUrl) =>
     'episode-id:${libCourseIdFor(feedUrl)}:';
 
@@ -31,7 +33,7 @@ ParsedFeed? _previousFeed(FetchResult response, String body) {
 /// Resolve the exceptions to GUID-based IDs without writing during preview.
 /// Never infer identity from an enclosure URL alone. A single media file
 /// can represent several episodes, and malformed UTF-8 can collapse GUIDs.
-Future<Map<String, String>> preservedEpisodeIds(
+Future<Map<String, EpisodeIdentity>> preservedEpisodeIds(
   LibraryDatabase db,
   String feedUrl,
   ParsedFeed feed,
@@ -49,22 +51,18 @@ Future<Map<String, String>> preservedEpisodeIds(
     for (final a in aliases) a.key.substring(prefix.length): a.value,
   };
   final reserved = existing.values.toSet();
-  final oldByUrl = <String, ParsedEpisode>{};
-  final duplicateUrls = <String>{};
+  final oldByItem = <int, ParsedEpisode>{};
   final oldGuids = <String>{};
   final repeatedGuids = <String>{};
   for (final e in previous?.episodes ?? <ParsedEpisode>[]) {
-    if (oldByUrl.containsKey(e.audioUrl)) duplicateUrls.add(e.audioUrl);
-    oldByUrl[e.audioUrl] = e;
+    oldByItem[e.sourceIndex] = e;
     if (!oldGuids.add(e.guid)) repeatedGuids.add(e.guid);
   }
-  final urls = <String>{};
   final current = <String>{};
   for (final e in feed.episodes) {
-    if (!urls.add(e.audioUrl)) duplicateUrls.add(e.audioUrl);
     if (!current.add(e.guid)) repeatedGuids.add(e.guid);
   }
-  final ids = <String, String>{};
+  final ids = <String, EpisodeIdentity>{};
   for (final e in feed.episodes) {
     final id = libEpisodeId(feedUrl, e.guid);
     if (reserved.contains(id)) {
@@ -74,24 +72,26 @@ Future<Map<String, String>> preservedEpisodeIds(
     }
     final saved = existing[id];
     if (saved != null) {
-      ids[e.guid] = saved;
+      ids[e.guid] = (id: saved, oldUrl: null);
       continue;
     }
-    final old = oldByUrl[e.audioUrl];
+    // The enclosure itself may have changed decoding, including when
+    // the URL supplies the GUID. Match the XML item, then verify the old
+    // GUID and its old enclosure against the stored row.
+    final old = oldByItem[e.sourceIndex];
     if (old == null || old.guid == e.guid) continue;
     final prior = libEpisodeId(feedUrl, old.guid);
     if (reserved.contains(prior) || await db.trackById(id) != null) continue;
     final row = await db.trackById(prior);
-    if (row == null || row.guid != old.guid || row.audioUrl != e.audioUrl) {
+    if (row == null || row.guid != old.guid || row.audioUrl != old.audioUrl) {
       continue;
     }
-    if (duplicateUrls.contains(e.audioUrl) ||
-        repeatedGuids.contains(e.guid) ||
+    if (repeatedGuids.contains(e.guid) ||
         repeatedGuids.contains(old.guid) ||
         current.contains(old.guid)) {
       throw const FeedFormatException('Ambiguous legacy episode identity');
     }
-    ids[e.guid] = prior;
+    ids[e.guid] = (id: prior, oldUrl: old.audioUrl);
   }
   return ids;
 }

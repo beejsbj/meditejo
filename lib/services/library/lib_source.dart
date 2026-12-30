@@ -363,7 +363,7 @@ class LibSource
     required String courseId,
     required String feedUrl,
     required ParsedFeed feed,
-    Map<String, String> episodeIds = const {},
+    Map<String, EpisodeIdentity> episodeIds = const {},
     bool explicitImport = false,
     String episodeOrder = 'oldest',
     String? etag,
@@ -442,14 +442,14 @@ class LibSource
   Future<String> storeEpisode(
     ParsedEpisode episode, {
     required String feedUrl,
-    String? preservedId,
+    EpisodeIdentity? preservedId,
     String? courseId,
     String? licenseName,
     String? licenseUrl,
     DateTime? now,
   }) async {
     final canonical = libEpisodeId(feedUrl, episode.guid);
-    final id = preservedId ?? canonical;
+    final id = preservedId?.id ?? canonical;
     final existing = await db.trackById(id);
     Future<void> writeEpisode() => db.upsertTrack(
       LibTracksCompanion.insert(
@@ -487,7 +487,7 @@ class LibSource
           final live = await db.trackById(id);
           if (alias != null ||
               live == null ||
-              live.audioUrl != episode.audioUrl ||
+              live.audioUrl != preservedId.oldUrl ||
               libEpisodeId(feedUrl, live.guid) != id ||
               await db.trackById(canonical) != null) {
             throw const FeedFormatException('Episode changed since preview');

@@ -88,7 +88,7 @@ class ImportService {
             : ytSingleCourseId(preview.youtubeVideo!.videoId);
       case ImportOrigin.feed:
         if (kind == LibraryKind.single && picked != null) {
-          return preview.episodeIds[picked] ??
+          return preview.episodeIds[picked]?.id ??
               libEpisodeId(preview.feedUrl!, picked);
         }
         return preview.entryId;
@@ -388,7 +388,7 @@ class ImportService {
 
   Future<ImportPreview> _feedPreview(String body, FetchResult response) async {
     final ParsedFeed feed;
-    final Map<String, String> ids;
+    final Map<String, EpisodeIdentity> ids;
     final feedUrl = response.finalUri.removeFragment().toString();
     try {
       feed = parseFeed(body, base: response.finalUri);

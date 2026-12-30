@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:medito/src/youtube_api.g.dart';
 import 'package:medito/models/attribution/source_attribution.dart';
+import 'package:medito/services/library/feed_identity.dart';
 import 'package:medito/services/library/feed_parser.dart';
 import 'package:medito/services/library/library_models.dart';
 
@@ -212,7 +213,7 @@ class ImportPreview {
   final String? youtubePlaylistId;
   final ParsedFeed? feed;
   final String? feedUrl;
-  final Map<String, String> episodeIds;
+  final Map<String, EpisodeIdentity> episodeIds;
   final String? etag;
   final String? lastModified;
   final String? audioUrl;

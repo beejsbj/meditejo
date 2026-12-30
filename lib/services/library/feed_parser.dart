@@ -49,6 +49,7 @@ class ParsedEpisode {
     required this.title,
     required this.audioUrl,
     required this.ordinal,
+    this.sourceIndex = -1,
     this.description = '',
     this.mimeType = '',
     this.lengthBytes,
@@ -74,6 +75,10 @@ class ParsedEpisode {
 
   /// Rank in oldest-first order.
   final int ordinal;
+
+  /// XML item position before filtering and sorting. Only compare this
+  /// across two interpretations of the very same response bytes.
+  final int sourceIndex;
 }
 
 /// Thrown when the text is not an RSS or Atom feed.
@@ -406,6 +411,7 @@ List<ParsedEpisode> _order(List<_Draft> drafts, {required bool serial}) {
         pageUrl: ordered[i].pageUrl,
         author: ordered[i].author,
         ordinal: i,
+        sourceIndex: ordered[i].feedIndex,
       ),
   ];
 }
