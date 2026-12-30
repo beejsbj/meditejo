@@ -292,6 +292,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
               request,
               holds: holds,
               cancelled: start.cancelled,
+              canDispatch: () => start.active,
             );
           },
           playAudio: () =>

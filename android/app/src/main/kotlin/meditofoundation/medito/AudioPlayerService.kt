@@ -1192,6 +1192,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             }
 
             launch.beginPlayback()
+            updateNotification()
             startPositionUpdates()
             Log.d(TAG, "🔊 Started primary audio playback preparation")
 
@@ -1203,39 +1204,40 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         }
     }
 
+    private var artworkOwner: String? = null
+    private var artwork: Bitmap? = null
+
     private fun updateNotification() {
         val owner = notificationOwner ?: return
-        if (!::primaryPlayer.isInitialized) return
-
+        if (primaryMediaSession?.id != owner || !launch.canUseQueue(startPending)) return
         val mediaItem = primaryPlayer.currentMediaItem ?: return
         val title = mediaItem.mediaMetadata?.title?.toString() ?: "Meditejo"
         val artist = mediaItem.mediaMetadata?.artist?.toString() ?: "Meditejo"
 
+        // Controls must work for a download even when the cover host stalls.
+        // Publish once without waiting and fetch at most once per playback.
+        val first = artworkOwner != owner
+        if (first) {
+            artworkOwner = owner
+            artwork = null
+        }
+        showNotification(createNotificationBuilder(owner, title, artist, artwork).build())
+        if (!first) return
+        val uri = mediaItem.mediaMetadata?.artworkUri ?: return
         serviceScope.launch {
-            try {
-                val artworkBitmap = mediaItem.mediaMetadata?.artworkUri?.let { uri ->
-                    try {
-                        withContext(Dispatchers.IO) {
-                            val inputStream = java.net.URL(uri.toString()).openStream()
-                            BitmapFactory.decodeStream(inputStream)
-                        }
-                    } catch (e: Exception) {
-                        null
-                    }
+            val cover = try {
+                withContext(Dispatchers.IO) {
+                    java.net.URL(uri.toString()).openConnection().apply {
+                        connectTimeout = 5_000
+                        readTimeout = 5_000
+                    }.getInputStream().use { BitmapFactory.decodeStream(it) }
                 }
-
-                withContext(Dispatchers.Main) {
-                    if (notificationOwner == owner) {
-                        showNotification(createNotificationBuilder(owner, title, artist, artworkBitmap).build())
-                    }
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-                withContext(Dispatchers.Main) {
-                    if (notificationOwner == owner) {
-                        showNotification(createNotificationBuilder(owner, title, artist, null).build())
-                    }
-                }
+            } catch (_: Exception) {
+                null
+            }
+            if (cover != null && notificationOwner == owner) {
+                artwork = cover
+                updateNotification()
             }
         }
     }

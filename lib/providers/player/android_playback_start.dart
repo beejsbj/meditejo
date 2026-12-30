@@ -9,15 +9,22 @@ class AndroidPlaybackStart {
   static const _pollInterval = Duration(milliseconds: 250);
   static const _playAttempts = 3;
 
+  AndroidPlaybackStart({Duration Function()? elapsed}) : _elapsed = elapsed;
+
+  final Duration Function()? _elapsed;
+  final _clock = Stopwatch();
   final _cancelled = Completer<void>();
   Timer? _retry;
 
   Future<void> get cancelled => _cancelled.future;
 
-  bool get active => !_cancelled.isCompleted;
+  // The timeout callback can be queued behind an overdue platform
+  // reply or retry. Check elapsed time at every dispatch as well.
+  bool get active =>
+      !_cancelled.isCompleted && (_elapsed?.call() ?? _clock.elapsed) < budget;
 
   void cancel() {
-    if (!active) return;
+    if (_cancelled.isCompleted) return;
     _cancelled.complete();
     _retry?.cancel();
   }
@@ -61,13 +68,17 @@ class AndroidPlaybackStart {
 
     // A Pigeon call can remain pending. Race the entire sequence against
     // cancellation and one deadline, and prevent late replies starting work.
-    if (!active) return;
+    if (_cancelled.isCompleted) return;
+    _clock.start();
     try {
+      if (!active) throw const TimeoutError();
       await Future.any([
         _cancelled.future,
         start(),
       ]).timeout(budget, onTimeout: () => throw const TimeoutError());
+      if (!_cancelled.isCompleted && !active) throw const TimeoutError();
     } finally {
+      _clock.stop();
       cancel();
     }
   }

@@ -43,6 +43,7 @@ class NativeCueController {
     bool update = false,
     List<PauseHold> holds = const [],
     Future<void>? cancelled,
+    bool Function()? canDispatch,
     void Function()? onApplied,
   }) {
     // Live edits on an abandoned session can still be resolving a file.
@@ -57,7 +58,8 @@ class NativeCueController {
         request,
         update: update,
         holds: holds,
-        stale: () => stale || session != _session,
+        stale: () =>
+            stale || session != _session || canDispatch?.call() == false,
         onApplied: onApplied,
       );
     });

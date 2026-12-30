@@ -6,7 +6,10 @@ import 'package:medito/providers/player/android_playback_start.dart';
 
 class _Engine {
   final calls = <String>[];
-  final start = AndroidPlaybackStart();
+  _Engine({Duration Function()? elapsed})
+    : start = AndroidPlaybackStart(elapsed: elapsed);
+
+  final AndroidPlaybackStart start;
 
   Future<void> run({
     Future<void> Function()? startService,
@@ -65,6 +68,36 @@ void main() {
     await started;
     expect(engine.calls, ['service', 'ready', 'ready', ...success.skip(1)]);
   });
+
+  for (final step in ['backoff', 'play', 'resume']) {
+    testWidgets('an overdue $step cannot beat the queued timeout', (
+      tester,
+    ) async {
+      var elapsed = Duration.zero;
+      final engine = _Engine(elapsed: () => elapsed);
+      final failed = expectLater(
+        engine.run(
+          play: () async {
+            if (step == 'play') elapsed = budget;
+            return step != 'backoff';
+          },
+          resume: () async {
+            elapsed = budget;
+          },
+        ),
+        throwsA(isA<TimeoutError>()),
+      );
+      await tester.pump();
+      if (step == 'backoff') {
+        elapsed = budget + const Duration(seconds: 1);
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+      await failed;
+      expect(engine.calls, step == 'resume' ? success : success.take(4));
+      expect(engine.start.active, isFalse);
+      await engine.start.cancelled;
+    });
+  }
 
   testWidgets('never ready stops polling and never tries playback', (
     tester,
