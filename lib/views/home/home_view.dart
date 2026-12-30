@@ -10,6 +10,7 @@ import 'package:medito/l10n/app_localizations.dart';
 import 'package:medito/providers/home/continue_provider.dart';
 import 'package:medito/providers/home/widget_order_provider.dart';
 import 'package:medito/services/home/continue_rules.dart';
+import 'package:medito/services/home/up_next_target.dart';
 import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/routes/routes.dart';
 import 'package:medito/services/home_widget_service.dart';
@@ -51,12 +52,20 @@ class _HomeViewState extends ConsumerState<HomeView>
   final _fold = HomeFold();
 
   @override
+  void initState() {
+    super.initState();
+    // The widget tap may already have loaded Continue during startup.
+    ref.listenManual(continueItemsProvider, (_, next) {
+      if (!next.isLoading) _updateWidget(next.hasError ? null : next.value);
+    }, fireImmediately: true);
+  }
+
+  @override
   Widget build(BuildContext context) {
     super.build(context);
     final l10n = AppLocalizations.of(context)!;
     final order = ref.watch(homeWidgetOrderProvider);
     final hidden = ref.watch(homeHiddenWidgetsProvider);
-    ref.listen(continueItemsProvider, (_, next) => _updateWidget(next.value));
 
     final shown = [
       for (final type in order)
@@ -185,18 +194,19 @@ class _HomeViewState extends ConsumerState<HomeView>
     ]);
   }
 
-  /// Keeps the Android home-screen widget on the first Continue item.
+  /// Keeps the home-screen widgets on the first Continue item.
   void _updateWidget(List<ContinueItem>? items) {
     final first = items?.firstOrNull;
+    final target = upNextWidgetTarget(first);
     final signature = first == null
         ? ''
-        : '${first.trackId}|${first.completedSessions}/${first.sessionTotal}|${first.title}|${first.subtitle}|${first.courseTitle}';
+        : '$target|${first.completedSessions}/${first.sessionTotal}|${first.title}|${first.subtitle}|${first.courseTitle}';
     if (signature == _lastWidgetSignature) return;
     _lastWidgetSignature = signature;
     HomeWidgetService.updateUpNextWidget(
       title: first?.title ?? '',
       packTitle: first?.courseTitle ?? '',
-      trackId: first?.trackId ?? '',
+      trackId: target,
       subtitle: first?.subtitle ?? '',
       completed: first?.completedSessions ?? 0,
       total: first?.sessionTotal ?? 0,
