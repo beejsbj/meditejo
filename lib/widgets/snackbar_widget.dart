@@ -8,6 +8,7 @@ void showSnackBar(
   String text, {
   VoidCallback? onActionPressed,
   VoidCallback? onVisible,
+  VoidCallback? onClosed,
   String? actionLabel,
   Color backgroundColor = ColorConstants.white,
 }) {
@@ -52,5 +53,12 @@ void showSnackBar(
     behavior: SnackBarBehavior.floating,
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
   );
-  scaffoldMessengerKey.currentState?.showSnackBar(snackBar);
+  final controller = scaffoldMessengerKey.currentState?.showSnackBar(snackBar);
+  if (onClosed != null) {
+    if (controller == null) {
+      onClosed();
+    } else {
+      controller.closed.then((_) => onClosed());
+    }
+  }
 }

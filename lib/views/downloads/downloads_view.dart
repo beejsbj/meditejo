@@ -314,6 +314,14 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
         }
         pending.timer ??= Timer(_undoWindow, _commitPendingDelete);
       },
+      onClosed: () {
+        // Another message can dismiss the bar before the entrance animation
+        // completes. With no chance to Undo, restore the row instead.
+        if (!mounted || _pendingDelete != pending || pending.timer != null)
+          return;
+        setState(() => _pendingDelete = null);
+        _reportSaveError();
+      },
       onActionPressed: () {
         if (_pendingDelete != pending) return;
         pending.timer?.cancel();
@@ -328,7 +336,8 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
     if (pending == null) return;
     pending.timer?.cancel();
     _pendingDelete = null;
-    if (mounted) setState(() {});
+    // The notifier publishes the committed removal. This also runs from
+    // dispose, when this element can no longer be marked for rebuilding.
     unawaited(
       pending.commit().catchError(_saveFailed).whenComplete(_reportSaveError),
     );

@@ -221,6 +221,11 @@ void main() {
     expect(files.deleted, isEmpty);
     tracks.rejectSave = false;
     await swipeAway(tester, 'Track a');
+    // Finish the previous error's exit and the retry's entrance before
+    // advancing past the four seconds that start at visibility.
+    await _settle(tester);
+    expect(find.text('Undo').hitTestable(), findsOneWidget);
+    expect(files.deleted, isEmpty);
     await tester.pump(const Duration(seconds: 5));
     await _settle(tester);
     expect(files.deleted, ['a-file-a.mp3']);
@@ -271,8 +276,10 @@ void main() {
     await _settle(tester);
     messenger.showSnackBar(const SnackBar(content: Text('Save error')));
     await swipeAway(tester, 'Track a');
-    await tester.pump(const Duration(seconds: 4));
-    await _settle(tester);
+    // Keep producing animation frames as the queued message enters.
+    for (var i = 0; i < 5; i++) {
+      await _settle(tester);
+    }
     expect(files.deleted, isEmpty);
     await tester.tap(find.text('Undo').hitTestable());
     await tester.pump(const Duration(seconds: 5));
@@ -316,6 +323,22 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     expect(files.deleted, ['a-file-a.mp3']);
     expect(tracks.saved.single.id, 'b');
+  });
+
+  testWidgets('losing Undo during its entrance restores the row', (
+    tester,
+  ) async {
+    await pumpDownloads(tester);
+    await tester.drag(find.text('Track a'), const Offset(-600, 0));
+    for (var i = 0; i < 30 && find.text('Undo').evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text('Undo'), findsOneWidget);
+    scaffoldMessengerKey.currentState!.removeCurrentSnackBar();
+    await _settle(tester);
+    expect(find.text('Track a'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    expect(files.deleted, isEmpty);
   });
 
   testWidgets('a second swipe commits the first removal', (tester) async {

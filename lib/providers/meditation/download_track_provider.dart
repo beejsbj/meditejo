@@ -35,6 +35,15 @@ bool _containsFile(Track track, String fileId) => track.voices.any(
   (voice) => voice.audioFiles.any((file) => file.id == fileId),
 );
 
+/// A file can survive an interrupted metadata write. Keep playback local
+/// while offering the download action to repair its missing row.
+bool downloadIsListed(List<Track>? tracks, PlaybackRequest request) =>
+    tracks?.any(
+      (track) =>
+          track.id == request.trackId && _containsFile(track, request.fileId),
+    ) ??
+    false;
+
 /// [url] without a `token` query parameter: the downloads list is kept in
 /// plain preferences, and a server key does not belong there. The address
 /// is only a record; the file plays from the device.

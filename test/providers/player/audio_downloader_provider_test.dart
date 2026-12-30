@@ -347,6 +347,23 @@ void main() {
     );
   });
 
+  test(
+    'after restart a playable file without a row still offers repair',
+    () async {
+      files.complete.add(_name);
+      expect(await downloader.getTrackPath(_name), '/offline/$_name');
+      expect(state().audioDownloadState[_name], AudioDownloadState.downloaded);
+      Future<bool> listed() async => downloadIsListed(
+        await container.read(downloadedTracksProvider.future),
+        _talk,
+      );
+      expect(await listed(), isFalse);
+      await downloader.downloadTrackAudio(_talk);
+      expect(files.transfers, isEmpty);
+      expect(await listed(), isTrue);
+    },
+  );
+
   test('a fresh miss allows a missing download to be replaced', () async {
     files.complete.add(_name);
     await downloader.getTrackPath(_name);

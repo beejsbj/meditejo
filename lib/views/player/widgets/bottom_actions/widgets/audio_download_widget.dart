@@ -50,7 +50,8 @@ class AudioDownloadWidget extends ConsumerWidget {
   ) {
     var isDownloaded =
         downloadAudioState.audioDownloadState[downloadFileKey] ==
-        AudioDownloadState.downloaded;
+            AudioDownloadState.downloaded &&
+        downloadIsListed(ref.watch(downloadedTracksProvider).value, request);
     var isDownloading =
         downloadAudioState.audioDownloadState[downloadFileKey] ==
         AudioDownloadState.downloading;
