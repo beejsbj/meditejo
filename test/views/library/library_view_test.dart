@@ -317,6 +317,38 @@ void main() {
       expect(await tester.runAsync(() => store.contains(id)), isTrue);
     });
 
+    testWidgets('a failed removal reports the error and keeps the playlist', (
+      tester,
+    ) async {
+      final app = await LibraryTestApp.create(tester);
+      final store = app.harness.store;
+      const playlist = 'yt-playlist-PLone';
+      const track = 'yt-video-aaaaaaaaaaa';
+      const repeat = (courseId: playlist, trackId: track, ordinal: 1);
+      await add(tester, store, playlist, 'Evening sits');
+      await tester.runAsync(() async {
+        await store.noteSessionOccurrence(repeat);
+        await store.db.setOccurrenceCompleted(repeat, completed: true);
+        await store.db.customStatement('''
+          CREATE TRIGGER block_origin BEFORE DELETE ON session_contexts
+          BEGIN SELECT RAISE(ABORT, 'blocked'); END
+        ''');
+      });
+      await app.pump(tester, const LibraryView());
+      await tester.tap(find.byIcon(Icons.more_vert_rounded));
+      await settle(tester);
+      await tester.tap(find.text('Remove from library'));
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.text('Something went wrong'), findsOneWidget);
+      expect(find.text('Evening sits'), findsOneWidget);
+      expect(find.text('Undo'), findsNothing);
+      expect(
+        await tester.runAsync(() => store.db.completedOccurrences(playlist)),
+        {repeat},
+      );
+    });
+
     testWidgets(
       'a failed playlist Undo offers Retry with the original progress',
       (tester) async {

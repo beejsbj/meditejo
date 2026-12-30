@@ -330,6 +330,12 @@ class LibraryStore {
     await db.saveSessionContext(trackId, courseId);
   }
 
+  /// A new start on an unsaved page must also forget any earlier origin.
+  Future<void> startPlaylistOccurrence(PlaylistOccurrence key) async {
+    await _ready();
+    await db.saveSessionOccurrence(key, freshStart: true);
+  }
+
   /// Record a particular playlist row when the caller knows the occurrence.
   Future<void> noteSessionOccurrence(PlaylistOccurrence key) async {
     await _ready();

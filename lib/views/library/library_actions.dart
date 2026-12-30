@@ -108,7 +108,16 @@ Future<void> removeFromLibrary(
   }
 
   if (entry.sourceId.startsWith('yt-playlist-')) {
-    final undo = await store.removePlaylistWithUndo(entry.sourceId);
+    final Future<void> Function()? undo;
+    try {
+      undo = await store.removePlaylistWithUndo(entry.sourceId);
+    } catch (_) {
+      showSnackBar(
+        context.mounted ? context : scaffoldMessengerKey.currentContext,
+        l10n.someThingWentWrong,
+      );
+      return;
+    }
     if (undo == null) return;
     // The removed row may already be gone when Undo finishes. Use the
     // app messenger for Retry and keep the same transactional snapshot.
