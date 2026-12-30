@@ -344,6 +344,7 @@ void main() {
     );
 
     test('a late live edit cannot configure a replacement start', () async {
+      var applied = false;
       final sent = <String>[];
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -365,6 +366,7 @@ void main() {
           const CueSettings(startSound: 'custom-bell:abcdef1234'),
           _request,
           update: true,
+          onApplied: () => applied = true,
         );
         await resolving.future;
         await NativeCueController.configure(
@@ -374,6 +376,7 @@ void main() {
         );
         file.complete('/files/late.wav');
         await edit;
+        expect(applied, isFalse);
         expect(sent, ['assets/audio/bell_temple.wav']);
       } finally {
         NativeCueController.bellFile = real;
@@ -382,6 +385,7 @@ void main() {
     });
 
     test('configurations reach the native side in the order asked', () async {
+      final applied = <int>[];
       final sent = <String?>[];
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -403,17 +407,20 @@ void main() {
           const CueSettings(startSound: 'custom-bell:abcdef1234'),
           _request,
           update: true,
+          onApplied: () => applied.add(sent.length),
         );
         final second = NativeCueController.configure(
           const CueSettings(startSound: 'assets/audio/bell_temple.wav'),
           _request,
           update: true,
+          onApplied: () => applied.add(sent.length),
         );
         await Future.wait([first, second]);
       } finally {
         NativeCueController.bellFile = real;
         messenger.setMockMethodCallHandler(NativeCueController.channel, null);
       }
+      expect(applied, [1, 2]);
       expect(sent, ['/files/slow.wav', 'assets/audio/bell_temple.wav']);
     });
 

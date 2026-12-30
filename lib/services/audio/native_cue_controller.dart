@@ -43,6 +43,7 @@ class NativeCueController {
     bool update = false,
     List<PauseHold> holds = const [],
     Future<void>? cancelled,
+    void Function()? onApplied,
   }) {
     // Live edits on an abandoned session can still be resolving a file.
     // Keep ordering within a session, never across Android start attempts.
@@ -57,6 +58,7 @@ class NativeCueController {
         update: update,
         holds: holds,
         stale: () => stale || session != _session,
+        onApplied: onApplied,
       );
     });
     // A lost platform reply must not block the next startup indefinitely.
@@ -78,6 +80,7 @@ class NativeCueController {
     required bool update,
     required List<PauseHold> holds,
     required bool Function() stale,
+    required void Function()? onApplied,
   }) async {
     final config = settings.nativeConfiguration(
       durationMs: request.duration,
@@ -108,6 +111,7 @@ class NativeCueController {
       'startPositionMs': request.startPositionMs,
       'update': update,
     });
+    if (!stale()) onApplied?.call();
   }
 
   /// Waits out the autoplay interlude. With autoplay configured it began at
