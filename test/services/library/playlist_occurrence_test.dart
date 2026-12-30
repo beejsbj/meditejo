@@ -50,7 +50,9 @@ void main() {
     expect(decoded.owner, 'owner');
     expect(decoded.row, _repeat);
     expect(
-      () => PlaylistReceipt.decode('@playlist-v1:["a","b",-1,null]'),
+      () => PlaylistReceipt.decode(
+        '@playlist-v1:["yt-video-a","yt-playlist-one",-1,null]',
+      ),
       throwsFormatException,
     );
   });

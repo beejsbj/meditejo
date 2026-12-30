@@ -52,6 +52,12 @@ void main() {
         checked: true,
         playlistBatchToken: 'batch',
       );
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(SharedPreferenceConstants.localAllStatsKey)!;
+      expect(
+        LocalAllStats.fromJson(jsonDecode(raw)).playlistBatchToken,
+        'batch',
+      );
       await manager.sync(force: true);
       final saved = await restart();
       expect(saved.playlistBatchToken, 'batch');

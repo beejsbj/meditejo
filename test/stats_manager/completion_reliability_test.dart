@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,6 +56,72 @@ void main() {
   tearDown(() {
     healthSyncOverride = null;
     manager.resetForTesting();
+  });
+
+  test('A fails to check, B finishes, both replay once after restart', () async {
+    const course = 'yt-playlist-one';
+    const a = (courseId: course, trackId: 'yt-video-a', ordinal: 1);
+    const b = (courseId: course, trackId: 'yt-video-b', ordinal: 1);
+    final dir = await Directory.systemTemp.createTemp('occurrence-replay');
+    LibraryDatabase open() =>
+        LibraryDatabase(NativeDatabase(File('${dir.path}/library.sqlite')));
+    var db = open();
+    addTearDown(() async {
+      await db.close();
+      await dir.delete(recursive: true);
+    });
+    final library = LibraryStore(db);
+    await library.add(
+      LibraryDraft(sourceId: course, kind: LibraryKind.course, title: course),
+    );
+    library.dispose();
+    await db
+        .into(db.youtubePlaylists)
+        .insert(
+          YoutubePlaylistsCompanion.insert(
+            playlistId: 'one',
+            title: 'Playlist',
+            uploader: '',
+            thumbnail: '',
+            videoIds: '["a","b","a","b"]',
+            lastCheckedAt: now,
+          ),
+        );
+    final owner = (await db.playlistOwner(course))!;
+    final first = payload(id: PlaylistReceipt(a, owner).encode());
+    final second = payload(
+      id: PlaylistReceipt(b, owner).encode(),
+      end: now.add(const Duration(minutes: 10)).millisecondsSinceEpoch,
+    );
+    await db.customStatement(
+      "CREATE TRIGGER fail_a BEFORE INSERT ON occurrence_receipts BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    );
+    expect(await handleStats(first, library: db), isFalse);
+    expect(await db.completedOccurrences(course), isEmpty);
+    expect((await manager.localAllStats).totalTimeListened, 600000);
+    await db.customStatement('DROP TRIGGER fail_a');
+    expect(await handleStats(second, library: db), isTrue);
+    expect(await db.completedOccurrences(course), {b});
+
+    // B's reply can be lost too. Redeliver each event across two cold opens.
+    for (var i = 0; i < 2; i++) {
+      await db.close();
+      await restart();
+      db = open();
+      expect(await handleStats(first, library: db), isTrue);
+      expect(await handleStats(second, library: db), isTrue);
+      expect(await db.completedOccurrences(course), {a, b});
+      expect(await db.select(db.occurrenceReceipts).get(), hasLength(2));
+      final stats = await manager.localAllStats;
+      expect(stats.totalTimeListened, 1200000);
+      expect(stats.totalTracksCompleted, 2);
+      expect(
+        stats.audioCompleted!.map((r) => r.id),
+        unorderedEquals([a.trackId, b.trackId]),
+      );
+      expect(stats.completionReceipts, hasLength(2));
+      expect(stats.tracksChecked ?? [], isEmpty);
+    }
   });
 
   test(
