@@ -224,6 +224,20 @@ void main() {
     expect((await repository.fetchTrackFromPreference()).single.id, 'b');
   });
 
+  test('a failed save never resets an unrelated preference', () async {
+    final prefs = container.read(sharedPreferencesProvider);
+    await prefs.setString('unrelated', 'before');
+    store.onWrite = (key, _, persist) async =>
+        key.endsWith('.downloads') ? false : await persist();
+    store.afterRead = () async {
+      await prefs.setString('unrelated', 'after');
+    };
+    await expectLater(downloader.downloadTrackAudio(_talk), throwsStateError);
+    final repository = container.read(trackRepositoryProvider);
+    expect(await repository.fetchTrackFromPreference(), isEmpty);
+    expect(prefs.getString('unrelated'), 'after');
+  });
+
   test('failed download recovery cannot race a completion write', () async {
     final receipts = CompletedTracksStorage(
       container.read(sharedPreferencesProvider),

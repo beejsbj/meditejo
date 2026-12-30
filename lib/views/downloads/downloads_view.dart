@@ -39,6 +39,7 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
   /// Matches the snackbar's display time, so Undo works while it's visible.
   static const _undoWindow = Duration(seconds: 4);
   _PendingDelete? _pendingDelete;
+  bool _errorPending = false;
 
   @override
   Widget build(BuildContext context) {
@@ -303,6 +304,7 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
         if (pending == null || pending.track != item) return;
         pending.timer.cancel();
         if (mounted) setState(() => _pendingDelete = null);
+        _reportSaveError();
       },
     );
   }
@@ -313,16 +315,24 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
     pending.timer.cancel();
     _pendingDelete = null;
     if (mounted) setState(() {});
-    unawaited(pending.commit().catchError(_saveFailed));
+    unawaited(
+      pending.commit().catchError(_saveFailed).whenComplete(_reportSaveError),
+    );
   }
 
   void _saveFailed(Object error) {
     if (!mounted) return;
     ref.invalidate(downloadedTracksProvider);
-    // A later swipe may already have its own Undo on screen.
-    if (_pendingDelete == null) {
-      scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
-    }
+    _errorPending = true;
+    _reportSaveError();
+  }
+
+  void _reportSaveError() {
+    // Never queue an error between two timed Undo actions. Report it once
+    // the last swipe is either undone or committed.
+    if (!mounted || !_errorPending || _pendingDelete != null) return;
+    _errorPending = false;
+    scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
     showSnackBar(context, AppLocalizations.of(context)!.errorUnknownMessage);
   }
 

@@ -242,6 +242,24 @@ void main() {
     expect(find.text('Track b'), findsOneWidget);
   });
 
+  testWidgets('a failed save cannot queue an error ahead of a third Undo', (
+    tester,
+  ) async {
+    await pumpDownloads(tester);
+    tracks.rejectSave = true;
+    await swipeAway(tester, 'Track a');
+    await swipeAway(tester, 'Track b');
+    tracks.rejectSave = false;
+    await swipeAway(tester, 'Track a');
+    await _settle(tester);
+    await tester.tap(find.text('Undo').hitTestable());
+    await _settle(tester);
+    expect(find.text('Something went wrong, please try again'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    expect(files.deleted, ['b-file-b.mp3']);
+    expect(tracks.saved.single.id, 'a');
+  });
+
   testWidgets('a second swipe commits the first removal', (tester) async {
     await pumpDownloads(tester);
     await swipeAway(tester, 'Track a');
