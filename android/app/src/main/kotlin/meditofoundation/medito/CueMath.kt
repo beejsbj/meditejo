@@ -254,9 +254,20 @@ internal object CueMath {
     fun spokenAt(intervalMs: Double, bellRang: Boolean): Double =
         intervalMs + if (bellRang) SPOKEN_LEAD_MS else 0.0
 
+    /** Without a bell there is no new lead time from a delayed Halfway tick. */
+    fun halfwayVoiceBase(now: Double, end: Double?, rang: Boolean): Double =
+        if (rang) now else halfwayMs(end) ?: now
+
     /** A bell exactly one minute from the end has no room for its line. */
     fun lastSpokenSlot(nextIntervalMs: Double, bell: Boolean, endMs: Double?): Boolean =
         endMs != null && spokenAt(nextIntervalMs, bell) > endMs - SPOKEN_QUIET_END_MS
+
+    /** Never sleep through the final eligible instant of a loading line. */
+    fun nextSpokenPoll(due: Double, now: Double, end: Double?): Double {
+        val cutoff = end?.minus(SPOKEN_QUIET_END_MS) ?: Double.MAX_VALUE
+        val deadline = minOf(due + SPOKEN_LATE_TOLERANCE_MS, cutoff)
+        return if (now < deadline) minOf(now + 100.0, deadline) else Double.MAX_VALUE
+    }
 
     /** A late tick may still start a line if the full quiet minute remains at playback time. */
     fun spokenAllowed(dueMs: Double, sessionMs: Double, endMs: Double?): Boolean =

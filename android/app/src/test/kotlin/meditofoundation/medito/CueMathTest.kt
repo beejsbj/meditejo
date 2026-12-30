@@ -221,6 +221,29 @@ class CueMathTest {
         }
     }
 
+    @Test fun lateHalfwayTickAndDecodeShareOneWindowWithoutABell() {
+        val end = 240_000.0
+        val tick = 121_400.0
+        val due = CueMath.spokenAt(CueMath.halfwayVoiceBase(tick, end, false), false)
+        assertEquals(120_000.0, due, 0.0)
+        assertTrue(CueMath.spokenAllowed(due, 123_000.0, end))
+        assertFalse(CueMath.spokenAllowed(due, 123_001.0, end))
+        assertFalse(CueMath.spokenAllowed(due, 124_000.0, end))
+        assertEquals(125_400.0, CueMath.spokenAt(CueMath.halfwayVoiceBase(tick, end, true), true), 0.0)
+    }
+
+    @Test fun decoderPollWakesAtTheQuietBoundaryOrTheOriginalDeadline() {
+        val due = 5_339_983.0
+        val end = 5_400_000.0
+        val next = CueMath.nextSpokenPoll(due, due, end)
+        assertEquals(5_340_000.0, next, 0.0)
+        assertTrue(CueMath.spokenAllowed(due, next, end))
+        assertFalse(CueMath.spokenAllowed(due, next + 1, end))
+        assertEquals(Double.MAX_VALUE, CueMath.nextSpokenPoll(due, next, end), 0.0)
+        assertEquals(due + 100, CueMath.nextSpokenPoll(due, due, null), 0.0)
+        assertEquals(due + 3000, CueMath.nextSpokenPoll(due, due + 2950, null), 0.0)
+    }
+
     @Test fun lastSpokenSlotIncludesTheNextBellLead() {
         assertTrue(CueMath.lastSpokenSlot(240_000.0, true, 300_000.0))
         assertFalse(CueMath.lastSpokenSlot(240_000.0, false, 300_000.0))
