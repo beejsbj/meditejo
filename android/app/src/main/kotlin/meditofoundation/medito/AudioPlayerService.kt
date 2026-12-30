@@ -494,7 +494,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
     private fun finishPlayback() {
         stopPositionUpdates()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        clearNotification()
         stopSelf()
     }
 
@@ -916,7 +916,11 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         return super.stopService(name)
     }
 
+    private var registeredStart: Int? = null
+    private var notificationOwner: Any? = null
+
     private fun clearNotification() {
+        notificationOwner = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         publishNotification(null)
     }
@@ -1003,6 +1007,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             MeditoAudioServiceApi.setUp(engine.dartExecutor.binaryMessenger, this)
             meditoAudioApi = MeditoAudioServiceCallbackApi(engine.dartExecutor.binaryMessenger)
             flutterEngine = engine
+            registeredStart = startId
             startPositionUpdates()
         } catch (e: Exception) {
             Log.e(TAG, "Could not register audio channels", e)
@@ -1114,6 +1119,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             // Stop any existing playback
             Log.d(TAG, "🔊 Stopping any existing primary playback")
             resetPrimaryQueue()
+            notificationOwner = Any()
 
             // Apply current repeat mode
             configurePrimaryPlaylist(buildPrimaryMediaItem(audioData), currentRepeatMode)
@@ -1202,6 +1208,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     private fun updateNotification() {
+        val owner = notificationOwner ?: return
         if (!::primaryPlayer.isInitialized) return
 
         val mediaItem = primaryPlayer.currentMediaItem ?: return
@@ -1222,12 +1229,16 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 }
 
                 withContext(Dispatchers.Main) {
-                    showNotification(createNotificationBuilder(title, artist, artworkBitmap).build())
+                    if (notificationOwner === owner) {
+                        showNotification(createNotificationBuilder(title, artist, artworkBitmap).build())
+                    }
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
                 withContext(Dispatchers.Main) {
-                    showNotification(createNotificationBuilder(title, artist, null).build())
+                    if (notificationOwner === owner) {
+                        showNotification(createNotificationBuilder(title, artist, null).build())
+                    }
                 }
             }
         }
@@ -1513,7 +1524,21 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         }
     }
 
+    // The cue channel is installed even before the service registers. An
+    // undelivered launch must still promote before retiring in onStartCommand.
+    fun abortStart() {
+        val id = registeredStart ?: return
+        registeredStart = null
+        try {
+            stopAudio()
+        } finally {
+            clearNotification()
+            stopSelfResult(id)
+        }
+    }
+
     override fun stopAudio() {
+        notificationOwner = null
         cancelSleepTimer()
         sampleListeningFromPlayer()
         persistListening(force = true)
@@ -1741,7 +1766,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     // Player creation in onCreate precedes channel registration in
     // onStartCommand. Only report ready for the current Flutter engine.
     fun isReady(): Boolean =
-        isServiceFullyInitialized && meditoAudioApi != null &&
+        !startPending && registeredStart != null && isServiceFullyInitialized && meditoAudioApi != null &&
             flutterEngine === FlutterEngineCache.getInstance().get(MainActivity.ENGINE_ID)
 
     // ---- Cue system (meditejo/cues channel) ----------------------------------

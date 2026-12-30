@@ -46,8 +46,21 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
 
   void _cancelStart() {
     _generation++;
-    _androidStart?.cancel();
+    final start = _androidStart;
+    if (start == null) return;
     _androidStart = null;
+    start.cancel();
+    _abortAndroidStart();
+  }
+
+  // Dispatch before the replacement can request its own service. Never
+  // send a second stop from a late reply belonging to the old generation.
+  void _abortAndroidStart() {
+    unawaited(
+      NativeCueController.abortStart().catchError((Object error) {
+        AppLogger.w('PLAYER', 'Could not cancel Android startup: $error');
+      }),
+    );
   }
 
   /// Starts (or restarts) playback for [request]. The provider's state holds
@@ -70,8 +83,10 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     _cancelStart();
     final generation = _generation;
     ref.read(audioStateProvider.notifier).resetState();
+    var started = false;
     try {
       await _playTrack(request, generation);
+      started = true;
       if (generation != _generation) return;
       if (!Platform.isAndroid && request.startPositionMs > 0) {
         await seekToPosition(request.startPositionMs);
@@ -81,7 +96,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
       if (generation != _generation) return;
       // A failed resume seek can follow successful playback. Stop the voice
       // and native countdown before the view releases this request for retry.
-      if (Platform.isIOS) {
+      if (Platform.isIOS && started) {
         try {
           await iosAudioHandler.stop();
         } catch (error) {
@@ -290,10 +305,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
         );
       } catch (_) {
         // A lost reply may have left the engine preparing this track.
-        if (generation == _generation) {
-          unawaited(NativeCueController.stop().catchError((Object _) {}));
-          _stopAndroidAudio();
-        }
+        if (generation == _generation) _abortAndroidStart();
         rethrow;
       } finally {
         if (identical(_androidStart, start)) _androidStart = null;
@@ -341,7 +353,9 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   }
 
   void stop() {
+    final starting = _androidStart != null;
     _cancelStart();
+    if (starting) return;
     if (Platform.isAndroid || Platform.isIOS) {
       NativeCueController.stop();
     }

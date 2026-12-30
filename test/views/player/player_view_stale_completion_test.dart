@@ -88,6 +88,11 @@ class _FakePlayer extends PlayerProvider {
 }
 
 class _RetryPlayer extends _FakePlayer {
+  _RetryPlayer([this.request = _welcome]);
+  final PlaybackRequest request;
+  @override
+  PlaybackRequest? build() => request;
+
   final requests = <PlaybackRequest>[];
   var accepted = false;
 
@@ -98,7 +103,12 @@ class _RetryPlayer extends _FakePlayer {
       startService: () async {},
       isServiceReady: () async => true,
       configure: () async {},
-      playAudio: () async => accepted,
+      playAudio: () async {
+        if (request.trackId == 'timer-60' && !accepted) {
+          return Completer<bool>().future;
+        }
+        return accepted;
+      },
     );
   }
 }
@@ -232,44 +242,110 @@ void main() {
     },
   );
 
-  testWidgets('Android rejection shows Retry for the same session', (
-    tester,
-  ) async {
-    final player = _RetryPlayer();
-    await tester.pumpWidget(
-      PreviewShell(
-        prefs: prefsDark,
-        overrides: [
-          playerProvider.overrideWith(() => player),
-          cueScopeForRequestProvider.overrideWith(
-            (ref, request) async => const CueScope(CueKind.practice),
+  for (final back in [true, false]) {
+    testWidgets(
+      'pending cue scope loses ownership on ${back ? "Back" : "replacement"}',
+      (tester) async {
+        final scope = Completer<CueScope>();
+        final player = _RetryPlayer();
+        final key = GlobalKey();
+        await tester.pumpWidget(
+          PreviewShell(
+            prefs: prefsDark,
+            overrides: [
+              playerProvider.overrideWith(() => player),
+              cueScopeForRequestProvider.overrideWith(
+                (ref, request) => scope.future,
+              ),
+              audioStateProvider.overrideWith(AudioStateNotifier.new),
+              backgroundSoundsNotifierProvider.overrideWith(
+                _SilentBackgroundSounds.new,
+              ),
+              statsProvider.overrideWith(_Stats.new),
+              reviewServiceProvider.overrideWithValue(_Review()),
+            ],
+            child: SizedBox(key: key),
           ),
-          audioStateProvider.overrideWith(AudioStateNotifier.new),
-          backgroundSoundsNotifierProvider.overrideWith(
-            _SilentBackgroundSounds.new,
+        );
+        final navigator = Navigator.of(key.currentContext!);
+        unawaited(
+          navigator.push<void>(
+            MaterialPageRoute(
+              builder: (_) => const PlayerView(skipCustomize: true),
+            ),
           ),
-          statsProvider.overrideWith(_Stats.new),
-          reviewServiceProvider.overrideWithValue(_Review()),
-        ],
-        child: const PlayerView(skipCustomize: true),
-      ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        if (back) {
+          navigator.pop();
+        } else {
+          player.prepare(_welcome.copyWith(trackId: 'replacement'));
+        }
+        scope.complete(const CueScope(CueKind.practice));
+        await tester.pump();
+        expect(player.requests, isEmpty);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpWidget(const SizedBox());
+      },
     );
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pump();
-    expect(find.text('Retry'), findsOneWidget);
-    expect(find.byType(PlayerScreenLayout), findsNothing);
-    expect(player.requests, [_welcome]);
+  }
 
-    player.accepted = true;
-    await tester.tap(find.text('Retry'));
-    await tester.pump();
-    await tester.pump();
-    expect(player.requests, [_welcome, _welcome]);
-    expect(find.text('Retry'), findsNothing);
-    expect(find.byType(PlayerScreenLayout), findsOneWidget);
+  for (final timer in [false, true]) {
+    testWidgets(
+      timer
+          ? 'a timed-out timer with countdown can Retry'
+          : 'Android rejection shows Retry for the same session',
+      (tester) async {
+        final request = timer
+            ? _welcome.copyWith(
+                trackId: 'timer-60',
+                fileId: 'timer-countdown-60000',
+                duration: 60000,
+              )
+            : _welcome;
+        final player = _RetryPlayer(request);
+        await tester.pumpWidget(
+          PreviewShell(
+            prefs: {
+              ...prefsDark,
+              if (timer) 'cues.v1.practice': '{"countdownSeconds":5}',
+            },
+            overrides: [
+              playerProvider.overrideWith(() => player),
+              cueScopeForRequestProvider.overrideWith(
+                (ref, request) async => const CueScope(CueKind.practice),
+              ),
+              audioStateProvider.overrideWith(AudioStateNotifier.new),
+              backgroundSoundsNotifierProvider.overrideWith(
+                _SilentBackgroundSounds.new,
+              ),
+              statsProvider.overrideWith(_Stats.new),
+              reviewServiceProvider.overrideWithValue(_Review()),
+            ],
+            child: const PlayerView(skipCustomize: true),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(
+          timer ? AndroidPlaybackStart.budget : const Duration(seconds: 1),
+        );
+        await tester.pump();
+        expect(find.text('Retry'), findsOneWidget);
+        expect(find.byType(PlayerScreenLayout), findsNothing);
+        expect(player.requests, [request]);
 
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump(const Duration(seconds: 1));
-  });
+        player.accepted = true;
+        await tester.tap(find.text('Retry'));
+        await tester.pump();
+        await tester.pump();
+        expect(player.requests, [request, request]);
+        expect(find.text('Retry'), findsNothing);
+        expect(find.byType(PlayerScreenLayout), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 1));
+      },
+    );
+  }
 }

@@ -343,6 +343,44 @@ void main() {
       },
     );
 
+    test('a late live edit cannot configure a replacement start', () async {
+      final sent = <String>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(NativeCueController.channel, (
+        call,
+      ) async {
+        sent.add((call.arguments as Map)['startSound'] as String);
+        return null;
+      });
+      final real = NativeCueController.bellFile;
+      final resolving = Completer<void>();
+      final file = Completer<String?>();
+      NativeCueController.bellFile = (_) {
+        resolving.complete();
+        return file.future;
+      };
+      try {
+        final edit = NativeCueController.configure(
+          const CueSettings(startSound: 'custom-bell:abcdef1234'),
+          _request,
+          update: true,
+        );
+        await resolving.future;
+        await NativeCueController.configure(
+          const CueSettings(startSound: 'assets/audio/bell_temple.wav'),
+          _request,
+          cancelled: Completer<void>().future,
+        );
+        file.complete('/files/late.wav');
+        await edit;
+        expect(sent, ['assets/audio/bell_temple.wav']);
+      } finally {
+        NativeCueController.bellFile = real;
+        messenger.setMockMethodCallHandler(NativeCueController.channel, null);
+      }
+    });
+
     test('configurations reach the native side in the order asked', () async {
       final sent = <String?>[];
       final messenger =

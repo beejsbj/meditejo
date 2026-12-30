@@ -97,6 +97,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     with WidgetsBindingObserver {
   bool _endScreenOpened = false;
   bool _isClosing = false;
+  bool _popped = false;
   // Set when play() throws (e.g. offline, native audio failed to start). The
   // caller no longer awaits play() before navigating — we own starting
   // playback here — so this is how a start failure surfaces to the user.
@@ -300,15 +301,21 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   /// silent, stuck player.
   Future<void> _startPlayback() async {
     final request = ref.read(playerProvider);
-    if (request == null) return;
+    if (request == null || _popped || _isClosing) return;
+    bool ownsStart() =>
+        mounted &&
+        !_popped &&
+        !_isClosing &&
+        identical(ref.read(playerProvider), request);
     _completionGate.reset();
     ref.read(cueRuntimeProvider.notifier).reset();
     try {
       // Resolved afresh for each start: the course a session was opened from
       // can change between two plays of the same request.
       ref.invalidate(cueScopeForRequestProvider(request));
-      _cueScope = await ref.read(cueScopeForRequestProvider(request).future);
-      if (!mounted || _isClosing) return;
+      final scope = await ref.read(cueScopeForRequestProvider(request).future);
+      if (!ownsStart()) return;
+      _cueScope = scope;
       // The backdrop's course art and Autoplay follow the resolved course.
       setState(() {});
       final settings = ref.read(cueSettingsProvider(_cueScope!));
@@ -322,10 +329,10 @@ class _PlayerViewState extends ConsumerState<PlayerView>
           request: request,
           beforeStart: true,
         );
-        if (!mounted || _isClosing) return;
+        if (!ownsStart()) return;
         if (!start) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) Navigator.of(context).pop();
+            if (ownsStart()) Navigator.of(context).pop();
           });
           return;
         }
@@ -337,7 +344,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       }
     } catch (e, st) {
       AppLogger.e('CUES', 'Could not load customization', e, st);
-      if (mounted) setState(() => _startError = const UnknownError());
+      if (ownsStart()) setState(() => _startError = const UnknownError());
       return;
     }
     // So the end screen can be rebuilt if the app is killed before this
@@ -347,8 +354,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       _playRequested = true;
       await ref.read(playerProvider.notifier).play(request);
       // Back can cancel a pending start while this route is still mounted.
-      if (!mounted || _isClosing || !_playRequested) return;
-      if (!identical(ref.read(playerProvider), request)) return;
+      if (!ownsStart() || !_playRequested) return;
       _completionGate.trackLoaded(
         isCompleted: ref.read(audioStateProvider).isCompleted,
       );
@@ -396,7 +402,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       // The native service must be ready before restoring background audio.
       if (mounted && !_isClosing) unawaited(_initializePlayer());
     } catch (e, st) {
-      if (!mounted || _isClosing || !_playRequested) return;
+      if (!ownsStart() || !_playRequested) return;
       AppLogger.e('PLAYER', 'Failed to start playback', e, st);
       _playRequested = false;
       _countdownPoll?.cancel();
@@ -564,6 +570,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     return PopScope<void>(
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) {
+          _popped = true;
           _resetState();
           _stopAudio();
         }

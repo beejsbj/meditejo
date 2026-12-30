@@ -27,12 +27,14 @@ internal object CueChannel {
     fun attach(messenger: BinaryMessenger) {
         MethodChannel(messenger, NAME).setMethodCallHandler { call, result ->
             // Back can arrive before the foreground intent is delivered.
-            if (call.method == "stop") AudioPlayerService.cancelPendingStart()
+            if (call.method == "stop" || call.method == "abortStart") {
+                AudioPlayerService.cancelPendingStart()
+            }
             val service = AudioPlayerService.instance
             if (service == null) {
                 when (call.method) {
                     // Nothing is playing, so there is nothing to cancel or report.
-                    "stop", "skipCountdown", "resetListening", "endInterlude", "cancelSleep" -> result.success(null)
+                    "abortStart", "stop", "skipCountdown", "resetListening", "endInterlude", "cancelSleep" -> result.success(null)
                     "sleepRemainingMs" -> result.success(0L)
                     "state" -> result.success(mapOf("phase" to "idle"))
                     "countdownRemainingMs" -> result.success(0L)
@@ -53,6 +55,7 @@ internal object CueChannel {
                     }
                     "endInterlude" -> { service.endInterlude(); result.success(null) }
                     "skipCountdown" -> { service.skipCountdown(); result.success(null) }
+                    "abortStart" -> { service.abortStart(); result.success(null) }
                     "stop" -> { service.stopCues(); result.success(null) }
                     "state" -> result.success(service.cueState())
                     "countdownRemainingMs" -> result.success(service.cueState()["countdownRemainingMs"] ?: 0L)

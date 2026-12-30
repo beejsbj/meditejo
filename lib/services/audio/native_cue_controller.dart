@@ -30,6 +30,12 @@ class NativeCueController {
   // Configurations go to the native engine in the order they were asked for,
   // even when one waits on a bell's file and a later one does not.
   static Future<void> _last = Future.value();
+  static int _session = 0;
+
+  static void _retireSession() {
+    _session++;
+    _last = Future.value();
+  }
 
   static Future<void> configure(
     CueSettings settings,
@@ -38,15 +44,19 @@ class NativeCueController {
     List<PauseHold> holds = const [],
     Future<void>? cancelled,
   }) {
+    // Live edits on an abandoned session can still be resolving a file.
+    // Keep ordering within a session, never across Android start attempts.
+    if (cancelled != null && !update) _retireSession();
+    final session = _session;
     var stale = false;
     final turn = _last.catchError((Object _) {}).then((_) {
-      if (stale) return Future<void>.value();
+      if (stale || session != _session) return Future<void>.value();
       return _configure(
         settings,
         request,
         update: update,
         holds: holds,
-        stale: () => stale,
+        stale: () => stale || session != _session,
       );
     });
     // A lost platform reply must not block the next startup indefinitely.
@@ -118,7 +128,15 @@ class NativeCueController {
 
   static Future<int> countdownRemainingMs() async =>
       await channel.invokeMethod<int>('countdownRemainingMs') ?? 0;
-  static Future<void> stop() => channel.invokeMethod<void>('stop');
+  static Future<void> stop() {
+    _retireSession();
+    return channel.invokeMethod<void>('stop');
+  }
+
+  static Future<void> abortStart() {
+    _retireSession();
+    return channel.invokeMethod<void>('abortStart');
+  }
 
   /// Pauses the session in [after], fading the voice out over its last 10 s,
   /// on the audio service's own clock (it keeps time with the screen off).
