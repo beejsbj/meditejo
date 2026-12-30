@@ -137,8 +137,10 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
       ),
       buildDefaultDragHandles: false,
       onReorderItem: (int oldIndex, int newIndex) {
-        // Saving the order while a removal is pending would drop that track
-        // from preferences, leaving nothing for Undo to restore.
+        // A drag commits the swipe. Dismiss its action along with it.
+        if (_pendingDelete?.timer != null) {
+          scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
+        }
         _commitPendingDelete();
         final reordered = List.of(visible);
         final item = reordered.removeAt(oldIndex);

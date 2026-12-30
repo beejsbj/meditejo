@@ -12,6 +12,7 @@ import 'package:medito/providers/player/download/audio_downloader_provider.dart'
 import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
 import 'package:medito/repositories/downloader/downloader_repository.dart';
 import 'package:medito/repositories/track/track_repository.dart';
+import 'package:medito/services/soundscape/soundscape_store.dart';
 import 'package:medito/utils/completed_tracks_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -236,6 +237,38 @@ void main() {
     final repository = container.read(trackRepositoryProvider);
     expect(await repository.fetchTrackFromPreference(), isEmpty);
     expect(prefs.getString('unrelated'), 'after');
+  });
+
+  test('a Sounds reload cannot erase a later acknowledged download', () async {
+    final prefs = container.read(sharedPreferencesProvider);
+    await prefs.setString(
+      SoundscapeStore.sessionDefaultsKey,
+      '{"practice":{"enabled":true,"selection":"mix","volume":0.5}}',
+    );
+    final reading = Completer<void>();
+    final release = Completer<void>();
+    store.afterRead = () async {
+      if (!reading.isCompleted) reading.complete();
+      await release.future;
+    };
+    store.onWrite = (key, _, persist) async {
+      if (key.endsWith(SoundscapeStore.sessionDefaultsKey)) return false;
+      return persist();
+    };
+    final migration = SoundscapeStore(prefs).migrateSessionDefaults();
+    await reading.future;
+    final first = downloader.downloadTrackAudio(_talk);
+    await Future<void>.delayed(Duration.zero);
+    release.complete();
+    await Future.wait([migration, first]);
+    await downloader.downloadTrackAudio(
+      _talk.copyWith(trackId: 'b', fileId: 'b'),
+    );
+    await prefs.reload();
+    final saved = await container
+        .read(trackRepositoryProvider)
+        .fetchTrackFromPreference();
+    expect(saved.map((t) => t.id), [_talk.trackId, 'b']);
   });
 
   test('failed download recovery cannot race a completion write', () async {
