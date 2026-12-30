@@ -139,6 +139,9 @@ internal class CueEngine(
         if ((phase == Phase.HOLD || phase == Phase.EXTENSION) && timeline.silenceRunning) {
             acquireWake(timeline.silenceRemainingMs() + WAKE_SLACK_MS)
         }
+        if (spokenAtMs != Double.MAX_VALUE && !cfg.keepsPendingVoice(config)) {
+            spokenAtMs = Double.MAX_VALUE
+        }
         config = cfg
         val sounds = bank ?: CueSoundBank(context).also { bank = it }
         listOf(cfg.startSound, cfg.endSound, cfg.intervalSound, cfg.pulseSound).forEach { sounds.preload(it) }
@@ -775,10 +778,12 @@ internal class CueEngine(
         val speed = primary.playbackParameters.speed.toDouble()
         val position = primary.currentPosition
         val now = CueMath.advance(sessionMs, lastPositionMs, position, speed)
-        if (!CueMath.spokenAllowed(due, now, remainingEndMs(speed, now, position))) return
+        val end = remainingEndMs(speed, now, position)
+        if (!CueMath.spokenAllowed(due, now, end)) return
         val started = sounds.play(line, cfg.spokenVolume, allowDeferred = false)
         val loading = !started && sounds.isLoading(line)
-        if (loading && cfg.hasHalfway) {
+        val lastSlot = cfg.hasHalfway || (end != null && intervalAtMs > end - CueMath.SPOKEN_QUIET_END_MS)
+        if (loading && lastSlot) {
             // No later interval. Poll only within the original clock window.
             val deadline = due + CueMath.SPOKEN_LATE_TOLERANCE_MS
             if (now < deadline) spokenAtMs = minOf(now + 100.0, deadline)

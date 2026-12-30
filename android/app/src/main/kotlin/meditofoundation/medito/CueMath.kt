@@ -61,6 +61,15 @@ internal data class CueConfig(
     val hasHalfway: Boolean get() = intervalHalfway && fillsInterval
     val hasPulse: Boolean get() = pulseSound != null
 
+    /** A live edit may keep the pack selected with Every set to Off. */
+    fun keepsPendingVoice(previous: CueConfig?): Boolean =
+        hasSpoken && previous != null && previous.hasSpoken &&
+            spokenLines.toSet() == previous.spokenLines.toSet() &&
+            ((hasHalfway && previous.hasHalfway) ||
+                (hasInterval && previous.hasInterval && intervalMinutes == previous.intervalMinutes &&
+                    randomWindowMinutes == previous.randomWindowMinutes && randomSeed == previous.randomSeed))
+
+
     companion object {
         /** Silence after the recording plus rest in its pauses, 60 minutes each. */
         const val MAX_EXTEND_MINUTES = 120

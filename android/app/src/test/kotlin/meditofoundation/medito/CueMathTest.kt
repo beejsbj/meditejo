@@ -221,6 +221,21 @@ class CueMathTest {
         }
     }
 
+    @Test fun pendingVoiceBelongsToTheLiveScheduleEvenWithThePackStillSelected() {
+        val halfway = CueConfig(isTimer = true, intervalHalfway = true, spokenLines = listOf("one", "two"))
+        val off = halfway.copy(intervalHalfway = false)
+        val every = off.copy(intervalMinutes = 2)
+        assertTrue(off.hasSpoken)
+        assertFalse(off.keepsPendingVoice(halfway))
+        assertFalse(off.keepsPendingVoice(every))
+        assertFalse(every.keepsPendingVoice(halfway))
+        assertFalse(halfway.keepsPendingVoice(every))
+        assertFalse(every.copy(intervalMinutes = 1).keepsPendingVoice(every))
+        assertFalse(halfway.copy(spokenLines = listOf("new")).keepsPendingVoice(halfway))
+        assertTrue(halfway.copy(spokenVolume = 0.1, spokenLines = listOf("two", "one")).keepsPendingVoice(halfway))
+        assertTrue(every.copy(spokenVolume = 0.1).keepsPendingVoice(every))
+    }
+
     @Test fun failedAndStalledClipsCannotStarveTheRestOfAPack() {
         val retry = SpokenRetry()
         assertFalse(retry.waitFor("bad", loading = false))
