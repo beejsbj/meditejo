@@ -692,6 +692,7 @@ class LibraryDatabase extends _$LibraryDatabase {
     };
   }
 
+  /// A late write must not recreate progress after the playlist was removed.
   /// Reject writes while the playlist is absent. A later re-add needs a
   /// separate saved-playlist identity before accepting delayed receipts.
   Future<void> setOccurrenceCompleted(
