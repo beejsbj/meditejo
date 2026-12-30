@@ -175,6 +175,23 @@ void main() {
     },
   );
 
+  test(
+    'a removed repeat credits time without checking the first copy',
+    () async {
+      const id = 'yt-video-a';
+      final event = payload(id: PlaylistReceipt.creditOnly(id));
+      expect(await handleStats(event), isTrue);
+      expect(await handleRepeatPlaythrough(event), isTrue);
+      await restart();
+      expect(await handleStats(event), isTrue);
+      final stats = await manager.localAllStats;
+      expect(stats.totalTracksCompleted, 1);
+      expect(stats.tracksChecked ?? [], isEmpty);
+      expect(stats.audioCompleted!.single.id, id);
+      expect(stats.audioCompleted!.single.durationMs, 1200000);
+    },
+  );
+
   test('a legacy history collision removes only one entry', () async {
     final entry = LocalAudioCompleted(
       id: 'legacy',

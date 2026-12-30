@@ -481,6 +481,19 @@ class LibraryDatabase extends _$LibraryDatabase {
                WHERE session_contexts.track_id = playback_positions.track_id)
             WHERE track_id IN (SELECT track_id FROM session_contexts)
           ''');
+          await customStatement(
+            "UPDATE playback_positions SET origin_course = '' WHERE origin_course IS NULL",
+          );
+          final courses = await customSelect(
+            "SELECT DISTINCT origin_course FROM playback_positions WHERE origin_course LIKE 'yt-playlist-%'",
+          ).get();
+          for (final row in courses) {
+            final course = row.read<String>('origin_course');
+            final owner = await playlistOwner(course);
+            await (update(playbackPositions)
+                  ..where((p) => p.originCourse.equals(course)))
+                .write(PlaybackPositionsCompanion(originOwner: Value(owner)));
+          }
         }
       }
     }),
@@ -673,16 +686,22 @@ class LibraryDatabase extends _$LibraryDatabase {
   Future<PlaylistOccurrence?> positionOrigin(
     PlaybackPositionRow position,
   ) async {
-    final course = position.originCourse;
-    if (course == null) return null;
-    if (position.originOwner != null &&
-        await metaValue(_ownerKey(course)) != position.originOwner) {
+    // Rows saved before the snapshot existed can still use a personal
+    // course's context. New writes use an empty string for a direct start.
+    final previous = position.originCourse == null
+        ? await sessionContextOf(position.trackId)
+        : null;
+    final course = position.originCourse ?? previous?.courseId;
+    if (course == null || course.isEmpty) return null;
+    if (course.startsWith('yt-playlist-') &&
+        (position.originOwner == null ||
+            await metaValue(_ownerKey(course)) != position.originOwner)) {
       return null;
     }
     return (
       courseId: course,
       trackId: position.trackId,
-      ordinal: position.originOrdinal,
+      ordinal: previous?.ordinal ?? position.originOrdinal,
     );
   }
 
@@ -700,15 +719,19 @@ class LibraryDatabase extends _$LibraryDatabase {
     // video sends an empty target, even if a stale details page is open.
     final receipt = PlaylistReceipt.decode(completionTarget);
     final captured = receipt?.row.trackId == trackId ? receipt : null;
+    final current = captured == null ? await sessionContextOf(trackId) : null;
+    // A video in a personal course has no YouTube playlist receipt. Keep
+    // that course, but never infer a repeat from unrelated navigation.
     final origin =
-        (completionTarget == null || !trackId.startsWith('yt-video-'))
-        ? await sessionContextOf(trackId)
-        : null;
+        completionTarget != null &&
+            current?.courseId.startsWith('yt-playlist-') == true
+        ? null
+        : current;
     final course = captured?.row.courseId ?? origin?.courseId;
     final ordinal = captured?.row.ordinal ?? origin?.ordinal ?? 0;
     final owner = captured != null
         ? captured.owner
-        : (course != null && ordinal > 0 ? await playlistOwner(course) : null);
+        : (course != null ? await playlistOwner(course) : null);
     await into(playbackPositions).insertOnConflictUpdate(
       PlaybackPositionsCompanion.insert(
         trackId: trackId,
@@ -716,7 +739,7 @@ class LibraryDatabase extends _$LibraryDatabase {
         positionMs: positionMs,
         durationMs: Value(durationMs),
         updatedAt: DateTime.now(),
-        originCourse: Value(course),
+        originCourse: Value(course ?? ''),
         originOrdinal: Value(ordinal),
         originOwner: Value(owner),
       ),

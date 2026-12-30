@@ -27,6 +27,16 @@ class PlaylistReceipt {
       requested.startsWith('yt-playlist-') &&
       track.startsWith('yt-video-');
 
+  // A stale repeat may still play the recording. It earns listening time,
+  // without giving its first copy or a different course a check.
+  static const _creditPrefix = '@playlist-credit-v1:';
+  static String creditOnly(String trackId) => _creditPrefix + trackId;
+
+  static String? creditTrack(Object? target) =>
+      target is String && target.startsWith('${_creditPrefix}yt-video-')
+      ? target.substring(_creditPrefix.length)
+      : null;
+
   String encode() =>
       _prefix +
       jsonEncode([

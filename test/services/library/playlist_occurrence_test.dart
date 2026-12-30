@@ -163,6 +163,21 @@ void main() {
       },
     );
 
+    test(
+      'video playback from a personal course retains its own context',
+      () async {
+        const personal = 'my-course-1';
+        await store.noteSessionOrigin(_a, personal);
+        await store.savePosition(_a, 20000, 120000, completionTarget: '');
+        await store.noteSessionOrigin(_a, _two);
+        expect((await store.savedPlaces()).single.openedFrom, (
+          courseId: personal,
+          trackId: _a,
+          ordinal: 0,
+        ));
+      },
+    );
+
     tearDown(() async {
       store.dispose();
       await db.close();
@@ -433,32 +448,51 @@ void main() {
       old.dispose();
     });
 
-    test('v7 checks survive the upgrade to replayable receipts', () async {
-      final first = LibraryDatabase(NativeDatabase(file));
-      await first.setOccurrenceCompleted(_repeat, completed: true);
-      await first.close();
-      final old = sqlite3.open(file.path);
-      old.execute('DROP TABLE occurrence_receipts');
-      for (final column in [
-        'origin_course',
-        'origin_ordinal',
-        'origin_owner',
-      ]) {
-        old.execute('ALTER TABLE playback_positions DROP COLUMN $column');
-      }
-      old.userVersion = 7;
-      old.dispose();
-      final db = LibraryDatabase(NativeDatabase(file));
-      addTearDown(db.close);
-      expect(await db.completedOccurrences(_one), {_repeat});
-      final owner = (await db.playlistOwner(_one))!;
-      await db.applyOccurrenceReceipt(_repeat, owner, 'receipt');
-      expect(await db.select(db.occurrenceReceipts).get(), hasLength(1));
-      await db.saveSessionOccurrence(_repeat);
-      final saved = (await db.recentPositions()).single;
-      expect(saved.originCourse, _one);
-      expect(saved.originOrdinal, 0);
-    });
+    for (final ordinal in [0, 1]) {
+      test(
+        'v7 bookmarks retain copy $ordinal through migration and Undo',
+        () async {
+          final first = LibraryDatabase(NativeDatabase(file));
+          await first.setOccurrenceCompleted(_repeat, completed: true);
+          if (ordinal == 1) await first.saveSessionOccurrence(_repeat);
+          await first.close();
+          final old = sqlite3.open(file.path);
+          old.execute('DROP TABLE occurrence_receipts');
+          for (final column in [
+            'origin_course',
+            'origin_ordinal',
+            'origin_owner',
+          ]) {
+            old.execute('ALTER TABLE playback_positions DROP COLUMN $column');
+          }
+          old.userVersion = 7;
+          old.dispose();
+          final db = LibraryDatabase(NativeDatabase(file));
+          addTearDown(db.close);
+          expect(await db.completedOccurrences(_one), {_repeat});
+          final owner = (await db.playlistOwner(_one))!;
+          await db.applyOccurrenceReceipt(_repeat, owner, 'receipt');
+          expect(await db.select(db.occurrenceReceipts).get(), hasLength(1));
+          await db.saveSessionOccurrence(_repeat);
+          final saved = (await db.recentPositions()).single;
+          expect(saved.originCourse, _one);
+          expect(saved.originOrdinal, ordinal);
+          expect(saved.originOwner, owner);
+          final library = LibraryStore(db);
+          addTearDown(library.dispose);
+          final undo = (await library.removePlaylistWithUndo(_one))!;
+          expect((await library.savedPlaces()).single.openedFrom, isNull);
+          await undo();
+          expect(
+            (await library.savedPlaces()).single.openedFrom?.ordinal,
+            ordinal,
+          );
+          await library.remove(_one);
+          await library.add(_course(_one));
+          expect((await library.savedPlaces()).single.openedFrom, isNull);
+        },
+      );
+    }
 
     for (final staleVersion in [1, 3]) {
       test(

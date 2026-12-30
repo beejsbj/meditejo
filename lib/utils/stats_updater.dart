@@ -173,15 +173,17 @@ Future<bool> _handleStats(
   LibraryDatabase? library,
 ) async {
   try {
-    final receipt = PlaylistReceipt.decode(payload[TypeConstants.trackIdKey]);
-    if (receipt != null) {
-      payload = {...payload, TypeConstants.trackIdKey: receipt.row.trackId};
+    final target = payload[TypeConstants.trackIdKey];
+    final receipt = PlaylistReceipt.decode(target);
+    final track = receipt?.row.trackId ?? PlaylistReceipt.creditTrack(target);
+    if (track != null) {
+      payload = {...payload, TypeConstants.trackIdKey: track};
     }
     statsManager ??= StatsManager();
     await statsManager.initialize();
 
     var newAudioCompleted = LocalAudioCompleted(
-      playlistTarget: receipt?.encode(),
+      playlistTarget: track == null ? null : target as String,
       id: payload[TypeConstants.trackIdKey],
       timestamp: payload[TypeConstants.timestampIdKey],
     );
@@ -201,8 +203,8 @@ Future<bool> _handleStats(
       kind: label.kind,
       courseId: label.courseId,
       courseTitle: label.courseTitle,
-      checkTrack: receipt == null || receipt.row.ordinal == 0,
-      matchLegacyHistory: receipt == null,
+      checkTrack: track == null || receipt?.row.ordinal == 0,
+      matchLegacyHistory: track == null,
     );
 
     // ACK only after both idempotent writes. A cold callback before the
@@ -298,13 +300,15 @@ Future<bool> _handleRepeatPlaythrough(
   try {
     statsManager ??= StatsManager();
     await statsManager.initialize();
-    final receipt = PlaylistReceipt.decode(payload[TypeConstants.trackIdKey]);
-    if (receipt != null) {
-      payload = {...payload, TypeConstants.trackIdKey: receipt.row.trackId};
+    final target = payload[TypeConstants.trackIdKey];
+    final receipt = PlaylistReceipt.decode(target);
+    final track = receipt?.row.trackId ?? PlaylistReceipt.creditTrack(target);
+    if (track != null) {
+      payload = {...payload, TypeConstants.trackIdKey: track};
     }
     await statsManager.addRepeatListeningTime(
       payload[TypeConstants.durationIdKey] as int,
-      playlistTarget: receipt?.encode(),
+      playlistTarget: track == null ? null : target as String,
       realDuration: _realDurationOf(payload),
       completionId: completionId,
       trackId: payload[TypeConstants.trackIdKey] as String?,
