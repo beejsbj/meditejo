@@ -2,6 +2,7 @@ import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/services/audio/native_cue_controller.dart';
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' show max;
 import 'package:flutter/foundation.dart' show protected, visibleForTesting;
 import '../../services/audio/ios_recording_source.dart';
 import '../../services/audio/ios_session_bells.dart';
@@ -354,6 +355,31 @@ class IosAudioHandler extends BaseAudioHandler {
   final _trackStateSubject = BehaviorSubject<Track>();
   String? _sourceId;
   Track? _startedRecording;
+  bool _voiceRequested = false;
+  bool _resumePending = false;
+  int? _seekBeforeStart;
+  void Function(Track track, int positionMs)? _onRestart;
+
+  // Either the notification or the stop reply may arrive first. Only a
+  // matching AVPlayer sample proves playback, never just_audio's projected
+  // progress while it is still requesting activation.
+  void _recordingStarted(Map<Object?, Object?> start) {
+    if (!_voiceRequested ||
+        _sourceId == null ||
+        start['sourceId'] != _sourceId ||
+        _startedRecording != null) {
+      return;
+    }
+    final track = trackState;
+    _startedRecording = track;
+    final seek = _seekBeforeStart;
+    // A successful seek and pause can already be newer than the receipt.
+    // A stale zero from the transport must not replace either one.
+    final position = seek == null
+        ? start['positionMs'] as int
+        : max(seek, _player.position.inMilliseconds);
+    _onRestart?.call(track, position);
+  }
 
   Track get trackState => _trackStateSubject.value;
 
@@ -591,8 +617,19 @@ class IosAudioHandler extends BaseAudioHandler {
   }
 
   @override
-  Future<void> seek(Duration position) {
-    return _player.seek(position);
+  Future<void> seek(Duration position) async {
+    final generation = _cueGeneration;
+    await _player.seek(position);
+    if (generation != _cueGeneration) return;
+    // just_audio's Darwin bridge also completes a cancelled seek normally.
+    // Fail visibly if the paused player stayed at the opening.
+    if (_resumePending &&
+        (_player.position - position).abs() > const Duration(seconds: 1)) {
+      throw StateError('iOS could not seek to the saved position');
+    }
+    if (_voiceRequested && _startedRecording == null) {
+      _seekBeforeStart = position.inMilliseconds;
+    }
   }
 
   @override
@@ -620,6 +657,8 @@ class IosAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> play() async {
+    // A lock-screen command must not start a pending or failed Resume.
+    if (_resumePending) return;
     _cancelPauseDeactivationTimer();
     if (_nativeCues && (_nativeCountdown || _nativeExtending)) {
       _nativeHoldPaused = false;
@@ -649,6 +688,7 @@ class IosAudioHandler extends BaseAudioHandler {
         return;
       }
     }
+    _voiceRequested = true;
     unawaited(_player.play());
     // Bells follow _player on their own; resume the ambient sound if any.
     if (iosAmbientActive) unawaited(iosBackgroundPlayer.play());
@@ -675,16 +715,19 @@ class IosAudioHandler extends BaseAudioHandler {
   Future<void> stop() async {
     _cancelPauseDeactivationTimer();
     _nativeTailRelease?.cancel();
-    if (_nativeCues) await NativeCueController.stop();
+    final stopCues = _nativeCues;
     _nativeCues = false;
     _cueGeneration++;
     _nativeCountdown = false;
     _nativeExtending = false;
-    await sessionBells.disable();
-    // Await the players so their audio I/O has actually stopped before we
-    // deactivate; iOS rejects deactivation while the shared session is busy.
-    await _player.stop();
-    await iosBackgroundPlayer.pause();
+    // A missing cue reply must not leave the recording playing.
+    await Future.wait<void>([
+      if (stopCues)
+        NativeCueController.stop(onRecordingStart: _recordingStarted),
+      sessionBells.disable(),
+      _player.stop(),
+      iosBackgroundPlayer.pause(),
+    ]);
     unawaited(super.stop());
     await _deactivateSession();
   }
@@ -736,6 +779,13 @@ class IosAudioHandler extends BaseAudioHandler {
     _cueGeneration++;
     _nativeCues = usesNativeCues;
     if (!_nativeCues) return;
+    if (request.restart && _sourceId == null) {
+      throw StateError('Cannot identify the iOS recording for Restart');
+    }
+    _resumePending = false;
+    _onRestart = request.restart ? onRestart : null;
+    _voiceRequested = false;
+    _seekBeforeStart = null;
     _nativeTailRelease?.cancel();
     _nativeNeedsBegin = true;
     _nativeCountdown = false;
@@ -753,23 +803,10 @@ class IosAudioHandler extends BaseAudioHandler {
     NativeCueController.channel.setMethodCallHandler((call) async {
       if (!_nativeCues) return;
       if (call.method == 'recordingStarted') {
-        // just_audio can report ready, playing and even advancing positions
-        // before session activation. Only AVPlayer can confirm the start.
-        final start = call.arguments as Map;
-        if (_sourceId == null ||
-            start['sourceId'] != _sourceId ||
-            _startedRecording != null ||
-            _nativeNeedsBegin ||
-            nativeHold) {
-          return;
-        }
-        final track = trackState;
-        _startedRecording = track;
-        // This is a historical start, possibly delivered after pause or seek.
-        // It must never move the live playhead, especially on ordinary Resume.
-        if (request.restart) onRestart?.call(track, start['positionMs'] as int);
+        _recordingStarted(call.arguments as Map<Object?, Object?>);
       } else if (call.method == 'countdownFinished') {
         _nativeCountdown = false;
+        _voiceRequested = true;
         unawaited(_player.play());
         if (iosAmbientActive) unawaited(iosBackgroundPlayer.play());
       } else if (call.method == 'sessionEnded') {
@@ -932,6 +969,7 @@ class IosAudioHandler extends BaseAudioHandler {
     PlaybackRequest request,
     Track trackData,
   ) async {
+    _resumePending = usesNativeCues && request.startPositionMs > 0;
     await ensureInitialized();
     // just_audio stays "playing" after a completion; the next source would
     // start on load, under the countdown. play() decides when it starts.
@@ -963,6 +1001,9 @@ class IosAudioHandler extends BaseAudioHandler {
 
     _sourceId = source.id;
     _startedRecording = null;
+    _voiceRequested = false;
+    _seekBeforeStart = null;
+    _onRestart = null;
     _trackStateSubject.add(trackData);
   }
 }

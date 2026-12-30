@@ -234,6 +234,27 @@ void main() {
       );
     });
 
+    test('Resume waits for a real start after the seek', () async {
+      const resume = PlaybackPositionSession(
+        id: 2,
+        trackId: 'lib-track-1',
+        fileId: 'file1',
+        restart: false,
+        resume: true,
+      );
+      final before = store.positionsRevision.value;
+      await report(754000, session: resume, recording: false);
+      await report(0, session: resume, recording: false);
+      await report(0, session: resume, recording: false, playing: false);
+      expect(await position(), 754000);
+      expect(store.positionsRevision.value, before);
+
+      await report(754350, session: resume);
+      await report(755000, session: resume, playing: false);
+      await tracker.onStop(resume);
+      expect(await position(), 755000);
+    });
+
     test(
       'preserves 12:34 through preparation, countdown and cancellation',
       () async {

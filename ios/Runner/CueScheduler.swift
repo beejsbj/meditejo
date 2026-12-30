@@ -900,6 +900,29 @@ final class CueScheduler {
 
 // MARK: - Channel
 
+/// AVPlayer can report a start before the main queue delivers it to Dart.
+/// Each observation belongs to just one source, even across a same-file retry.
+final class RecordingStartReceipt {
+    private let sourceId: String
+    private let lock = NSLock()
+    private var positionMs: Int?
+
+    init(sourceId: String) { self.sourceId = sourceId }
+
+    func observe(_ position: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        if positionMs == nil { positionMs = position }
+    }
+
+    var sample: [String: Any]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let positionMs else { return nil }
+        return ["sourceId": sourceId, "positionMs": positionMs]
+    }
+}
+
 /// `meditejo/cues` on iOS. Same methods as Android, plus the ones just_audio
 /// needs: `begin` (run the countdown), `transport` (report the voice) and
 /// `voiceEnded`. Reports `countdownFinished`, `recordingStarted` and `sessionEnded`.
@@ -910,13 +933,17 @@ final class CueChannel {
     private let channel: FlutterMethodChannel
     private let scheduler = CueScheduler()
     private var recordingStart: AnyCancellable?
+    private var recordingReceipt: RecordingStartReceipt?
 
     // A rate change identifies the player, but it can still be buffering.
     // Observe its current and subsequent states, checking the exact loaded
     // item again after any wait. The ambient player has its own source ID.
     private func watchRecording(_ sourceId: String?) {
         recordingStart = nil
+        recordingReceipt = nil
         guard let sourceId else { return }
+        let receipt = RecordingStartReceipt(sourceId: sourceId)
+        recordingReceipt = receipt
         recordingStart = NotificationCenter.default.publisher(for: AVPlayer.rateDidChangeNotification)
             .compactMap { $0.object as? AVPlayer }
             .filter { ($0.currentItem as? IndexedPlayerItem)?.audioSource?.sourceId == sourceId }
@@ -926,16 +953,17 @@ final class CueChannel {
                           let item = player.currentItem as? IndexedPlayerItem,
                           item.audioSource?.sourceId == sourceId else { return nil }
                     let seconds = item.currentTime().seconds
-                    return seconds.isFinite ? Int(seconds * 1000) : nil
+                    guard seconds.isFinite else { return nil }
+                    let position = Int(seconds * 1000)
+                    receipt.observe(position)
+                    return position
                 }
             }
             .switchToLatest()
             .first()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] positionMs in
-                self?.channel.invokeMethod("recordingStarted", arguments: [
-                    "sourceId": sourceId, "positionMs": positionMs,
-                ])
+            .sink { [weak self] _ in
+                self?.channel.invokeMethod("recordingStarted", arguments: receipt.sample)
             }
     }
 
@@ -1044,9 +1072,11 @@ final class CueChannel {
             result(nil)
         case "stop":
             recordingStart = nil
+            let start = recordingReceipt?.sample
+            recordingReceipt = nil
             persistListening(force: true)
             scheduler.stop()
-            result(nil)
+            result(start)
         case "state":
             var s = scheduler.state()
             s["heardMs"] = Int(listening.heardMs)

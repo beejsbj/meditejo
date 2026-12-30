@@ -4,6 +4,19 @@ import XCTest
 /// Same cases as CueMathTest.kt: the two platforms must agree.
 class CueSchedulerTests: XCTestCase {
 
+    func testStopCanReadAnObservedStartBeforeDelivery() {
+        let first = RecordingStartReceipt(sourceId: "voice-1")
+        XCTAssertNil(first.sample)
+        first.observe(350)
+        first.observe(400)
+        XCTAssertEqual(first.sample?["sourceId"] as? String, "voice-1")
+        XCTAssertEqual(first.sample?["positionMs"] as? Int, 350)
+        let retry = RecordingStartReceipt(sourceId: "voice-2")
+        XCTAssertNil(retry.sample)
+        retry.observe(0)
+        XCTAssertEqual(retry.sample?["positionMs"] as? Int, 0)
+    }
+
     func testConstantBpmBeatsAreEvenlySpaced() {
         for n in 0...20 {
             XCTAssertEqual(CueMath.beatTime(Int64(n), start: 60, end: 60, rampMinutes: 0), Double(n) * 1000, accuracy: 0.001)

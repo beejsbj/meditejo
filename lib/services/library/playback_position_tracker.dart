@@ -7,12 +7,14 @@ class PlaybackPositionSession {
     required this.trackId,
     required this.fileId,
     required this.restart,
+    this.resume = false,
   });
 
   final int id;
   final String trackId;
   final String fileId;
   final bool restart;
+  final bool resume;
 }
 
 /// Remembers where the user is in a session, so it can be resumed, and brings
@@ -41,7 +43,7 @@ class PlaybackPositionTracker {
   static bool _neverIgnore(String _) => false;
 
   int? _sessionId;
-  var _waitingForRestart = false;
+  var _waitingForRecording = false;
   var _lastSavedMs = 0;
   var _wasPlaying = false;
   var _touched = false;
@@ -140,21 +142,28 @@ class PlaybackPositionTracker {
   }) async {
     if (session.id != _sessionId) {
       _sessionId = session.id;
-      _waitingForRestart = session.restart;
+      _waitingForRecording = session.restart || session.resume;
       _lastSavedMs = 0;
       _wasPlaying = false;
       _touched = false;
     }
 
-    if (_waitingForRestart) {
-      // Both engines also report the countdown as playing. A countdown,
-      // pause, failed preparation or old completion keeps the existing mark.
+    if (_waitingForRecording) {
+      // A countdown or a successful Resume seek does not prove that the
+      // recording started. A denied activation can still land back at zero.
       if (!isPlaying || !isRecordingPlaying || isCompleted) return;
-      // In the opening seconds savePosition clears the prior place. If the
-      // first state arrived later, keep the progress it already contains.
-      await store.savePosition(trackId, positionMs, durationMs, fileId: fileId);
-      _lastSavedMs = positionMs;
-      _waitingForRestart = false;
+      if (session.restart) {
+        // In the opening seconds savePosition clears the prior place. If the
+        // first state arrived later, keep the progress it already contains.
+        await store.savePosition(
+          trackId,
+          positionMs,
+          durationMs,
+          fileId: fileId,
+        );
+        _lastSavedMs = positionMs;
+      }
+      _waitingForRecording = false;
     }
 
     if (historicalStart) return;

@@ -39,6 +39,7 @@ class _Engine extends IosAudioHandler {
 
   @override
   Future<void> seek(Duration position) {
+    order.add('seek:${position.inMilliseconds}');
     seeking.complete();
     return finishSeek.future;
   }
@@ -213,6 +214,43 @@ void main() {
     await c.read(playerProvider.notifier).play(_talk);
     expect(engine.order, ['url', 'play']);
     expect(c.read(playerProvider), _talk);
+  });
+
+  test('Resume seeks before playing and publishing progress', () async {
+    final c = await container({});
+    final player = c.read(playerProvider.notifier);
+    final playing = player.play(_talk.copyWith(startPositionMs: 754000));
+    await engine.seeking.future;
+    expect(player.positionSession, isNull);
+    expect(engine.order, ['speed', 'url', 'seek:754000']);
+    engine.finishSeek.complete();
+    await playing;
+    expect(engine.order.last, 'play');
+    expect(player.positionSession!.id, engine.playbackId);
+  });
+
+  test('Close during Resume cancels playback and suppresses ticks', () async {
+    final c = await container({});
+    final player = c.read(playerProvider.notifier);
+    final playing = player.play(_talk.copyWith(startPositionMs: 754000));
+    await engine.seeking.future;
+    expect(player.positionSession, isNull);
+    player.stop();
+    engine.finishSeek.complete();
+    await playing;
+    expect(player.positionSession, isNull);
+    expect(engine.order, isNot(contains('play')));
+  });
+
+  test('a failed Resume seek cannot silently play from zero', () async {
+    final c = await container({});
+    final player = c.read(playerProvider.notifier);
+    final playing = player.play(_talk.copyWith(startPositionMs: 754000));
+    await engine.seeking.future;
+    engine.finishSeek.completeError(StateError('seek failed'));
+    await expectLater(playing, throwsStateError);
+    expect(player.positionSession, isNull);
+    expect(engine.order, isNot(contains('play')));
   });
 
   test('a superseded Resume seek cannot replace a pending Restart', () async {

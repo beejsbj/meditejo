@@ -60,12 +60,6 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     ref.read(audioStateProvider.notifier).resetState();
     await _playTrack(request, generation);
     if (generation != _generation) return;
-    // Resuming: the player is already preparing the file, and a seek issued
-    // now is applied as soon as it is ready.
-    if (request.startPositionMs > 0) {
-      await seekToPosition(request.startPositionMs);
-      if (generation != _generation) return;
-    }
     state = request;
   }
 
@@ -77,6 +71,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   /// Compares the whole request (not just trackId) so switching voice or
   /// duration on the same track still updates the pending file.
   void prepare(PlaybackRequest request) {
+    _closingRestart = null;
     if (state == request) return;
     state = request;
   }
@@ -182,6 +177,9 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   // afresh for each provider and invalidate it on stop or replacement.
   final _positionEpoch = DateTime.now().microsecondsSinceEpoch;
   PlaybackPositionSession? _positionSession;
+  // Stop retires live ticks immediately, but its reply may carry the first
+  // matching native sample. A replacement retires this permission too.
+  PlaybackPositionSession? _closingRestart;
   PlaybackPositionSession? get positionSession =>
       _positionSession?.id == _positionEpoch + _generation
       ? _positionSession
@@ -193,10 +191,14 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
       trackId: request.trackId,
       fileId: request.fileId,
       restart: request.restart,
+      resume: request.startPositionMs > 0,
     );
-    _positionSession = session;
+    _closingRestart = null;
+    // A tick from the opening seconds cannot replace Resume before its seek.
+    _positionSession = request.startPositionMs > 0 ? null : session;
     try {
       await _loadTrack(request, generation, session.id);
+      if (generation == _generation) _positionSession = session;
     } catch (_) {
       if (identical(_positionSession, session)) _positionSession = null;
       rethrow;
@@ -308,6 +310,15 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
       await NativeCueController.configure(_cues!, request, holds: holds);
       if (generation != _generation) return;
       await _playAudioWithRetry(url, trackData, generation);
+      if (generation != _generation) return;
+      if (request.startPositionMs > 0) {
+        try {
+          await seekToPosition(request.startPositionMs);
+        } catch (_) {
+          if (generation == _generation) stop();
+          rethrow;
+        }
+      }
     } else {
       AppLogger.d('PLAYER', 'On iOS - setting up audio');
       // NOTE: errors here intentionally propagate (see comment above for the
@@ -320,6 +331,11 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
       await iosAudioHandler.setUrl(downloadPath, request, trackData);
       if (generation != _generation) return;
       AppLogger.d('PLAYER', 'iOS setUrl succeeded');
+      // Seek while paused, before either the countdown or the voice starts.
+      if (request.startPositionMs > 0) {
+        await seekToPosition(request.startPositionMs);
+        if (generation != _generation) return;
+      }
       await iosAudioHandler.configureCues(
         _cues!,
         request,
@@ -334,13 +350,14 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   // Queue the native sample immediately. By delivery the current transport
   // can already be paused or buffering, or this attempt can have retired.
   void _recordRestart(pigeon.Track track, int positionMs) {
-    final session = positionSession;
+    final session = positionSession ?? _closingRestart;
     if (!ref.mounted ||
         session == null ||
         !session.restart ||
         session.id != track.playbackId) {
       return;
     }
+    _closingRestart = null;
     final tracker = ref.read(playbackPositionTrackerProvider);
     unawaited(
       tracker.onState(
@@ -455,11 +472,10 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   }
 
   void stop() {
+    _closingRestart ??= positionSession;
     _generation++;
-    if (Platform.isAndroid || Platform.isIOS) {
-      NativeCueController.stop();
-    }
     if (Platform.isAndroid) {
+      NativeCueController.stop();
       _api.stopAudio();
     } else {
       iosAudioHandler.stop();

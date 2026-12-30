@@ -673,6 +673,113 @@ void main() {
     expect(tag.id, loaded);
   });
 
+  test('a cancelled native Resume seek cannot play from zero', () async {
+    _mockSwift();
+    final player = _Streams().player();
+    final handler = _NativeHandler(player);
+    const path = '/documents/file.mp3';
+    const target = Duration(seconds: 754);
+    when(
+      () => player.setFilePath(path, tag: any(named: 'tag')),
+    ).thenAnswer((_) async => const Duration(hours: 1));
+    when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
+    when(() => player.seek(target)).thenAnswer((_) async {});
+    when(() => player.position).thenReturn(Duration.zero);
+    final request = _guided.copyWith(startPositionMs: 754000);
+    await handler.setUrl(
+      path,
+      request,
+      pigeon.Track(
+        id: request.trackId,
+        fileId: request.fileId,
+        title: request.title,
+        description: '',
+        imageUrl: '',
+      ),
+    );
+    await expectLater(handler.seek(target), throwsStateError);
+    await handler.play();
+    verifyNever(() => player.play());
+    await expectLater(
+      handler.configureCues(
+        const CueSettings(),
+        _guided.copyWith(restart: true),
+      ),
+      throwsStateError,
+    );
+  });
+
+  for (final countdown in [0, 5]) {
+    for (final delivery in [
+      'early',
+      'late',
+      'stop',
+      'short',
+      'rejected',
+      'stale',
+    ]) {
+      test('Restart, ${countdown}s countdown, $delivery receipt', () async {
+        final start = {'sourceId': 'voice', 'positionMs': 350};
+        _mockSwift({
+          'begin': countdown * 1000,
+          if (delivery != 'rejected')
+            'stop': delivery == 'stale' ? {...start, 'sourceId': 'old'} : start,
+        });
+        final player = _Streams().player();
+        final handler = _NativeHandler(player);
+        const path = '/documents/file.mp3';
+        const seek = Duration(milliseconds: 17500);
+        when(() => player.setFilePath(path, tag: any(named: 'tag'))).thenAnswer(
+          (call) async {
+            (call.namedArguments[#tag] as IosRecordingSource).id = 'voice';
+            return const Duration(hours: 1);
+          },
+        );
+        when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
+        when(() => player.seek(seek)).thenAnswer((_) async {});
+        when(() => player.stop()).thenAnswer((_) async {});
+        when(() => handler.sessionBells.disable()).thenAnswer((_) async {});
+        final request = _guided.copyWith(restart: true);
+        final track = pigeon.Track(
+          id: request.trackId,
+          fileId: request.fileId,
+          title: request.title,
+          description: '',
+          imageUrl: '',
+          playbackId: 42,
+        );
+        final starts = <int>[];
+        await handler.setUrl(path, request, track);
+        await handler.configureCues(
+          CueSettings(countdownSeconds: countdown),
+          request,
+          onRestart: (_, position) => starts.add(position),
+        );
+        await handler.play();
+        if (countdown > 0) {
+          await _fromSwift('recordingStarted', start);
+          expect(starts, isEmpty);
+          await _fromSwift('countdownFinished');
+        }
+        if (delivery == 'early') await _fromSwift('recordingStarted', start);
+        if (delivery != 'short') {
+          await handler.seek(seek);
+          when(() => player.position).thenReturn(seek);
+          await player.pause();
+        }
+        if (delivery == 'late') await _fromSwift('recordingStarted', start);
+        if (delivery == 'stop') expect(starts, isEmpty);
+        await handler.stop();
+        await _fromSwift('recordingStarted', start);
+        expect(starts, switch (delivery) {
+          'early' || 'short' => [350],
+          'late' || 'stop' => [17500],
+          _ => <int>[],
+        });
+      });
+    }
+  }
+
   Future<void> checkRecordingStart(int countdown) async {
     final calls = _mockSwift({'begin': countdown * 1000});
     final streams = _Streams();
