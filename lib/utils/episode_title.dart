@@ -24,7 +24,8 @@ const _weekday =
     r'(?:mon(?:days?)?|tue(?:s(?:days?)?)?|wed(?:s|nesdays?)?|'
     r'thu(?:r(?:s(?:days?)?)?)?|fri(?:days?)?|sat(?:urdays?)?|sun(?:days?)?)\.?';
 
-// Bare hours need a recognized zone so "Monday 1 Rest" stays intact.
+// A trailing word must be a recognized zone. Keep labels such as
+// "Monday 1 Rest" and "Monday 1 PM Talk" intact.
 // Alphabetic tzdata abbreviations (January and July 2026), plus common
 // broadcast labels for regions whose local clocks use numeric offsets.
 const _zone =
@@ -41,13 +42,14 @@ final _schedule = RegExp(
   r'\.?))'
   r'(?:\s*(?:[-–/&,]|to|and)\s*'
   '$_weekday)*'
-  r'\s*(?:at\s+|@\s*|(?=\d{1,2}[:.]\d{2})'
-  r'|(?=(?:0?[1-9]|1[0-2])\s*[ap]\.?m\.?(?:\s*[a-z]{2,4})?\s*$)'
-  r'|(?=\d{1,2}\s*'
-  '(?:$_zone)'
-  r'\s*$))'
-  r'\d{1,2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?'
-  r'(?:\s*[a-z]{2,4})?\s*$',
+  r'\s*(?:(?:at\s+|@\s*)\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]\.?m\.?)?'
+  r'|\d{1,2}[:.]\d{2}(?:\s*[ap]\.?m\.?)?'
+  r'|(?:0?[1-9]|1[0-2])\s*[ap]\.?m\.?'
+  r'|\d{1,2}(?=\s*'
+  '(?:$_zone)))'
+  r'(?:\s*'
+  '(?:$_zone))?'
+  r'\s*$',
   caseSensitive: false,
 );
 
