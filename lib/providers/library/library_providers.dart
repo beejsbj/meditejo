@@ -76,6 +76,16 @@ final Provider<LibSource> libSourceProvider = Provider((ref) {
   final source = LibSource(
     db: ref.watch(libraryDatabaseProvider),
     library: ref.watch(libraryStoreProvider),
+    hasEpisodeDownload: (id, url) async {
+      try {
+        return await ref
+            .read(downloaderRepositoryProvider)
+            .isFileDownloaded(audioFileName(id, id, url));
+      } catch (_) {
+        // Keep the existing filename if download storage is unavailable.
+        return true;
+      }
+    },
     onCourseAvailabilityChanged: (id) {
       // The page that requested removal or import may already have closed.
       if (!ref.mounted) return;

@@ -882,14 +882,15 @@ class ImportService {
   ) async {
     final feed = preview.feed!;
     final wanted = choice.episodeId ?? preview.defaultEpisodeId;
-    if (choice.episodeMatches.isNotEmpty ||
-        preview.episodeIds[wanted]?.deferred == true) {
-      throw const EpisodeDeferred();
-    }
     final picked = feed.episodes.firstWhere(
       (e) => e.guid == wanted,
       orElse: () => feed.episodes.last,
     );
+    if (choice.episodeMatches.isNotEmpty ||
+        preview.episodeIds[picked.guid]?.deferred == true ||
+        feed.episodes.where((e) => e.guid == picked.guid).length != 1) {
+      throw const EpisodeDeferred();
+    }
     // Alone, an episode has no course to take its credit from, so it carries
     // the feed's artwork, author, page and licence itself.
     final episode = ParsedEpisode(

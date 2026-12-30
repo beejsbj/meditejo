@@ -252,6 +252,59 @@ void main() {
     );
   }
 
+  test(
+    'a mixed XML reference and literal byte survive a UTF-8 switch',
+    () async {
+      const xml =
+          '<rss><channel><title>Sits</title><item>'
+          '<guid>&#233;-café</guid><enclosure type="audio/mpeg" url="$media"/>'
+          '</item></channel></rss>';
+      final old = parseFeed(
+        utf8.decode(latin1.encode(xml), allowMalformed: true),
+      ).episodes.single;
+      expect(old.guid, 'é-caf�');
+      final id = await h.lib.storeEpisode(old, feedUrl: feedUrl);
+      final savedRow = await h.db.trackById(id);
+      respond = (_) => xmlResponse(xml.replaceFirst('&#233;', 'é'));
+      final report = await refresher.refreshAll(force: true);
+      expect(
+        (report.failed, report.newEpisodes, report.deferredEpisodes),
+        (0, 0, 1),
+      );
+      expect(await h.db.trackById(libEpisodeId(feedUrl, 'é-café')), isNull);
+      expect(await h.db.trackById(id), savedRow);
+    },
+  );
+
+  test(
+    'two exact UTF-8 IDs refresh independently despite a Latin-1 projection',
+    () async {
+      const guids = ['café', 'cafÃ©'];
+      var revision = 1;
+      respond = (_) => xmlResponse(
+        '<rss><channel><title>Sits</title>'
+        '${guids.map((guid) => '<item><guid>$guid</guid><title>$guid $revision</title>'
+            '<enclosure type="audio/mpeg" url="$media?v=$revision"/></item>').join()}'
+        '</channel></rss>',
+      );
+      expect((await refresher.refreshAll(force: true)).newEpisodes, 2);
+      for (final (i, guid) in guids.indexed) {
+        await h.db.savePosition(libEpisodeId(feedUrl, guid), 42000 + i, 900000);
+      }
+      revision++;
+      final report = await refresher.refreshAll(force: true);
+      expect(
+        (report.failed, report.newEpisodes, report.deferredEpisodes),
+        (0, 0, 0),
+      );
+      for (final (i, guid) in guids.indexed) {
+        final id = libEpisodeId(feedUrl, guid);
+        expect((await h.db.trackById(id))?.title, '$guid 2');
+        expect((await h.db.positionOf(id))?.positionMs, 42000 + i);
+      }
+    },
+  );
+
   test('a new Latin-1 episode starts with its correct ID', () async {
     const text =
         '<?xml version="1.0" encoding="ISO-8859-1"?>'

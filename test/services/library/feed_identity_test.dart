@@ -60,7 +60,12 @@ void main() {
   void start() {
     db = LibraryDatabase(NativeDatabase(File('${dir.path}/library.sqlite')));
     store = LibraryStore(db);
-    source = LibSource(db: db, library: store);
+    source = LibSource(
+      db: db,
+      library: store,
+      hasEpisodeDownload: (id, url) =>
+          File('${dir.path}/${audioFileName(id, id, url)}').exists(),
+    );
     client = ImportHttp(
       client: MockClient((request) async {
         expect(request.url.toString(), url);
@@ -206,6 +211,89 @@ void main() {
       expect((await refresh.refreshAll(force: true)).failed, 0);
       expect((await db.trackById(saved))?.audioUrl, rotated);
       await intact(confirmed: true);
+    },
+  );
+
+  test(
+    'duplicate exact GUIDs cannot overwrite an independent saved talk',
+    () async {
+      body = item('fixed', 'Single talk', original);
+      await refresh.refreshAll(force: true);
+      final old = await db.trackById(id('fixed'));
+      expect(old, isNotNull);
+      body = item('fixed', 'Different talk', rotated) + body + safe;
+      final report = await refresh.refreshAll(force: true);
+      expect(await db.trackById(id('fixed')), old);
+      expect(report.newEpisodes, 1);
+      expect(report.deferredEpisodes, 1);
+    },
+  );
+
+  for (final conflict in ['duplicate feed GUID', 'recreated canonical row']) {
+    test(
+      'a $conflict holds a confirmed match but allows other episodes',
+      () async {
+        body = item('café', 'Seated', rotated);
+        await add(await service.resolve(url), 'café');
+        final matched = await db.trackById(saved);
+        final canonical = id('café');
+        if (conflict == 'duplicate feed GUID') {
+          body = item('café', 'Walking', original) + body;
+        } else {
+          await db.upsertTrack(
+            LibTracksCompanion.insert(
+              id: canonical,
+              guid: const Value('café'),
+              courseId: Value(course),
+              title: 'Separate',
+              audioUrl: original,
+              ordinal: const Value(9),
+              createdAt: DateTime.utc(2026),
+            ),
+          );
+          await db.savePosition(canonical, 1234, 900000);
+        }
+        final separate = await db.trackById(canonical);
+        final resume = await db.positionOf(canonical);
+        body += safe;
+        final view = await service.resolve(url);
+        expect(view.deferredEpisodes, 1);
+        await expectLater(
+          service.add(
+            view,
+            const ImportChoice(
+              kind: LibraryKind.single,
+              group: LibraryGroup.practice,
+              episodeId: 'café',
+            ),
+          ),
+          throwsA(isA<EpisodeDeferred>()),
+        );
+        final report = await refresh.refreshAll(force: true);
+        expect(
+          (report.failed, report.newEpisodes, report.deferredEpisodes),
+          (0, 1, 1),
+        );
+        expect(await db.trackById(saved), matched);
+        expect(await db.trackById(canonical), separate);
+        expect(await db.positionOf(canonical), resume);
+        await intact(confirmed: true);
+      },
+    );
+  }
+
+  test(
+    'a confirmed episode follows format changes without a download',
+    () async {
+      body = item('café', 'Seated', rotated);
+      await add(await service.resolve(url), 'café');
+      await File(
+        '${dir.path}/${audioFileName(saved, saved, rotated)}',
+      ).delete();
+      body = item('café', 'Updated', switched);
+      expect((await refresh.refreshAll(force: true)).failed, 0);
+      expect((await db.trackById(saved))?.audioUrl, switched);
+      expect(await db.positionOf(saved), position);
     },
   );
 

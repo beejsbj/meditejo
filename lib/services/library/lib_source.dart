@@ -33,10 +33,14 @@ class LibSource
     required this.db,
     required this.library,
     this.onCourseAvailabilityChanged,
+    this.hasEpisodeDownload,
   });
 
   final LibraryDatabase db;
   final LibraryStore library;
+
+  /// The app's downloads live outside the library database.
+  final Future<bool> Function(String id, String url)? hasEpisodeDownload;
 
   /// A deleted course, or a newly stored feed whose URL may have been
   /// imported before. Either can change the answer to a cached pack lookup.
@@ -589,7 +593,8 @@ class LibSource
     final keepMedia =
         alias != null &&
         existing != null &&
-        !sameAudioExtension(existing.audioUrl, episode.audioUrl);
+        !sameAudioExtension(existing.audioUrl, episode.audioUrl) &&
+        await hasEpisodeDownload?.call(id, existing.audioUrl) == true;
     await db.upsertTrack(
       LibTracksCompanion.insert(
         id: id,

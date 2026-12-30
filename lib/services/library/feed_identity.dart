@@ -130,8 +130,50 @@ class PendingEpisodes {
     );
   }
 
+  // A pass inspects every playable item before writing any of them.
+  final _seen = <String>{};
+  Map<String, List<String>>? _damaged;
+
+  /// References can preserve any subset of accents while adjacent literal
+  /// bytes turn into U+FFFD. Compare with actual saved spellings, without
+  /// generating the combinations. Index damaged rows once per inspection.
+  Future<Iterable<String>> _mixedReferences(
+    LibraryDatabase db,
+    String feedUrl,
+    String guid,
+  ) async {
+    final text = _unescape(guid);
+    if (_nonAscii.allMatches(text).take(2).length < 2) return const [];
+    String key(String s) => s.replaceAll(_nonAscii, '�');
+    if (_damaged == null) {
+      final rows =
+          await (db.select(db.libTracks)..where(
+                (t) =>
+                    (t.courseId.equals(libCourseIdFor(feedUrl)) |
+                        t.courseId.isNull()) &
+                    (t.guid.contains('�') |
+                        t.guid.upper().contains('%EF%BF%BD')),
+              ))
+              .get();
+      _damaged = {};
+      for (final row in rows) {
+        if (row.id != libEpisodeId(feedUrl, row.guid)) continue;
+        (_damaged![key(_unescape(row.guid))] ??= []).add(row.guid);
+      }
+    }
+    final matches = _damaged![key(text)] ?? const <String>[];
+    return matches.where((candidate) {
+      final old = _unescape(candidate).runes.iterator;
+      for (final c in text.runes) {
+        if (!old.moveNext() || (old.current != c && old.current != 0xfffd)) {
+          return false;
+        }
+      }
+      return !old.moveNext();
+    });
+  }
+
   /// Re-evaluate evidence against the current database before writing.
-  /// The caller checks for an existing, committed alias separately.
   Future<LibTrackRow?> inspect(
     LibraryDatabase db,
     String feedUrl,
@@ -139,15 +181,37 @@ class PendingEpisodes {
     String guid,
     Set<String> candidates,
   ) async {
-    if (candidates.isEmpty) return null;
     final id = libEpisodeId(feedUrl, guid);
-    if (aliases.byId.containsKey(id)) return null;
+    final alias = aliases.byId[id];
+    // A repeated GUID cannot identify a single talk, even on an exact ID.
+    final duplicate = !_seen.add(id);
+    if (duplicate) deferred.add(id);
+    if (alias != null) {
+      // A duplicate or a canonical row recreated by an older build no
+      // longer identifies one confirmed track. Preserve both ranks too.
+      if (duplicate || await db.trackById(id) != null) {
+        deferred.add(id);
+        frozen.add(alias);
+      }
+      return null;
+    }
+    if (candidates.isEmpty) return null;
     final found = <LibTrackRow>[];
-    for (final candidate in candidates) {
+    for (final candidate in {
+      ...candidates,
+      ...await _mixedReferences(db, feedUrl, guid),
+    }) {
       final prior = libEpisodeId(feedUrl, candidate);
       if (aliases.reserved.contains(prior)) continue;
       final row = await db.trackById(prior);
       if (row != null && row.guid == candidate) {
+        // Two exact, undamaged IDs can be distinct even when one is
+        // also the other's speculative Latin-1 spelling.
+        if (!hasReplacement(guid) &&
+            !hasReplacement(candidate) &&
+            (await db.trackById(id))?.guid == guid) {
+          continue;
+        }
         deferred.add(id);
         frozen.add(prior);
         found.add(row);
@@ -189,6 +253,21 @@ class PendingEpisodes {
 bool hasReplacement(String guid) =>
     guid.contains('�') || guid.toUpperCase().contains('%EF%BF%BD');
 
+final _nonAscii = RegExp(r'[^\x00-\x7f]', unicode: true);
+
+String _unescape(String guid) {
+  if (guid.contains('%')) {
+    try {
+      return Uri.decodeFull(guid);
+    } on ArgumentError {
+      // An opaque GUID need not be a well-formed URI.
+    } on FormatException {
+      // Invalid UTF-8 inside an escape.
+    }
+  }
+  return guid;
+}
+
 /// Even if the publisher has already switched to UTF-8, the saved row
 /// could be from a Latin-1 or Windows-1252 window. Use these projections
 /// only to withhold writes, never as proof of identity.
@@ -227,15 +306,8 @@ Set<String> legacyCandidates(String guid) {
   }
 
   project(guid);
-  if (guid.contains('%')) {
-    try {
-      project(Uri.decodeFull(guid), uri: true);
-    } on ArgumentError {
-      // An opaque GUID need not be a well-formed URI.
-    } on FormatException {
-      // Invalid UTF-8 inside an escape.
-    }
-  }
+  final decoded = _unescape(guid);
+  if (decoded != guid) project(decoded, uri: true);
   return result;
 }
 
