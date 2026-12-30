@@ -1,6 +1,8 @@
 import AVFoundation
+import Combine
 import Flutter
 import Foundation
+import just_audio
 
 // The cue system on iOS. It mirrors CueMath.kt / CueEngine.kt on Android; keep
 // the two in step. Playback itself stays with just_audio in Dart, so the
@@ -900,13 +902,43 @@ final class CueScheduler {
 
 /// `meditejo/cues` on iOS. Same methods as Android, plus the ones just_audio
 /// needs: `begin` (run the countdown), `transport` (report the voice) and
-/// `voiceEnded`. Calls back into Dart with `countdownFinished` and `sessionEnded`.
+/// `voiceEnded`. Reports `countdownFinished`, `recordingStarted` and `sessionEnded`.
 final class CueChannel {
     static let name = "meditejo/cues"
     static let listeningPrefix = "meditejo.cue.listening."
 
     private let channel: FlutterMethodChannel
     private let scheduler = CueScheduler()
+    private var recordingStart: AnyCancellable?
+
+    // A rate change identifies the player, but it can still be buffering.
+    // Observe its current and subsequent states, checking the exact loaded
+    // item again after any wait. The ambient player has its own source ID.
+    private func watchRecording(_ sourceId: String?) {
+        recordingStart = nil
+        guard let sourceId else { return }
+        recordingStart = NotificationCenter.default.publisher(for: AVPlayer.rateDidChangeNotification)
+            .compactMap { $0.object as? AVPlayer }
+            .filter { ($0.currentItem as? IndexedPlayerItem)?.audioSource?.sourceId == sourceId }
+            .map { player in
+                player.publisher(for: \.timeControlStatus).compactMap { status -> Int? in
+                    guard status == .playing,
+                          let item = player.currentItem as? IndexedPlayerItem,
+                          item.audioSource?.sourceId == sourceId else { return nil }
+                    let seconds = item.currentTime().seconds
+                    return seconds.isFinite ? Int(seconds * 1000) : nil
+                }
+            }
+            .switchToLatest()
+            .first()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] positionMs in
+                self?.channel.invokeMethod("recordingStarted", arguments: [
+                    "sourceId": sourceId, "positionMs": positionMs,
+                ])
+            }
+    }
+
     private let listening = ListeningTracker()
     private var listeningCompleted = false
     private var listeningKey: String?
@@ -1011,6 +1043,7 @@ final class CueChannel {
             scheduler.setHeld((args["held"] as? Bool) ?? false)
             result(nil)
         case "stop":
+            recordingStart = nil
             persistListening(force: true)
             scheduler.stop()
             result(nil)
@@ -1064,6 +1097,7 @@ final class CueChannel {
             listening.startPass()
             result(heardPass)
         case "resetListening":
+            watchRecording(args["sourceId"] as? String)
             restoreListening(args)
             result(nil)
         default:

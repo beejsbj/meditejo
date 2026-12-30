@@ -35,6 +35,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:medito/src/audio_pigeon.g.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:medito/providers/player/ios_audio_handler.dart';
+import 'package:medito/services/audio/ios_recording_source.dart';
 import 'package:medito/utils/bundled_licenses.dart';
 import 'package:medito/utils/logger.dart';
 import 'package:medito/utils/stats_updater.dart';
@@ -183,6 +184,7 @@ Future<void> initializeAudioService() async {
   if (Platform.isAndroid) {
     setupAudioCallback();
   } else if (Platform.isIOS) {
+    IosRecordingPlatform.register();
     iosAudioHandler = await AudioService.init(
       builder: () => IosAudioHandler(),
       config: const AudioServiceConfig(

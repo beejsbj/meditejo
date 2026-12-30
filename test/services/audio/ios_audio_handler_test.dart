@@ -4,6 +4,8 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
+import 'package:medito/services/audio/ios_recording_source.dart';
 import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/models/player/playback_request.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -635,7 +637,44 @@ void main() {
     },
   );
 
-  test('a new source never inherits a cached playing state on iOS', () async {
+  test('the native load and recording tag share the exact source ID', () async {
+    _messenger.setMockMethodCallHandler(
+      const MethodChannel('com.ryanheise.just_audio.methods'),
+      (_) async => null,
+    );
+    String? loaded;
+    _messenger.setMockMethodCallHandler(
+      const MethodChannel('com.ryanheise.just_audio.methods.voice'),
+      (call) async {
+        final source = (call.arguments as Map)['audioSource'] as Map;
+        loaded = ((source['children'] as List).single as Map)['id'] as String;
+        return {'duration': 1000000};
+      },
+    );
+    final player = await IosRecordingPlatform().init(InitRequest(id: 'voice'));
+    final tag = IosRecordingSource();
+    await player.load(
+      LoadRequest(
+        audioSourceMessage: ConcatenatingAudioSourceMessage(
+          id: '',
+          children: [
+            ProgressiveAudioSourceMessage(
+              id: 'recording-1',
+              uri: 'file:///a.mp3',
+              tag: tag,
+            ),
+          ],
+          useLazyPreparation: true,
+          shuffleOrder: [0],
+        ),
+      ),
+    );
+    expect(loaded, 'recording-1');
+    expect(tag.id, loaded);
+  });
+
+  Future<void> checkRecordingStart(int countdown) async {
+    final calls = _mockSwift({'begin': countdown * 1000});
     final streams = _Streams();
     final player = streams.player();
     const path = '/documents/file.mp3';
@@ -647,9 +686,18 @@ void main() {
     when(() => player.durationStream).thenAnswer((_) => Stream.value(duration));
     when(() => player.playing).thenReturn(true);
     when(() => player.processingState).thenReturn(ProcessingState.ready);
-    when(() => player.setFilePath(path)).thenAnswer((_) async => duration);
+    var loads = 0;
+    final loading = Completer<Duration?>();
+    when(() => player.setFilePath(path, tag: any(named: 'tag'))).thenAnswer((
+      call,
+    ) async {
+      (call.namedArguments[#tag] as IosRecordingSource).id =
+          'source-${++loads}';
+      if (loads == 2) return loading.future;
+      return duration;
+    });
     when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
-    final handler = _Handler(player);
+    final handler = _NativeHandler(player);
     final events = <IosStateData>[];
     final subscription = handler.iosStateStream.listen(events.add);
     addTearDown(subscription.cancel);
@@ -662,15 +710,34 @@ void main() {
       playbackId: id,
     );
 
+    Future<void> started(int id) => _fromSwift('recordingStarted', {
+      'sourceId': 'source-$id',
+      'positionMs': 350,
+    });
+    Future<void> play() async {
+      await handler.configureCues(
+        CueSettings(countdownSeconds: countdown),
+        _guided,
+      );
+      expect((calls.last.arguments as Map)['sourceId'], 'source-$loads');
+      await handler.play();
+      if (countdown > 0) {
+        await started(loads);
+        await _fromSwift('countdownFinished');
+      }
+    }
+
     await handler.setUrl(path, _guided, attempt(1));
+    await play();
     streams.position.add(const Duration(seconds: 754));
     streams.playerState.add(PlayerState(true, ProcessingState.ready));
+    await _settle();
+    expect(events.last.isRecordingPlaying, isFalse);
+    await started(1);
     await _settle();
     expect(events.last.isRecordingPlaying, isTrue);
 
     // Keep the old playing sample cached across a same-file restart.
-    final loading = Completer<Duration?>();
-    when(() => player.setFilePath(path)).thenAnswer((_) => loading.future);
     final replacement = handler.setUrl(path, _guided, attempt(2));
     await _settle();
     streams.position.add(Duration.zero);
@@ -684,11 +751,39 @@ void main() {
     expect(events.last.playerState.playing, isFalse);
     expect(events.last.isRecordingPlaying, isFalse);
 
+    // just_audio publishes playing before activation. Its position can
+    // advance until activation is denied and the ready player pauses.
+    await play();
     streams.playerState.add(PlayerState(true, ProcessingState.ready));
+    await _settle();
+    streams.position.add(const Duration(seconds: 9));
+    await started(1);
+    await _settle();
+    streams.playerState.add(PlayerState(false, ProcessingState.ready));
+    await _settle();
+    expect(events.last.playerState.playing, isFalse);
+    expect(
+      events.where((e) => e.track.playbackId == 2 && e.isRecordingPlaying),
+      isEmpty,
+    );
+
+    streams.playerState.add(PlayerState(true, ProcessingState.ready));
+    await _settle();
+    await started(2);
     await _settle();
     expect(events.last.track.playbackId, 2);
     expect(events.last.isRecordingPlaying, isTrue);
-  });
+    expect(events.last.position.inMilliseconds, 350);
+  }
+
+  test(
+    'a rejected iOS start keeps the recording unconfirmed',
+    () => checkRecordingStart(0),
+  );
+  test(
+    'a rejected iOS start after countdown keeps the recording unconfirmed',
+    () => checkRecordingStart(5),
+  );
 
   test(
     'downloaded audio loads from its filesystem path, not the asset bundle',
@@ -696,7 +791,7 @@ void main() {
       final player = _Player();
       const path = '/documents/my downloads/lib-track-file.mp3';
       when(
-        () => player.setFilePath(path),
+        () => player.setFilePath(path, tag: any(named: 'tag')),
       ).thenAnswer((_) async => const Duration(minutes: 5));
       when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
       when(() => player.pause()).thenAnswer((_) async {});
@@ -724,7 +819,10 @@ void main() {
 
       // Paused first: a previous session left just_audio "playing", and the
       // new source must not start under a countdown.
-      verifyInOrder([() => player.pause(), () => player.setFilePath(path)]);
+      verifyInOrder([
+        () => player.pause(),
+        () => player.setFilePath(path, tag: any(named: 'tag')),
+      ]);
       verifyNever(() => player.setAsset(any()));
       expect(handler.trackState, same(track));
     },

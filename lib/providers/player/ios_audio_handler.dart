@@ -3,6 +3,7 @@ import 'package:medito/services/audio/native_cue_controller.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show protected, visibleForTesting;
+import '../../services/audio/ios_recording_source.dart';
 import '../../services/audio/ios_session_bells.dart';
 import 'package:medito/models/models.dart' show PlaybackRequest;
 import 'package:medito/providers/background_sounds/background_sounds_notifier.dart';
@@ -351,6 +352,9 @@ class IosAudioHandler extends BaseAudioHandler {
   bool get nativeHold => _nativeCountdown || _nativeExtending;
 
   final _trackStateSubject = BehaviorSubject<Track>();
+  String? _sourceId;
+  Track? _startedRecording;
+  final _recordingStarts = StreamController<Duration>.broadcast();
 
   Track get trackState => _trackStateSubject.value;
 
@@ -418,7 +422,7 @@ class IosAudioHandler extends BaseAudioHandler {
           (state) => (state: state, owner: _trackStateSubject.valueOrNull),
         ),
         _trackStateStream,
-        _player.positionStream,
+        Rx.merge([_player.positionStream, _recordingStarts.stream]),
         _player.bufferedPositionStream,
         _player.durationStream,
         _sessionCompleted.stream,
@@ -446,8 +450,8 @@ class IosAudioHandler extends BaseAudioHandler {
             position,
             bufferedPosition,
             duration ?? Duration.zero,
-            !_nativeCountdown &&
-                !_nativeExtending &&
+            identical(_startedRecording, track) &&
+                !nativeHold &&
                 state.playing &&
                 state.processingState == ProcessingState.ready &&
                 _player.playing &&
@@ -629,7 +633,12 @@ class IosAudioHandler extends BaseAudioHandler {
     }
 
     final session = await AudioSession.instance;
-    await session.setActive(true);
+    if (!await session.setActive(true)) {
+      if (_nativeNeedsBegin) {
+        throw StateError('iOS denied audio session activation');
+      }
+      return;
+    }
 
     if (_nativeCues && _nativeNeedsBegin) {
       _nativeNeedsBegin = false;
@@ -743,7 +752,21 @@ class IosAudioHandler extends BaseAudioHandler {
     _lastExtensionRemainingMs = null;
     NativeCueController.channel.setMethodCallHandler((call) async {
       if (!_nativeCues) return;
-      if (call.method == 'countdownFinished') {
+      if (call.method == 'recordingStarted') {
+        // just_audio can report ready, playing and even advancing positions
+        // before session activation. Only AVPlayer can confirm the start.
+        final start = call.arguments as Map;
+        if (_sourceId == null ||
+            start['sourceId'] != _sourceId ||
+            _nativeNeedsBegin ||
+            nativeHold) {
+          return;
+        }
+        _startedRecording = _trackStateSubject.valueOrNull;
+        _recordingStarts.add(
+          Duration(milliseconds: start['positionMs'] as int),
+        );
+      } else if (call.method == 'countdownFinished') {
         _nativeCountdown = false;
         unawaited(_player.play());
         if (iosAmbientActive) unawaited(iosBackgroundPlayer.play());
@@ -757,6 +780,7 @@ class IosAudioHandler extends BaseAudioHandler {
     });
     await NativeCueController.configure(settings, request);
     await NativeCueController.channel.invokeMethod<void>('resetListening', {
+      'sourceId': _sourceId,
       'trackId': request.trackId,
       'fileId': request.fileId,
     });
@@ -924,16 +948,19 @@ class IosAudioHandler extends BaseAudioHandler {
     final localPath =
         downloadPath ??
         (request.remoteUrl.startsWith('/') ? request.remoteUrl : null);
+    final source = IosRecordingSource();
     if (localPath == null) {
       await _player.setAudioSource(
-        AudioSource.uri(Uri.parse(request.remoteUrl)),
+        AudioSource.uri(Uri.parse(request.remoteUrl), tag: source),
       );
     } else {
-      await _player.setFilePath(localPath);
+      await _player.setFilePath(localPath, tag: source);
     }
 
     await setCustomRepeatMode(_currentRepeatMode);
 
+    _sourceId = source.id;
+    _startedRecording = null;
     _trackStateSubject.add(trackData);
   }
 }
