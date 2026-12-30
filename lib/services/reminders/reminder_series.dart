@@ -61,9 +61,23 @@ class ReminderSeries {
       start.second,
       start.millisecond,
     );
-    return ReminderSeries._(
+    final series = ReminderSeries._(
       anchorPreferringSavedTime(fallback, savedHour, savedMinute),
     );
+    // Tomorrow relative to the start can already be today at the end.
+    // Reuse the local clock search to include a remaining second copy of
+    // a repeated hour. A past first delivery would be rejected by the OS.
+    if (savedHour != null && savedMinute != null) {
+      final end = DateTime.fromMillisecondsSinceEpoch(endMs);
+      if (!series.onDay(1).isAfter(end)) {
+        return ReminderSeries.next(
+          end.add(const Duration(milliseconds: 1)),
+          savedHour,
+          savedMinute,
+        );
+      }
+    }
+    return series;
   }
 
   int get hour => _wallTime.hour;

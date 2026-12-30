@@ -65,6 +65,23 @@ void main() {
     assert(series.onDay(2) == DateTime(2026, 11, 2, 1, 30));
     assert(series.onDay(30) == DateTime(2026, 11, 30, 1, 30));
   }
+  final afterMidnight = ReminderSeries.afterSession(
+    endMs: DateTime(2026, 3, 8, 0, 15).millisecondsSinceEpoch,
+    durationMs: const Duration(minutes: 20).inMilliseconds,
+    savedHour: 0,
+    savedMinute: 5,
+  );
+  assert(afterMidnight.onDay(1) == DateTime(2026, 3, 9, 0, 5));
+  assert(afterMidnight.onDay(30) == DateTime(2026, 4, 7, 0, 5));
+  final overnight = ReminderSeries.afterSession(
+    endMs: utc(5, 45).millisecondsSinceEpoch,
+    durationMs: const Duration(minutes: 110).inMilliseconds,
+    savedHour: 1,
+    savedMinute: 30,
+  );
+  assert(overnight.onDay(1).toUtc() == utc(6, 30));
+  assert(overnight.onDay(2) == DateTime(2026, 11, 2, 1, 30));
+
   final firstCopy = utc(5, 30).toLocal();
   assert(
     ReminderSeries.tomorrow(firstCopy).onDay(1) == DateTime(2026, 11, 2, 1, 30),
