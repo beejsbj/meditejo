@@ -165,7 +165,20 @@ final _sessionWrites = <String, ({Future<bool> done, int started})>{};
 Future<bool> _sessionReady(
   Map<String, dynamic> repeat,
   StatsManager manager,
+  int? firstCreditMs,
 ) async {
+  // New repeats carry the exact first play through a clock correction.
+  // Only pre-upgrade receipts need the event-order fallback below.
+  if (firstCreditMs != null) {
+    final key = jsonEncode([
+      'completion',
+      repeat[TypeConstants.trackIdKey],
+      firstCreditMs,
+    ]);
+    final normal = _sessionWrites[key];
+    if (normal != null) return normal.done;
+    return (await manager.localAllStats).completionReceipts.contains(key);
+  }
   Future<bool>? pending;
   final overlapping = <({Future<bool> done, int started})>[];
   int? latest;
@@ -260,6 +273,7 @@ void _scheduleLatestCompletion(StatsManager manager, String trigger) {
         // Deletion deliberately schedules from now. A duplicate of the
         // deleted receipt cannot replace that series with yesterday's.
         if (!survives || latest == null || duration == null) return;
+        if (latest < (stats.lastSessionDeletionMs ?? 0)) return;
         // A surviving older replay can arrive in the same batch as that
         // tombstone. Do not use it to move the anchor backwards either.
         for (final receipt in receipts) {
@@ -402,6 +416,7 @@ Future<bool> handleRepeatPlaythrough(
   Map<String, dynamic> payload, {
   StatsManager? statsManager,
   bool retainedUntilAcknowledged = false,
+  int? firstCreditMs,
 }) {
   final id = _completionId('repeat', payload);
   return _joinCompletion(id, () async {
@@ -409,7 +424,11 @@ Future<bool> handleRepeatPlaythrough(
     // A fire-and-forget caller must still record its listening credit.
     if (retainedUntilAcknowledged) {
       try {
-        if (!await _sessionReady(payload, statsManager ?? StatsManager())) {
+        if (!await _sessionReady(
+          payload,
+          statsManager ?? StatsManager(),
+          firstCreditMs,
+        )) {
           return false;
         }
       } catch (e) {
@@ -417,7 +436,7 @@ Future<bool> handleRepeatPlaythrough(
         return false;
       }
     }
-    return _handleRepeatPlaythrough(payload, id, statsManager);
+    return _handleRepeatPlaythrough(payload, id, statsManager, firstCreditMs);
   });
 }
 
@@ -425,6 +444,7 @@ Future<bool> _handleRepeatPlaythrough(
   Map<String, dynamic> payload,
   String completionId,
   StatsManager? statsManager,
+  int? firstCreditMs,
 ) async {
   try {
     statsManager ??= StatsManager();
@@ -433,7 +453,8 @@ Future<bool> _handleRepeatPlaythrough(
       payload[TypeConstants.durationIdKey] as int,
       realDuration: _realDurationOf(payload),
       completionId: completionId,
-      repeatEndMs: payload[TypeConstants.timestampIdKey] as int,
+      repeatEndMs:
+          firstCreditMs ?? payload[TypeConstants.timestampIdKey] as int,
       trackId: payload[TypeConstants.trackIdKey] as String?,
     );
     AppLogger.d(

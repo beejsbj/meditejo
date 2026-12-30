@@ -163,6 +163,8 @@ class CompletionData {
   // do not count). Null from a payload saved before it was recorded: the stats
   // then take the recording's length.
   int? realDuration;
+  // A loop belongs to this normal receipt even after a wall-clock change.
+  int? firstCreditMs;
 
   CompletionData({
     required this.trackId,
@@ -172,6 +174,7 @@ class CompletionData {
     required this.timestamp,
     required this.userToken,
     this.realDuration,
+    this.firstCreditMs,
   });
 }
 

@@ -265,9 +265,6 @@ class StatsManager {
           _allStats = _allStats!.copyWith(audioCompleted: rows);
           legacy = -1;
         }
-        // An earlier repeat may have captured the whole aggregate. It
-        // rules out adopting the row, not protecting its prior credit.
-        if (row.initialElapsedMs != null) legacy = -1;
       }
       if (replay && legacy < 0) return;
       if (!replay) {
@@ -408,11 +405,13 @@ class StatsManager {
               9007199254740991,
             );
 
+        final deletedAt = _getCurrentDate().millisecondsSinceEpoch;
         _allStats = _allStats!.copyWith(
+          lastSessionDeletionMs: deletedAt,
           audioCompleted: updatedList,
           totalTimeListened: newTotalTime,
           totalTracksCompleted: newTotalTracks,
-          updated: _getCurrentDate().millisecondsSinceEpoch,
+          updated: deletedAt,
         );
 
         _allStats = calculateStreak(_allStats!);

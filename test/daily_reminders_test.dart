@@ -12,7 +12,8 @@ import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 class _Reminders implements ReminderProvider {
-  late List<ScheduledReminder> items;
+  List<ScheduledReminder> items = [];
+  final issued = <int>[];
   int cancellations = 0;
   int schedules = 0;
   Completer<void>? entered;
@@ -28,11 +29,15 @@ class _Reminders implements ReminderProvider {
   }
 
   @override
-  Future<void> scheduleReminderSeries(List<ScheduledReminder> items) async {
-    schedules++;
-    entered?.complete();
-    await resume?.future;
-    this.items = items;
+  Future<void> scheduleReminder(ScheduledReminder item) async {
+    issued.add(item.id);
+    if (item.id == reminderSeriesBaseId) {
+      schedules++;
+      entered?.complete();
+      await resume?.future;
+    }
+    items.removeWhere((old) => old.id == item.id);
+    items.add(item);
   }
 
   @override
@@ -121,6 +126,7 @@ void main() {
       'an interrupted refresh leaves the 16 prior IDs in place and disable wins',
       () async {
         await service.enable();
+        reminders.issued.clear();
         final before = [...reminders.items];
         expect(before, hasLength(16));
         reminders.entered = Completer<void>();
@@ -151,6 +157,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(reminders.items, isEmpty);
         expect(reminders.cancellations, 3);
+        expect(reminders.issued, [reminderSeriesBaseId]);
       },
     );
 

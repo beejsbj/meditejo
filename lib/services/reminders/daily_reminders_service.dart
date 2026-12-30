@@ -16,6 +16,8 @@ export 'reminder_series.dart' show anchorPreferringSavedTime;
 
 // Settings and completion refreshes write the same notification IDs.
 // Keep platform operations ordered across service instances.
+// Stop an old loop even if a rapid re-enable restores the same preference.
+int _generation = 0;
 Future<void>? _writes;
 Future<void> _writeReminders(Future<void> Function() action) async {
   final previous = _writes;
@@ -90,10 +92,11 @@ class DailyRemindersService {
   }
 
   Future<void> disable() async {
+    _generation++;
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, false);
     Future<void> cancel() async {
-      await reminders.cancelDailyNotification();
       await reminders.cancelReminderSeries();
+      await reminders.cancelDailyNotification();
     }
 
     if (_writes == null) return _writeReminders(cancel);
@@ -138,8 +141,9 @@ class DailyRemindersScheduler {
     bool refresh = false,
     AppLocalizations? l10n,
   }) async {
+    final generation = _generation;
     final localizations = l10n ?? _getFallbackLocalizations();
-    final items = <_SeriesItem>[];
+    final items = <ScheduledReminder>[];
 
     var streakCount = '1';
     var consistencyPercentage = '0';
@@ -167,9 +171,9 @@ class DailyRemindersScheduler {
         consistencyPercentage: consistencyPercentage,
       );
       items.add(
-        _SeriesItem(
+        ScheduledReminder(
           id: reminderSeriesBaseId + i,
-          when: tzWhen,
+          scheduledDate: tzWhen,
           title: copy.$1,
           body: copy.$2,
           payload: '{}',
@@ -186,9 +190,9 @@ class DailyRemindersScheduler {
       consistencyPercentage: consistencyPercentage,
     );
     items.add(
-      _SeriesItem(
+      ScheduledReminder(
         id: reminderSeriesBaseId + reminderSeriesCount,
-        when: day30TzWhen,
+        scheduledDate: day30TzWhen,
         title: day30Copy.$1,
         body: day30Copy.$2,
         payload: '{}',
@@ -200,15 +204,19 @@ class DailyRemindersScheduler {
       'Scheduling daily reminder series from anchor: ${series.onDay(1)}',
     );
 
-    await _writeReminders(() => _replaceSeries(items, series, refresh));
+    await _writeReminders(
+      () => _replaceSeries(items, series, refresh, generation),
+    );
   }
 
   Future<void> _replaceSeries(
-    List<_SeriesItem> items,
+    List<ScheduledReminder> items,
     ReminderSeries series,
     bool refresh,
+    int generation,
   ) async {
-    if (prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
+    if (generation != _generation ||
+        prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
             false ||
         prefs.getInt(SharedPreferenceConstants.savedHours) != series.hour ||
         prefs.getInt(SharedPreferenceConstants.savedMinutes) != series.minute) {
@@ -237,30 +245,19 @@ class DailyRemindersScheduler {
       );
     }
 
-    if (prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
-        false) {
-      return;
-    }
-    final scheduledReminders = items
-        .map(
-          (e) => ScheduledReminder(
-            id: e.id,
-            scheduledDate: e.when,
-            title: e.title,
-            body: e.body,
-            payload: e.payload,
-          ),
-        )
-        .toList();
-
-    try {
-      await reminders.scheduleReminderSeries(scheduledReminders);
-      AppLogger.d(
-        'REMINDER',
-        'Successfully scheduled ${items.length} daily reminders',
-      );
-    } catch (e, s) {
-      AppLogger.e('REMINDER', 'Error scheduling daily reminder series: $e', s);
+    // The plugin schedules one ID per call. On disable, return straight
+    // to the queued cancellation after the outstanding call settles.
+    for (final item in items) {
+      if (generation != _generation ||
+          prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
+              false) {
+        return;
+      }
+      try {
+        await reminders.scheduleReminder(item);
+      } catch (e, s) {
+        AppLogger.e('REMINDER', 'Error scheduling reminder ${item.id}: $e', s);
+      }
     }
   }
 
@@ -365,20 +362,4 @@ class DailyRemindersScheduler {
     // want to store the user's language preference and load accordingly
     return AppLocalizationsEn();
   }
-}
-
-class _SeriesItem {
-  final int id;
-  final tz.TZDateTime when;
-  final String title;
-  final String body;
-  final String payload;
-
-  _SeriesItem({
-    required this.id,
-    required this.when,
-    required this.title,
-    required this.body,
-    required this.payload,
-  });
 }

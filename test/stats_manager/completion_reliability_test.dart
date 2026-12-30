@@ -426,6 +426,91 @@ void main() {
     );
   }
 
+  test(
+    'deleting an older play keeps tomorrow’s reminder on cold replay',
+    () async {
+      await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+      final older = DateTime(2026, 10, 14, 9).millisecondsSinceEpoch;
+      final later = DateTime(2026, 10, 14, 12).millisecondsSinceEpoch;
+      final anchors = <int>[];
+      reminderReschedulerOverride =
+          ({required int endMs, required int durationMs}) async {
+            anchors.add(endMs);
+          };
+      addTearDown(() => reminderReschedulerOverride = null);
+      expect(await handleStats(payload(end: older)), isTrue);
+      expect(await handleStats(payload(end: later)), isTrue);
+      await pendingCompletionReminders;
+      final removed = (await manager.localAllStats).audioCompleted!.first;
+      expect(await deleteSession(session: removed), isTrue);
+      final afterDelete = [...anchors];
+      expect(afterDelete.last, isNot(later));
+      await restart();
+      expect(await handleStats(payload(end: later)), isTrue);
+      await pendingCompletionReminders;
+      expect(anchors, afterDelete);
+      final next = now.millisecondsSinceEpoch + 600000;
+      expect(await handleStats(payload(end: next)), isTrue);
+      await pendingCompletionReminders;
+      expect(anchors.last, next);
+    },
+  );
+
+  for (final hour in [0, 12]) {
+    test('a repeat before a receipt-less normal replay at $hour:05', () async {
+      final end = DateTime(2026, 10, 15, hour, 5).millisecondsSinceEpoch;
+      await manager.addAudioCompleted(
+        LocalAudioCompleted(id: 'new', timestamp: end),
+        600000,
+      );
+      expect((await manager.localAllStats).completionReceipts, isEmpty);
+      expect(
+        await handleRepeatPlaythrough(
+          payload(end: end + 600000),
+          retainedUntilAcknowledged: true,
+        ),
+        isTrue,
+      );
+      await restart();
+      expect(await handleStats(payload(end: end)), isTrue);
+      await restart();
+      expect(await handleStats(payload(end: end)), isTrue);
+      final stats = await manager.localAllStats;
+      expect(stats.totalTracksCompleted, 1);
+      expect(stats.audioCompleted!.single.durationMs, 1200000);
+      expect(stats.totalTimeListened, 1200000);
+      expect(stats.completionReceipts, hasLength(2));
+    });
+  }
+
+  test(
+    'a retained repeat follows its normal receipt after a clock rollback',
+    () async {
+      final first = now.millisecondsSinceEpoch;
+      final repeat = first - 3000000;
+      Future<bool> sendLoop() => handleRepeatPlaythrough(
+        payload(end: repeat),
+        firstCreditMs: first,
+        retainedUntilAcknowledged: true,
+      );
+      expect(await handleStats(payload(end: first - 3600000)), isTrue);
+      expect(await sendLoop(), isFalse);
+      expect(await handleStats(payload(end: first)), isTrue);
+      await restart();
+      expect(await sendLoop(), isTrue);
+      await restart();
+      expect(await sendLoop(), isTrue);
+      final stats = await manager.localAllStats;
+      expect(stats.totalTimeListened, 1800000);
+      expect(stats.audioCompleted!.map((row) => row.durationMs), [
+        600000,
+        1200000,
+      ]);
+      await manager.removeAudioCompleted(stats.audioCompleted!.last);
+      expect((await manager.localAllStats).totalTimeListened, 600000);
+    },
+  );
+
   test('a deleted replay cannot bring tomorrow’s 20:00 forward', () async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
     final yesterday = now.subtract(const Duration(days: 1));

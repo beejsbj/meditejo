@@ -62,6 +62,7 @@ class IosAudioHandler extends BaseAudioHandler {
   /// Full play-throughs of the current track, counting repeats. The first is
   /// recorded as the session; each later one only adds its listening time.
   int _completedPlaythroughs = 0;
+  int? _firstCreditMs;
 
   /// While the player is paused the audio session is kept active so a quick
   /// resume stays seamless and the lock-screen controls remain. If the pause
@@ -494,7 +495,7 @@ class IosAudioHandler extends BaseAudioHandler {
         TypeConstants.fileIdKey: trackState.fileId,
         TypeConstants.guideIdKey: trackState.artist ?? '',
         TypeConstants.timestampIdKey: DateTime.now().millisecondsSinceEpoch,
-      });
+      }, firstCreditMs: _firstCreditMs);
     } catch (e) {
       AppLogger.e('IOS', 'Error recording repeat play-through: $e');
     }
@@ -526,13 +527,14 @@ class IosAudioHandler extends BaseAudioHandler {
 
   /// Creates a payload map with all track completion data
   Future<Map<String, dynamic>> _createTrackCompletionPayload() async {
+    _firstCreditMs = DateTime.now().millisecondsSinceEpoch;
     return {
       TypeConstants.trackIdKey: trackState.id,
       TypeConstants.durationIdKey: duration?.inMilliseconds ?? 0,
       TypeConstants.realDurationIdKey: completionRealDurationMs,
       TypeConstants.fileIdKey: trackState.fileId,
       TypeConstants.guideIdKey: trackState.artist ?? '',
-      TypeConstants.timestampIdKey: DateTime.now().millisecondsSinceEpoch,
+      TypeConstants.timestampIdKey: _firstCreditMs,
     };
   }
 
@@ -894,6 +896,7 @@ class IosAudioHandler extends BaseAudioHandler {
     _nativeTailRelease?.cancel();
     _hasReplayedOnce = false;
     _completedPlaythroughs = 0;
+    _firstCreditMs = null;
     _playedTime.reset();
     _sessionCompleted.add(false);
     sessionBells.reset();

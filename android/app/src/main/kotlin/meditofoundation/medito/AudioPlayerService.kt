@@ -78,6 +78,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     private val listeningPrefs by lazy { getSharedPreferences("meditejo_cue_listening", MODE_PRIVATE) }
     private var listeningKey: String? = null
     private var lastListeningSaveMs = 0L
+    private var firstCreditMs: Long? = null
     private var completionSent = false
     private val pendingFinish = Runnable { finishPlayback() }
 
@@ -329,7 +330,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 heardPassEnough = listening.completed(currentDurationMs()),
             )
         ) {
-            saveAndSendRepeatPlaythrough(completionData)
+            saveAndSendRepeatPlaythrough(completionData.copy(firstCreditMs = firstCreditMs))
         }
         // Once earned, every pass is judged on its own: the next starts fresh.
         if (completionSent) listening.startPass()
@@ -483,6 +484,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     private fun saveAndSendCompletionData(completionData: CompletionData, finish: Boolean = true) {
         // Persist first: completion is replayed by MainActivity on next launch if
         // the app is killed before Dart records it, so nothing is lost.
+        firstCreditMs = completionData.timestamp
         SharedPreferencesManager.saveCompletionData(this@AudioPlayerService, completionData)
         // Its real time carried the session's silence and countdown: once only.
         if (::cues.isInitialized) cues.markAddedRealCounted()
@@ -1128,6 +1130,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         isCompletionHandled = false
         completedPlaythroughs = 0
         completionSent = false
+        firstCreditMs = null
         completionPlaythroughIndex = 0
         restoreListening(audioData.track.id, audioData.track.fileId)
         sessionBells.disable()
@@ -1838,6 +1841,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     fun resetListening() {
         listening.reset()
         completionSent = false
+        firstCreditMs = null
     }
 
     // ---- Sleep timer (meditejo/cues channel) ---------------------------------

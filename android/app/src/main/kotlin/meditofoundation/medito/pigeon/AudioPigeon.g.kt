@@ -465,7 +465,8 @@ data class CompletionData (
   val guideId: String? = null,
   val timestamp: Long,
   val userToken: String? = null,
-  val realDuration: Long? = null
+  val realDuration: Long? = null,
+  val firstCreditMs: Long? = null
 )
  {
   companion object {
@@ -477,7 +478,8 @@ data class CompletionData (
       val timestamp = pigeonVar_list[4] as Long
       val userToken = pigeonVar_list[5] as String?
       val realDuration = pigeonVar_list[6] as Long?
-      return CompletionData(trackId, duration, fileId, guideId, timestamp, userToken, realDuration)
+      val firstCreditMs = pigeonVar_list[7] as Long?
+      return CompletionData(trackId, duration, fileId, guideId, timestamp, userToken, realDuration, firstCreditMs)
     }
   }
   fun toList(): List<Any?> {
@@ -489,6 +491,7 @@ data class CompletionData (
       timestamp,
       userToken,
       realDuration,
+      firstCreditMs,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -499,7 +502,7 @@ data class CompletionData (
       return true
     }
     val other = other as CompletionData
-    return AudioPigeonPigeonUtils.deepEquals(this.trackId, other.trackId) && AudioPigeonPigeonUtils.deepEquals(this.duration, other.duration) && AudioPigeonPigeonUtils.deepEquals(this.fileId, other.fileId) && AudioPigeonPigeonUtils.deepEquals(this.guideId, other.guideId) && AudioPigeonPigeonUtils.deepEquals(this.timestamp, other.timestamp) && AudioPigeonPigeonUtils.deepEquals(this.userToken, other.userToken) && AudioPigeonPigeonUtils.deepEquals(this.realDuration, other.realDuration)
+    return AudioPigeonPigeonUtils.deepEquals(this.trackId, other.trackId) && AudioPigeonPigeonUtils.deepEquals(this.duration, other.duration) && AudioPigeonPigeonUtils.deepEquals(this.fileId, other.fileId) && AudioPigeonPigeonUtils.deepEquals(this.guideId, other.guideId) && AudioPigeonPigeonUtils.deepEquals(this.timestamp, other.timestamp) && AudioPigeonPigeonUtils.deepEquals(this.userToken, other.userToken) && AudioPigeonPigeonUtils.deepEquals(this.realDuration, other.realDuration) && AudioPigeonPigeonUtils.deepEquals(this.firstCreditMs, other.firstCreditMs)
   }
 
   override fun hashCode(): Int {
@@ -511,6 +514,7 @@ data class CompletionData (
     result = 31 * result + AudioPigeonPigeonUtils.deepHash(this.timestamp)
     result = 31 * result + AudioPigeonPigeonUtils.deepHash(this.userToken)
     result = 31 * result + AudioPigeonPigeonUtils.deepHash(this.realDuration)
+    result = 31 * result + AudioPigeonPigeonUtils.deepHash(this.firstCreditMs)
     return result
   }
 }

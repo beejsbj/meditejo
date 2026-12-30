@@ -57,79 +57,27 @@ class ReminderProvider {
     }
   }
 
-  Future<void> scheduleReminderSeries(List<ScheduledReminder> items) async {
-    await _initFuture;
-    AppLogger.d(
-      'XXXX',
-      'scheduleReminderSeries called with ${items.length} items',
+  // The scheduler already awaited initialization in cancelDailyNotification.
+  // Send immediately in the same turn as its per-ID enabled check.
+  Future<void> scheduleReminder(ScheduledReminder item) {
+    return _flutterLocalNotificationsPlugin.zonedSchedule(
+      id: item.id,
+      title: item.title,
+      body: item.body,
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      scheduledDate: item.scheduledDate,
+      notificationDetails: const NotificationDetails(
+        android: AndroidNotificationDetails(
+          androidNotificationChannelId,
+          androidNotificationChannelName,
+          channelDescription: androidNotificationChannelDescription,
+          icon: androidNotificationIcon,
+          importance: Importance.max,
+          priority: Priority.high,
+        ),
+      ),
+      payload: item.payload,
     );
-    try {
-      for (final item in items) {
-        try {
-          final payload = item.payload;
-          AppLogger.d(
-            'REMINDER',
-            'Scheduling reminder ${item.id} with payload: $payload',
-          );
-          AppLogger.d(
-            'XXXX',
-            'Scheduling reminder ID=${item.id}, scheduledDate=${item.scheduledDate}, payload=$payload, title=${item.title}',
-          );
-          await _flutterLocalNotificationsPlugin.zonedSchedule(
-            id: item.id,
-            title: item.title,
-            body: item.body,
-            androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-            scheduledDate: item.scheduledDate,
-            notificationDetails: const NotificationDetails(
-              android: AndroidNotificationDetails(
-                androidNotificationChannelId,
-                androidNotificationChannelName,
-                channelDescription: androidNotificationChannelDescription,
-                icon: androidNotificationIcon,
-                importance: Importance.max,
-                priority: Priority.high,
-              ),
-            ),
-            payload: payload,
-          );
-          AppLogger.d(
-            'XXXX',
-            'Successfully scheduled reminder ID=${item.id} at ${item.scheduledDate}',
-          );
-        } catch (e, s) {
-          AppLogger.e(
-            'REMINDER',
-            'Error scheduling reminder ${item.id} at ${item.scheduledDate}: $e',
-            s,
-          );
-          AppLogger.e(
-            'XXXX',
-            'Error scheduling reminder ID=${item.id} at ${item.scheduledDate}: $e',
-          );
-        }
-      }
-      AppLogger.d(
-        'XXXX',
-        'Finished scheduling ${items.length} reminders, checking pending notifications...',
-      );
-      final pending = await getPendingNotifications();
-      AppLogger.d(
-        'XXXX',
-        'Pending notifications after scheduling: ${pending.length} found',
-      );
-      for (final notification in pending) {
-        AppLogger.d(
-          'XXXX',
-          'Pending notification: ID=${notification.id}, payload=${notification.payload}',
-        );
-      }
-    } catch (e, s) {
-      AppLogger.e('REMINDER', 'Error scheduling daily reminder series: $e', s);
-      AppLogger.e('XXXX', 'Error scheduling daily reminder series: $e');
-
-      rethrow;
-    }
   }
 
   Future<void> cancelReminderSeries() async {

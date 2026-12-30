@@ -58,6 +58,7 @@ object SharedPreferencesManager {
             put("fileId", completionData.fileId)
             put("guideId", completionData.guideId)
             put("timestamp", completionData.timestamp)
+            completionData.firstCreditMs?.let { put("firstCreditMs", it) }
             completionData.realDuration?.let { put("realDuration", it) }
         })
         writePendingRepeats(context, pending)
@@ -74,6 +75,7 @@ object SharedPreferencesManager {
                     guideId = json.optString("guideId", "None"),
                     timestamp = json.getLong("timestamp"),
                     realDuration = realDurationOf(json),
+                    firstCreditMs = if (json.has("firstCreditMs")) json.getLong("firstCreditMs") else null,
                 )
             } catch (e: JSONException) {
                 Log.e(TAG, "Error parsing pending repeat: ${e.message}")
