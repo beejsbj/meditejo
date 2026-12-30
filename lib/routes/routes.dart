@@ -64,6 +64,7 @@ Future<void> handleNavigation(
   String? timerSource,
   String? courseId,
   bool fromStart = false,
+  bool Function()? canOpenTrack,
 }) async {
   final values = ids.whereType<String>().where((id) => id.isNotEmpty).toList();
   if (type == null) return;
@@ -128,7 +129,7 @@ Future<void> handleNavigation(
               listen: false,
             ).read(libraryStoreProvider);
       await noteSessionOrigin(store, values.first, courseId);
-      if (!context.mounted) return;
+      if (!context.mounted || canOpenTrack?.call() == false) return;
     }
     timer = values.first == kLegacyTimerTrackId;
     page = timer

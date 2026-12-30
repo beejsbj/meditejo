@@ -253,13 +253,16 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
   String _getDuration(String? length) => formatTrackLength(length);
 
   Future<void> _openPlayer(WidgetRef ref, Track track) async {
+    final expected = ref.read(playerProvider.notifier).preparation;
     final voice = track.voices.first;
     final file = voice.audioFiles.first;
     final request = await withResumePosition(
       ref,
       PlaybackRequest.fromTrack(track, voice, file),
     );
-    if (!mounted) return;
+    if (!mounted ||
+        !identical(expected, ref.read(playerProvider.notifier).preparation))
+      return;
     // Downloads has no course: forget the one this was last opened from.
     unawaited(
       noteSessionOrigin(ref.read(libraryStoreProvider), track.id, null),
@@ -270,6 +273,7 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
       ModalRoute.of(context),
       ref.read(playerProvider.notifier),
       request,
+      expected: expected,
     );
     if (route != null) unawaited(Navigator.push(context, route));
   }

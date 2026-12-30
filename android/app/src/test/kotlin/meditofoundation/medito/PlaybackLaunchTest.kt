@@ -46,4 +46,23 @@ class PlaybackLaunchTest {
         launch.beginPlayback()
         assertTrue(launch.canFinish(pending = false))
     }
+
+    @Test fun expiryOnlyRetiresAnAbandonedConfiguration() {
+        val launch = PlaybackLaunch()
+        launch.delivered(1)
+        val abandoned = launch.register()
+        assertTrue(launch.shouldExpire(abandoned, pending = false))
+        assertFalse(launch.shouldExpire(abandoned, pending = true))
+        assertEquals(1, launch.abort())
+        assertFalse(launch.shouldExpire(abandoned, pending = false))
+        launch.delivered(2)
+        val old = launch.register()
+        launch.delivered(3)
+        val current = launch.register()
+        assertFalse(launch.shouldExpire(old, pending = false))
+        assertTrue(launch.shouldExpire(current, pending = false))
+        launch.beginPlayback()
+        assertFalse(launch.shouldExpire(current, pending = false))
+        assertTrue(launch.registered)
+    }
 }

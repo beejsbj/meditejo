@@ -95,9 +95,13 @@ class PlayerView extends ConsumerStatefulWidget {
     ModalRoute<dynamic>? source,
     PlayerProvider player,
     PlaybackRequest request, {
+    required Object expected,
     bool skipCustomize = false,
   }) {
-    if (source?.isCurrent == false) return null;
+    if (source?.isCurrent == false ||
+        !identical(expected, player.preparation)) {
+      return null;
+    }
     player.prepare(request);
     final owner = player.preparation;
     return MaterialPageRoute<void>(
@@ -475,7 +479,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
 
   void _retryPlayback() {
     final request = _retryRequest;
-    if (_startError == null ||
+    if ((_startError == null && _ownsPreparation) ||
         request == null ||
         _popped ||
         ModalRoute.of(context)?.isCurrent != true) {
@@ -610,7 +614,14 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       );
     }
 
-    if (_startError case final error?) {
+    // A Timer deep link can replace a player during startup. Back must
+    // offer a fresh attempt for this recording, not the Timer's controls.
+    final failure =
+        _startError ??
+        (!_ownsPreparation && _retryRequest != null
+            ? const UnknownError()
+            : null);
+    if (failure case final error?) {
       return PopScope<void>(
         onPopInvokedWithResult: _onPop,
         child: MeditoErrorWidget(error: error, onTap: _retryPlayback),

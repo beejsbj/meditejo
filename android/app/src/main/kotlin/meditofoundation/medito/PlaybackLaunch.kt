@@ -5,7 +5,7 @@ internal class PlaybackLaunch {
     private var latestId = 0
     var registered = false
         private set
-    private var configuring = false
+    private var configuring: Any? = null
     private var retired = false
 
     // Notification actions are service starts too, even when they return early.
@@ -15,21 +15,23 @@ internal class PlaybackLaunch {
     // Keep retiring those deliveries until a new playback request arrives.
     fun retireAction(requested: Boolean) = retired && !requested
 
-    fun register() {
+    fun register(): Any {
         retired = false
         registered = true
-        configuring = true
+        return Any().also { configuring = it }
     }
 
-    fun beginPlayback() { configuring = false }
+    fun beginPlayback() { configuring = null }
 
-    fun canFinish(pending: Boolean) = !pending && !configuring
+    fun canFinish(pending: Boolean) = !pending && configuring == null
+
+    fun shouldExpire(owner: Any, pending: Boolean) = !pending && configuring === owner
 
     fun abort(): Int? {
         if (!registered) return null
         registered = false
         retired = true
-        configuring = false
+        configuring = null
         return latestId
     }
 }

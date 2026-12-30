@@ -57,6 +57,7 @@ Future<bool> _startTimerSession(
 ) async {
   final l10n = AppLocalizations.of(context)!;
   final container = ProviderScope.containerOf(context, listen: false);
+  final expected = container.read(playerProvider.notifier).preparation;
   final mode = container.read(timerSettingsProvider).mode;
   final duration = _timerDuration(container);
   unawaited(HapticFeedback.mediumImpact());
@@ -73,6 +74,7 @@ Future<bool> _startTimerSession(
         title: l10n.timerTitle,
         soundscape: soundscape?.encode(),
       ),
+      expected: expected,
     );
     if (route == null) return false;
     unawaited(Navigator.push(context, route));

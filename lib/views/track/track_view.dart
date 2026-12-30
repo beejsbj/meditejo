@@ -627,6 +627,7 @@ class _TrackViewState extends ConsumerState<TrackView>
     TrackAudioFile file, {
     bool fromStart = false,
   }) async {
+    final expected = ref.read(playerProvider.notifier).preparation;
     if (_isStarting) return;
     fromStart = fromStart || widget.fromStart;
     setState(() => _isStarting = true);
@@ -647,6 +648,7 @@ class _TrackViewState extends ConsumerState<TrackView>
       ModalRoute.of(context),
       ref.read(playerProvider.notifier),
       request,
+      expected: expected,
     );
     if (route == null) {
       setState(() => _isStarting = false);

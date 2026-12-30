@@ -275,10 +275,12 @@ void main() {
       );
       final notifier = container.read(playerProvider.notifier);
       final source = ModalRoute.of(key.currentContext!);
+      final expected = notifier.preparation;
       final route = PlayerView.prepareRoute(
         source,
         notifier,
         _welcome,
+        expected: expected,
         skipCustomize: true,
       )!;
       unawaited(navigator.push(route));
@@ -295,6 +297,7 @@ void main() {
           source,
           notifier,
           _welcome.copyWith(trackId: 'late'),
+          expected: expected,
         ),
         isNull,
       );
@@ -311,6 +314,17 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
         expect(player.stops, 1);
         expect(find.byType(PlayerView, skipOffstage: false), findsNothing);
+        expect(source!.isCurrent, isTrue);
+        expect(
+          PlayerView.prepareRoute(
+            source,
+            notifier,
+            _welcome,
+            expected: expected,
+          ),
+          isNull,
+        );
+        expect(player.requests, [_welcome]);
         await tester.pumpWidget(const SizedBox());
         return;
       }
@@ -462,12 +476,15 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  for (final scenario in ['recording', 'timer', 'replacement']) {
+  for (final scenario in ['recording', 'timer', 'replacement', 'pending']) {
     final timer = scenario == 'timer';
-    final replacement = scenario == 'replacement';
+    final pending = scenario == 'pending';
+    final replacement = scenario == 'replacement' || pending;
     testWidgets(
       timer
           ? 'a timed-out timer with countdown can Retry'
+          : pending
+          ? 'Back from a Timer replacing a pending recording offers Retry'
           : replacement
           ? 'Retry reclaims the recording after Open Timer and Back'
           : 'Android rejection shows Retry for the same session',
@@ -502,12 +519,14 @@ void main() {
           ),
         );
         await tester.pump();
-        await tester.pump(
-          timer ? AndroidPlaybackStart.budget : const Duration(seconds: 1),
-        );
-        await tester.pump();
-        expect(find.text('Retry'), findsOneWidget);
-        expect(find.byType(PlayerScreenLayout), findsNothing);
+        if (!pending) {
+          await tester.pump(
+            timer ? AndroidPlaybackStart.budget : const Duration(seconds: 1),
+          );
+          await tester.pump();
+          expect(find.text('Retry'), findsOneWidget);
+          expect(find.byType(PlayerScreenLayout), findsNothing);
+        }
         expect(player.requests, [request]);
 
         if (replacement) {

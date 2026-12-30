@@ -1015,7 +1015,14 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             flutterEngine = engine
             if (requested) {
                 handler.removeCallbacks(pendingFinish)
-                launch.register()
+                val owner = launch.register()
+                // Dart may die while configuring. Bound this hold even if no
+                // abort arrives. Never expire a replacement or a countdown.
+                handler.postDelayed({
+                    if (instance === this && launch.shouldExpire(owner, startPending)) {
+                        abortStart()
+                    }
+                }, (startDeadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
             }
             startPositionUpdates()
         } catch (e: Exception) {
@@ -1119,7 +1126,6 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         sessionBells.disable()
         sessionBells.reset()
         handler.removeCallbacks(pendingFinish)
-        launch.beginPlayback()
         cues.prepareSession()
 
         try {
@@ -1207,6 +1213,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 primaryPlayer.addListener(playbackListener)
             }
 
+            launch.beginPlayback()
             Log.d(TAG, "🔊 Started primary audio playback preparation")
 
             return true
@@ -1541,8 +1548,10 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         handler.removeCallbacks(pendingFinish)
         try {
             stopAudio()
-        } finally {
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to stop abandoned playback", e)
             clearNotification()
+        } finally {
             stopSelfResult(id)
         }
     }
@@ -1887,9 +1896,12 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         private const val START_TOKEN = "meditejo.startToken"
         private var startToken = 0L
         private var startPending = false
+        private var startDeadlineMs = 0L
 
         fun markStart(intent: Intent) {
             startPending = true
+            // Mirrors AndroidPlaybackStart.budget from the service request.
+            startDeadlineMs = SystemClock.elapsedRealtime() + 10_000L
             intent.putExtra(START_TOKEN, ++startToken)
         }
 
