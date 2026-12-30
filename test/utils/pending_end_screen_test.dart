@@ -232,13 +232,104 @@ void main() {
     reply.complete(finishedMs);
     expect(await pending, isFalse);
     final next = PendingEndScreen.sessionIdFor(request)!;
-    PendingEndScreen.readTerminal = (key) async =>
-        key == next ? started.millisecondsSinceEpoch - 1 : null;
+    PendingEndScreen.readTerminal = (key) async => key == next ? 0 : null;
     expect(await PendingEndScreen.endedNatively(prefs, next), isFalse);
     PendingEndScreen.readTerminal = (key) async =>
         key == next ? finishedMs : null;
     expect(await PendingEndScreen.endedNatively(prefs, next), isTrue);
   });
+
+  test('a matching native end ages from the end after clock rewind', () async {
+    await PendingEndScreen.start(prefs, request, null, now: started);
+    final id = PendingEndScreen.sessionIdFor(request)!;
+    final end = started.subtract(const Duration(hours: 2));
+    PendingEndScreen.readTerminal = (key) async =>
+        key == id ? end.millisecondsSinceEpoch : null;
+    expect(await PendingEndScreen.endedNatively(prefs, id), isTrue);
+    final restored = await PendingEndScreen.claimCompleted(
+      prefs,
+      now: end.add(const Duration(minutes: 5)),
+    );
+    expect(restored?.completedAt, end);
+    restored!.release();
+    // The recorded start is still less than 24 hours ago. The end is stale.
+    expect(
+      await PendingEndScreen.claimCompleted(
+        prefs,
+        now: end.add(const Duration(hours: 25)),
+      ),
+      isNull,
+    );
+    expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
+  });
+
+  for (final shown in [false, true]) {
+    test(
+      'restart from the live transition with a foreground frame=$shown',
+      () async {
+        await PendingEndScreen.start(prefs, request, null, now: started);
+        final id = PendingEndScreen.sessionIdFor(request)!;
+        PendingEndScreen.playerMounted();
+        final claim = PendingEndScreen.claimForPlayer(prefs, id)!;
+        expect(PendingEndScreen.claimForPlayer(prefs, id), isNull);
+        if (shown) await claim.presented();
+
+        // Snapshot the backing store before outgoing PlayerView.dispose.
+        await prefs.reload();
+        expect(PendingEndScreen.hasLivePlayer, isTrue);
+        final saved = prefs.getString(PendingEndScreen.prefsKey);
+        PendingEndScreen.playerUnmounted();
+        await PendingEndScreen.clear(prefs);
+        SharedPreferences.setMockInitialValues({
+          if (saved != null) PendingEndScreen.prefsKey: saved,
+        });
+        prefs = await SharedPreferences.getInstance();
+        Future<PendingEndScreenEntry?> restore() =>
+            PendingEndScreen.claimCompleted(
+              prefs,
+              now: started.add(const Duration(hours: 2)),
+              readTerminal: (key) async => key == id ? finishedMs : null,
+            );
+        final restored = await restore();
+        expect(restored?.request, shown ? isNull : request);
+        await restored?.presented();
+        await prefs.reload();
+        expect(await restore(), isNull);
+      },
+    );
+  }
+
+  test(
+    'a live claim survives disposal and yields to a same-file retry',
+    () async {
+      PendingEndScreen.playerMounted();
+      await PendingEndScreen.start(prefs, request, null, now: started);
+      final first = PendingEndScreen.sessionIdFor(request)!;
+      final old = PendingEndScreen.claimForPlayer(prefs, first)!;
+      PendingEndScreen.playerUnmounted();
+      expect(old.current, isTrue);
+      expect(
+        await PendingEndScreen.claimCompleted(
+          prefs,
+          now: started.add(const Duration(hours: 2)),
+          readTerminal: (_) async => finishedMs,
+        ),
+        isNull,
+      );
+
+      await PendingEndScreen.start(prefs, request, null, now: started);
+      final replacement = PendingEndScreen.sessionIdFor(request)!;
+      expect(PendingEndScreen.claimForPlayer(prefs, first), isNull);
+      final next = PendingEndScreen.claimForPlayer(prefs, replacement)!;
+      await old.presented();
+      old.release();
+      await prefs.reload();
+      expect(next.current, isTrue);
+      expect(PendingEndScreen.ownsSession(replacement), isTrue);
+      await next.presented();
+      expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
+    },
+  );
 
   test('a late end can win before the first foreground read returns', () async {
     await PendingEndScreen.start(prefs, request, null, now: started);

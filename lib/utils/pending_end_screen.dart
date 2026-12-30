@@ -8,28 +8,20 @@ import 'package:medito/providers/player/playback_source.dart';
 import 'package:medito/utils/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// A finished session whose end screen never got to show.
-class PendingEndScreenEntry {
-  final PlaybackRequest request;
-  final LocalAllStats? priorStats;
-
-  /// When the session finished, so the screen can say it was a while ago.
-  final DateTime completedAt;
-
+/// Reserving a route must not remove its request. Home and the live player
+/// share this claim until a foreground frame presents it or the route closes.
+class EndScreenPresentation {
   final SharedPreferences _prefs;
   final String _saved;
+  final String? _playerSession;
 
-  PendingEndScreenEntry._(
-    this._prefs,
-    this._saved, {
-    required this.request,
-    required this.completedAt,
-    this.priorStats,
-  });
+  EndScreenPresentation._(this._prefs, this._saved, [this._playerSession]);
 
   bool get current =>
       identical(PendingEndScreen._claim, this) &&
-      !PendingEndScreen.hasLivePlayer &&
+      (_playerSession == null
+          ? !PendingEndScreen.hasLivePlayer
+          : PendingEndScreen.ownsSession(_playerSession)) &&
       _prefs.getString(PendingEndScreen.prefsKey) == _saved;
 
   /// If navigation was abandoned, a later attempt can still show the screen.
@@ -39,7 +31,7 @@ class PendingEndScreenEntry {
     }
   }
 
-  /// Only the recovered route's first foreground frame consumes the request.
+  /// Only the end screen's first visible foreground frame consumes the request.
   Future<void> presented() async {
     if (!current) return;
     final removed = await PendingEndScreen._remove(_prefs);
@@ -54,6 +46,23 @@ class PendingEndScreenEntry {
   }
 }
 
+/// A finished session whose end screen never got to show.
+class PendingEndScreenEntry extends EndScreenPresentation {
+  final PlaybackRequest request;
+  final LocalAllStats? priorStats;
+
+  /// When the session finished, so the screen can say it was a while ago.
+  final DateTime completedAt;
+
+  PendingEndScreenEntry._(
+    super.prefs,
+    super.saved, {
+    required this.request,
+    required this.completedAt,
+    this.priorStats,
+  }) : super._();
+}
+
 /// Remembers the session the player is running so its end screen can be
 /// rebuilt after the app process dies.
 ///
@@ -63,9 +72,9 @@ class PendingEndScreenEntry {
 /// reminder ask, donation card) was lost — ~2k users in three weeks of
 /// 2609.27+ finished sessions and never saw one (GA4, Oct 2026).
 ///
-/// [PlayerView] writes the record when playback starts and clears it when it
-/// goes away (end screen opened, or closed mid-session). Process death skips
-/// that clear, so a record that is still here and marked completed means the
+/// [PlayerView] writes the record when playback starts and clears it on
+/// cancellation. At a true end the incoming screen owns acknowledgement.
+/// A record that is still here and marked completed means the
 /// end screen was never shown. Listening credit can arrive earlier, so only
 /// a terminal player event (or an explicit timer end) can finish the record.
 /// Android also remembers the true end natively while Dart is unavailable.
@@ -95,7 +104,25 @@ class PendingEndScreen {
         : null;
   }
 
-  static PendingEndScreenEntry? _claim;
+  static EndScreenPresentation? _claim;
+
+  /// The outgoing player can still be mounted when its replacement paints,
+  /// or already disposed if the animation ran while the app was inactive.
+  static EndScreenPresentation? claimForPlayer(
+    SharedPreferences prefs,
+    String? id,
+  ) {
+    if (_claim != null ||
+        !ownsSession(id) ||
+        _read(prefs)?[_sessionIdKey] != id) {
+      return null;
+    }
+    return _claim = EndScreenPresentation._(
+      prefs,
+      prefs.getString(prefsKey)!,
+      id,
+    );
+  }
 
   /// Installed only on Android. A signal prompts a fresh ID check even when
   /// the first launch read happened while the service was still playing.
@@ -110,10 +137,9 @@ class PendingEndScreen {
     if (read == null || !ownsSession(id)) return false;
     final time = await _terminalTime(read, id);
     if (time == null || !ownsSession(id)) return false;
-    final record = _read(prefs);
-    return record != null &&
-        record[_sessionIdKey] == id &&
-        time >= (record[_startedAtKey] as int);
+    // A clock correction can put the true end before the saved wall-clock
+    // start. The native lookup already matched this exact play's random ID.
+    return _read(prefs)?[_sessionIdKey] == id;
   }
 
   static Future<int?> _terminalTime(
@@ -121,7 +147,8 @@ class PendingEndScreen {
     String id,
   ) async {
     try {
-      return await read(id);
+      final time = await read(id);
+      return time != null && time > 0 ? time : null;
     } catch (e) {
       AppLogger.w('END_SCREEN', 'Could not check for a terminal event: $e');
       return null;
@@ -231,14 +258,14 @@ class PendingEndScreen {
     final record = _read(prefs);
     if (record == null) return null;
     final saved = prefs.getString(prefsKey)!;
-    final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
     // Older installations have completedAt but no session ID. Preserve a
     // screen already marked on upgrade, never infer one from replayed stats.
     var completedAt = record[_completedAtKey] as int?;
     final startedAt = record[_startedAtKey] as int;
     final id = record[_sessionIdKey];
     final read = readTerminal ?? PendingEndScreen.readTerminal;
-    if (completedAt == null && id is String && read != null) {
+    final native = completedAt == null && id is String && read != null;
+    if (native) {
       completedAt = await _terminalTime(read, id);
       // Playback or another restore may have won while the channel replied.
       if (hasLivePlayer ||
@@ -248,7 +275,10 @@ class PendingEndScreen {
       }
     }
 
-    if (completedAt == null || completedAt < startedAt) {
+    // Only the native lookup proves identity independently of wall time.
+    // Age a proven end from that timestamp even if the start was later.
+    final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    if (completedAt == null || (!native && completedAt < startedAt)) {
       // Killed mid-session, or the native session is still running.
       if (nowMs - startedAt > maxAge.inMilliseconds) await clear(prefs);
       return null;

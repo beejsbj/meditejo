@@ -468,12 +468,12 @@ class _PlayerViewState extends ConsumerState<PlayerView>
 
   @override
   void dispose() {
-    // Gone with this screen either way: the end screen opened, or the
-    // session was closed before it finished.
+    // Cancellation belongs to the player. A replacement may have painted
+    // before disposal, or may still be waiting for a foreground frame.
     PendingEndScreen.completions.removeListener(_recoverNativeEnd);
     PendingEndScreen.playerUnmounted();
     WidgetsBinding.instance.removeObserver(this);
-    if (PendingEndScreen.ownsSession(_sessionId)) {
+    if (!_endScreenOpened && PendingEndScreen.ownsSession(_sessionId)) {
       unawaited(PendingEndScreen.clear(_prefs));
     }
     _playbackStartFallback?.cancel();
@@ -941,13 +941,19 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     // The end screen waits for a frame, and none comes while the screen is
     // locked. The mix must not wait with it: end its session now, so it
     // finishes its fade and releases the audio output.
+    final sessionId = _sessionId;
     // A recovered native end need not have reached audioStateProvider.
     final endedNatively =
         _finishing || ref.read(audioStateProvider).isCompleted;
     if (endedNatively && ref.exists(soundscapeProvider)) {
       ref.read(soundscapeProvider.notifier).endSession();
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (_isClosing ||
+          sessionId != _sessionId ||
+          (sessionId != null && !PendingEndScreen.ownsSession(sessionId))) {
+        return;
+      }
       if (!_endScreenOpened && mounted) {
         unawaited(ref.read(sleepTimerProvider.notifier).cancel());
         _resetState();
@@ -978,20 +984,25 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         // first so the end screen always replaces the player itself.
         final navigator = Navigator.of(context);
         final playerRoute = ModalRoute.of(context);
-        if (playerRoute != null && playerRoute.isActive) {
-          navigator.popUntil((route) => route == playerRoute);
-        }
+        if (playerRoute == null || !playerRoute.isActive) return;
+        navigator.popUntil((route) => route == playerRoute);
 
-        navigator.pushReplacement(
-          MaterialPageRoute(
-            builder: (context) => EndScreenView(
-              request: currentlyPlayingTrack,
-              priorStats: _statsAtSessionStart,
+        final presentation = PendingEndScreen.claimForPlayer(_prefs, sessionId);
+        try {
+          final closed = navigator.pushReplacement<void, void>(
+            MaterialPageRoute<void>(
+              builder: (context) => EndScreenView(
+                request: currentlyPlayingTrack,
+                priorStats: _statsAtSessionStart,
+                onPresented: presentation?.presented,
+              ),
             ),
-          ),
-        );
-
-        _endScreenOpened = true;
+          );
+          _endScreenOpened = true;
+          await closed;
+        } finally {
+          presentation?.release();
+        }
       }
     });
     // A missed callback need not have scheduled another player rebuild.

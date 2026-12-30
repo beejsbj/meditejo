@@ -70,21 +70,42 @@ class _EndScreenViewState extends ConsumerState<EndScreenView>
   final _animatedSwitcherKey = GlobalKey();
   AppLifecycleListener? _presentation;
 
-  // Pushing the route does not guarantee a frame. If the app went inactive
-  // before this one, wait for a visible frame on resume.
-  void _afterFrame() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          _presentation == null ||
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
-          ModalRoute.of(context)?.isCurrent != true) {
-        return;
-      }
-      _presentation?.dispose();
-      _presentation = null;
-      widget.onPresented?.call();
-    });
-    WidgetsBinding.instance.ensureVisualUpdate();
+  // A current Material route can still be fully transparent (Android) or
+  // translated outside the view (iOS). Check its paint path and actual bounds
+  // after layout instead of estimating visibility from transition duration.
+  bool _inView() {
+    final box = context.findRenderObject();
+    if (box == null || !box.attached || box.paintBounds.isEmpty) return false;
+    for (var child = box; child.parent != null; child = child.parent!) {
+      if (!child.parent!.paintsChild(child)) return false;
+    }
+    final bounds = MatrixUtils.transformRect(
+      box.getTransformTo(null),
+      box.paintBounds,
+    );
+    final view = View.of(context);
+    return bounds.overlaps(
+      Offset.zero & (view.physicalSize / view.devicePixelRatio),
+    );
+  }
+
+  void _afterFrame(Duration _) {
+    if (!mounted) return;
+    final binding = WidgetsBinding.instance;
+    final route = ModalRoute.of(context);
+    if (binding.lifecycleState != AppLifecycleState.resumed ||
+        route == null ||
+        !route.isCurrent ||
+        route.offstage ||
+        !_inView()) {
+      // Observe the next transition or resume frame without driving a timer
+      // or scheduling idle frames when the route is covered.
+      binding.addPostFrameCallback(_afterFrame);
+      return;
+    }
+    _presentation?.dispose();
+    _presentation = null;
+    widget.onPresented?.call();
   }
 
   // While true, render stats from widget.priorStats. Flipped to false after
@@ -113,7 +134,11 @@ class _EndScreenViewState extends ConsumerState<EndScreenView>
   void initState() {
     super.initState();
     if (widget.onPresented != null) {
-      _presentation = AppLifecycleListener(onResume: _afterFrame);
+      final binding = WidgetsBinding.instance;
+      _presentation = AppLifecycleListener(
+        onResume: binding.ensureVisualUpdate,
+      );
+      binding.addPostFrameCallback(_afterFrame);
     }
     _checkNotificationPermission();
 
@@ -201,9 +226,6 @@ class _EndScreenViewState extends ConsumerState<EndScreenView>
 
   @override
   Widget build(BuildContext context) {
-    if (_presentation != null && ModalRoute.isCurrentOf(context) == true) {
-      _afterFrame();
-    }
     return Scaffold(
       bottomNavigationBar: widget.restoredFrom != null
           ? _buildRestoredDoneBar()

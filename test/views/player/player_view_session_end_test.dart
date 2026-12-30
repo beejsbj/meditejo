@@ -430,11 +430,16 @@ void main() {
     await tester.pump();
     await tester.pump();
     final id = PendingEndScreen.sessionIdFor(_first)!;
-    final audio = ProviderScope.containerOf(
+    final container = ProviderScope.containerOf(
       tester.element(find.byType(PlayerView)),
-    ).read(audioStateProvider.notifier);
+    );
+    final audio = container.read(audioStateProvider.notifier);
+    final prefs = container.read(sharedPreferencesProvider);
+    final saved = prefs.getString(PendingEndScreen.prefsKey)!;
+    // A matching Android session remains authoritative after clock rewind.
+    final end = DateTime.now().subtract(const Duration(minutes: 10));
     PendingEndScreen.readTerminal = (key) async =>
-        key == id ? DateTime.now().millisecondsSinceEpoch : null;
+        key == id ? end.millisecondsSinceEpoch : null;
     addTearDown(() => PendingEndScreen.readTerminal = null);
     _setLifecycle(tester, [
       AppLifecycleState.inactive,
@@ -449,7 +454,25 @@ void main() {
     await tester.pump();
     await tester.pump();
     await tester.pump();
-    expect(find.byType(EndScreenView, skipOffstage: false), findsOneWidget);
+    final screen = find.byType(EndScreenView, skipOffstage: false);
+    final route = ModalRoute.of(tester.element(screen))!;
+    // Mounted at animation zero, still transparent or offscreen.
+    expect(route.animation!.value, 0);
+    expect(prefs.getString(PendingEndScreen.prefsKey), saved);
+
+    // First visible test frame, well before disposal of the outgoing player.
+    await tester.pump(route.transitionDuration ~/ 2);
+    expect(route.animation!.isAnimating, isTrue);
+    expect(find.byType(PlayerView, skipOffstage: false), findsOneWidget);
+    final viewport = tester.view.physicalSize / tester.view.devicePixelRatio;
+    expect(tester.getRect(screen).overlaps(Offset.zero & viewport), isTrue);
+    for (final fade in tester.widgetList<FadeTransition>(
+      find.ancestor(of: screen, matching: find.byType(FadeTransition)),
+    )) {
+      expect(fade.opacity.value, greaterThan(0));
+    }
+    final afterFrame = prefs.getString(PendingEndScreen.prefsKey);
+    expect(afterFrame, isNull);
     expect(player.stops, 0);
     audio.updatePlaybackState(
       _state(completed: true, positionMs: 60000, durationMs: 60000),
@@ -458,6 +481,52 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(find.byType(EndScreenView, skipOffstage: false), findsOneWidget);
     expect(player.stops, 0);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 4));
+
+    // Relaunch using only the snapshot taken before the old player disposed.
+    SharedPreferences.setMockInitialValues({
+      if (afterFrame != null) PendingEndScreen.prefsKey: afterFrame,
+    });
+    final restarted = await SharedPreferences.getInstance();
+    expect(await PendingEndScreen.claimCompleted(restarted), isNull);
+  });
+
+  testWidgets('inactive replacement keeps the request until a resumed frame', (
+    tester,
+  ) async {
+    final player = _FakePlayer(_first);
+    await tester.pumpWidget(
+      _player(
+        player: player,
+        prefs: _prefsWith(const CueSettings()),
+        overrides: _courseOverrides,
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final prefs = ProviderScope.containerOf(
+      tester.element(find.byType(PlayerView)),
+    ).read(sharedPreferencesProvider);
+    final id = PendingEndScreen.sessionIdFor(_first)!;
+    final saved = prefs.getString(PendingEndScreen.prefsKey)!;
+    PendingEndScreen.readTerminal = (key) async =>
+        key == id ? DateTime.now().millisecondsSinceEpoch : null;
+    addTearDown(() => PendingEndScreen.readTerminal = null);
+    PendingEndScreen.completions.value++;
+    await tester.idle();
+    await tester.pump();
+    await tester.pump();
+    _setLifecycle(tester, [AppLifecycleState.inactive]);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.byType(PlayerView, skipOffstage: false), findsNothing);
+    expect(prefs.getString(PendingEndScreen.prefsKey), saved);
+    expect(await PendingEndScreen.claimCompleted(prefs), isNull);
+    _setLifecycle(tester, [AppLifecycleState.resumed]);
+    await tester.pump();
+    expect(find.byType(EndScreenView), findsOneWidget);
+    expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 4));
   });
@@ -719,9 +788,12 @@ void main() {
     );
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    final audio = ProviderScope.containerOf(
+    final container = ProviderScope.containerOf(
       tester.element(find.byType(PlayerView)),
-    ).read(audioStateProvider.notifier);
+    );
+    final prefs = container.read(sharedPreferencesProvider);
+    final audio = container.read(audioStateProvider.notifier);
+    expect(prefs.getString(PendingEndScreen.prefsKey), isNotNull);
     audio.updatePlaybackState(
       _state(
         completed: false,
@@ -741,6 +813,7 @@ void main() {
     await tester.pump(const Duration(seconds: 10));
     await tester.pumpAndSettle();
 
+    expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
     expect(
       player.played,
       hasLength(1),
