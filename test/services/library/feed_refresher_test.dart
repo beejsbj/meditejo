@@ -1,14 +1,17 @@
 import 'dart:convert';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:medito/services/library/feed_identity.dart';
 import 'package:medito/services/library/feed_parser.dart';
 import 'package:medito/services/library/feed_refresher.dart';
 import 'package:medito/services/library/import_service.dart';
 import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/library/import_models.dart';
 import 'package:medito/services/library/import_http.dart';
+import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
 
 import '../../helpers/library_fixtures.dart';
@@ -65,6 +68,98 @@ void main() {
     );
   });
   tearDown(() => h.dispose());
+
+  const media = 'https://cdn.example.org/1.mp3';
+  final canonical = libEpisodeId(feedUrl, 'café');
+  final saved = libEpisodeId(feedUrl, 'caf�');
+  final aliasKey = '${episodeAliasPrefix(feedUrl)}$canonical';
+
+  // Model a mapping committed by another writer while the preview is open.
+  // The mapping is fixture input, independent of any migration heuristic.
+  Future<void> commitAlias() async {
+    await h.db.transaction(() async {
+      await h.db.upsertTrack(
+        LibTracksCompanion.insert(
+          id: saved,
+          courseId: Value(libCourseIdFor(feedUrl)),
+          title: 'Saved',
+          audioUrl: media,
+          guid: const Value('café'),
+          createdAt: now,
+        ),
+      );
+      await h.db.setMeta(aliasKey, saved);
+      await h.db.savePosition(saved, 42000, 180000);
+    });
+  }
+
+  for (final kind in [LibraryKind.single, LibraryKind.course]) {
+    test(
+      'a stale UTF-8 $kind preview follows a newly committed alias',
+      () async {
+        h.web.routes[feedUrl] = xmlResponse(
+          '<rss><channel><title>Sits</title><item><title>Café</title>'
+          '<guid>café</guid><enclosure type="audio/mpeg" url="$media"/>'
+          '</item></channel></rss>',
+        );
+        final preview = await h.service.resolve(feedUrl);
+        expect(
+          ImportService.selectedId(preview, LibraryKind.single),
+          canonical,
+        );
+        await commitAlias();
+
+        final result = await h.service.add(
+          preview,
+          ImportChoice(kind: kind, group: LibraryGroup.practice),
+        );
+
+        expect(
+          result.entryId,
+          kind == LibraryKind.single ? saved : preview.entryId,
+        );
+        expect(await h.db.trackById(canonical), isNull);
+        final row = (await h.db.trackById(saved))!;
+        expect(row.title, 'Café');
+        expect(row.courseId, preview.entryId);
+        expect((await h.db.positionOf(saved))?.positionMs, 42000);
+        expect(await h.db.metaValue(aliasKey), saved);
+      },
+    );
+
+    test(
+      'a stale $kind preview cannot overwrite a newly reserved ID',
+      () async {
+        h.web.routes[feedUrl] = xmlResponse(
+          '<rss><channel><title>Changed</title><item><title>Different</title>'
+          '<guid>caf�</guid><enclosure type="audio/mpeg" url="$media"/>'
+          '</item><item><guid>extra</guid><enclosure type="audio/mpeg" '
+          'url="https://cdn.example.org/2.mp3"/></item></channel></rss>',
+        );
+        final preview = await h.service.resolve(feedUrl);
+        await commitAlias();
+        final course = await h.db.courseById(preview.entryId);
+
+        await expectLater(
+          h.service.add(
+            preview,
+            ImportChoice(
+              kind: kind,
+              group: LibraryGroup.practice,
+              episodeId: 'caf�',
+            ),
+          ),
+          throwsA(isA<FeedFormatException>()),
+        );
+
+        expect(await h.db.courseById(preview.entryId), course);
+        expect(await h.db.trackById(libEpisodeId(feedUrl, 'extra')), isNull);
+        expect((await h.db.trackById(saved))?.guid, 'café');
+        expect((await h.db.positionOf(saved))?.positionMs, 42000);
+        expect(await h.db.metaValue(aliasKey), saved);
+      },
+    );
+  }
 
   for (final (url, oldUrl, guid, oldGuid, tag) in [
     (

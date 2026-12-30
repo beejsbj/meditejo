@@ -30,6 +30,26 @@ ParsedFeed? _previousFeed(FetchResult response, String body) {
   }
 }
 
+typedef EpisodeAliases = ({Map<String, String> byId, Set<String> reserved});
+
+Future<EpisodeAliases> episodeAliases(
+  LibraryDatabase db,
+  String feedUrl,
+) async {
+  final prefix = episodeAliasPrefix(feedUrl);
+  final aliases = await (db.select(
+    db.libraryMeta,
+  )..where((m) => m.key.like('$prefix%'))).get();
+  final byId = {
+    for (final a in aliases) a.key.substring(prefix.length): a.value,
+  };
+  final reserved = byId.values.toSet();
+  if (reserved.length != byId.length) {
+    throw const FeedFormatException('Conflicting episode aliases');
+  }
+  return (byId: byId, reserved: reserved);
+}
+
 /// Resolve the exceptions to GUID-based IDs without writing during preview.
 /// Never infer identity from an enclosure URL alone. A single media file
 /// can represent several episodes, and malformed UTF-8 can collapse GUIDs.
@@ -40,17 +60,11 @@ Future<Map<String, EpisodeIdentity>> preservedEpisodeIds(
   FetchResult response,
   String body,
 ) async {
-  final prefix = episodeAliasPrefix(feedUrl);
-  final aliases = await (db.select(
-    db.libraryMeta,
-  )..where((m) => m.key.like('$prefix%'))).get();
+  final aliases = await episodeAliases(db, feedUrl);
   final previous = _previousFeed(response, body);
-  if (aliases.isEmpty && previous == null) return const {};
-
-  final existing = {
-    for (final a in aliases) a.key.substring(prefix.length): a.value,
-  };
-  final reserved = existing.values.toSet();
+  final existing = aliases.byId;
+  if (existing.isEmpty && previous == null) return const {};
+  final reserved = aliases.reserved;
   final oldByItem = <int, ParsedEpisode>{};
   final oldGuids = <String>{};
   final repeatedGuids = <String>{};

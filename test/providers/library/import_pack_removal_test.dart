@@ -11,6 +11,7 @@ import 'package:medito/services/library/import_models.dart';
 import 'package:medito/services/library/import_service.dart';
 import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/library/lib_source.dart';
+import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
 import 'package:medito/services/local_catalogue.dart';
@@ -160,8 +161,18 @@ void main() {
               predicate((e) => '$e'.contains('injected episode failure')),
             ),
           );
-          expect(await source.db.courseById(_course), isNotNull);
+          expect(await source.db.courseById(_course), isNull);
           await source.db.customStatement('DROP TRIGGER fail_episode');
+          // A failed import on older builds could leave the course behind.
+          // Retrying must still invalidate the cached error for that case.
+          await source.db.upsertCourse(
+            LibCoursesCompanion.insert(
+              id: _course,
+              origin: 'feed',
+              title: 'Incomplete import',
+              createdAt: DateTime.utc(2026),
+            ),
+          );
         }
         final restored = await service.add(preview, choice);
 
