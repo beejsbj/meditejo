@@ -537,6 +537,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         // The lock screen, notification and headset see the session as Dart
         // does: as if the recording were longer by Extend, playing through its silence.
         val player = SessionPlayer(primaryPlayer, object : SessionPlayer.Session {
+            override fun canControl(): Boolean = launch.acceptsAction(startPending, notificationOwner, owner)
             override fun extends(): Boolean = extendsTimeline()
             override fun positionMs(): Long = cues.positionMs()
             override fun durationMs(): Long = cues.durationMs()
@@ -788,6 +789,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         }
 
         if (playbackState == Player.STATE_READY) {
+            launch.playerReady(startPending)
             isCompletionHandled = false
             startPositionUpdates()
         }
@@ -869,6 +871,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     private var notificationOwner: String? = null
 
     private fun clearNotification() {
+        launch.stopPlayback()
         notificationOwner = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         publishNotification(null)
@@ -911,7 +914,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
-        return primaryMediaSession?.takeIf { launch.canUseQueue(startPending) && it.id == notificationOwner }
+        return primaryMediaSession?.takeIf { launch.acceptsAction(startPending, notificationOwner, it.id) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -1163,36 +1166,8 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 }
             }
             
-            // Check if player is already ready
-            if (primaryPlayer.playbackState == Player.STATE_READY) {
-                Log.d(TAG, "🔊 Player already ready, starting playback immediately")
-                startPlayback()
-            } else {
-                // Wait for player to be ready before playing (important for Android 16+)
-                // Use a listener to start playback once ready
-                val playbackListener = object : Player.Listener {
-                    private var isHandled = false
-                    
-                    override fun onPlaybackStateChanged(state: Int) {
-                        if (state == Player.STATE_READY && !isHandled) {
-                            isHandled = true
-                            Log.d(TAG, "🔊 Player is ready, starting playback")
-                            primaryPlayer.removeListener(this)
-                            startPlayback()
-                        } else if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
-                            if (!isHandled) {
-                                isHandled = true
-                                primaryPlayer.removeListener(this)
-                            }
-                        }
-                    }
-                }
-                
-                primaryPlayer.addListener(playbackListener)
-            }
-
-            launch.beginPlayback()
-            updateNotification()
+            launch.beginPlayback(startPlayback)
+            if (primaryPlayer.playbackState == Player.STATE_READY) launch.playerReady(startPending)
             startPositionUpdates()
             Log.d(TAG, "🔊 Started primary audio playback preparation")
 
@@ -1209,7 +1184,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
     private fun updateNotification() {
         val owner = notificationOwner ?: return
-        if (primaryMediaSession?.id != owner || !launch.canUseQueue(startPending)) return
+        if (!launch.acceptsAction(startPending, owner, primaryMediaSession?.id)) return
         val mediaItem = primaryPlayer.currentMediaItem ?: return
         val title = mediaItem.mediaMetadata?.title?.toString() ?: "Meditejo"
         val artist = mediaItem.mediaMetadata?.artist?.toString() ?: "Meditejo"
@@ -1221,7 +1196,14 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             artworkOwner = owner
             artwork = null
         }
-        showNotification(createNotificationBuilder(owner, title, artist, artwork).build())
+        try {
+            showNotification(createNotificationBuilder(owner, title, artist, artwork).build())
+        } catch (e: RuntimeException) {
+            // The text card is already usable if Android rejects its cover.
+            artwork = null
+            Log.w(TAG, "Could not update playback notification: ${e.javaClass.simpleName}")
+            return
+        }
         if (!first) return
         val uri = mediaItem.mediaMetadata?.artworkUri ?: return
         serviceScope.launch {
@@ -1545,6 +1527,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     override fun stopAudio() {
+        launch.stopPlayback()
         notificationOwner = null
         cancelSleepTimer()
         sampleListeningFromPlayer()
@@ -1560,6 +1543,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     override fun playPauseAudio() {
+        if (notificationOwner == null || !launch.canControl(startPending)) return
         Log.d(TAG, "🔊 playPauseAudio called")
         try {
             // Check if player is initialized and in a valid state

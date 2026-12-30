@@ -20,6 +20,8 @@ import java.util.concurrent.CopyOnWriteArraySet
 internal class SessionPlayer(player: Player, private val session: Session) : ForwardingPlayer(player) {
 
     interface Session {
+        /** A Play command cannot arm the voice ahead of its first countdown. */
+        fun canControl(): Boolean
         /** The session reads as the extended timeline. */
         fun extends(): Boolean
         fun positionMs(): Long
@@ -71,9 +73,10 @@ internal class SessionPlayer(player: Player, private val session: Session) : For
     }
 
     private val extended: Boolean get() = session.extends()
-    private val silent: Boolean get() = extended && session.silent()
+    // Timers and repeated recordings can have a countdown too.
+    private val silent: Boolean get() = session.silent()
 
-    override fun isPlaying(): Boolean = if (extended) session.running() else super.isPlaying()
+    override fun isPlaying(): Boolean = if (extended || silent) session.running() else super.isPlaying()
 
     override fun getPlayWhenReady(): Boolean = if (silent) session.running() else super.getPlayWhenReady()
 
@@ -100,12 +103,14 @@ internal class SessionPlayer(player: Player, private val session: Session) : For
 
     override fun getContentBufferedPosition(): Long = getBufferedPosition()
 
-    override fun play() { if (extended) session.setRunning(true) else super.play() }
+    override fun play() = setPlayWhenReady(true)
 
-    override fun pause() { if (extended) session.setRunning(false) else super.pause() }
+    override fun pause() = setPlayWhenReady(false)
 
     override fun setPlayWhenReady(playWhenReady: Boolean) {
-        if (extended) session.setRunning(playWhenReady) else super.setPlayWhenReady(playWhenReady)
+        if (!session.canControl()) return
+        if (extended || silent) session.setRunning(playWhenReady)
+        else super.setPlayWhenReady(playWhenReady)
     }
 
     override fun seekTo(positionMs: Long) { if (extended) session.seekTo(positionMs) else super.seekTo(positionMs) }

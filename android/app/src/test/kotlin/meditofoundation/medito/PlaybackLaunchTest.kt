@@ -69,6 +69,37 @@ class PlaybackLaunchTest {
         assertFalse(PlaybackLaunch().acceptsAction(false, null, null))
     }
 
+    @Test fun playDuringBufferingCannotArmTheVoiceBeforeTheCountdown() {
+        val launch = PlaybackLaunch()
+        launch.register()
+        var countdown = false
+        var playing = false
+        var starts = 0
+        launch.beginPlayback { starts++; countdown = true }
+        assertTrue(launch.canUseQueue(false))
+        if (launch.canControl(false)) playing = true
+        assertFalse(launch.acceptsAction(false, "A", "A"))
+        launch.playerReady(false)
+        assertTrue(countdown)
+        assertFalse(playing)
+        assertTrue(launch.acceptsAction(false, "A", "A"))
+        launch.playerReady(false)
+        assertEquals(1, starts)
+    }
+
+    @Test fun lateReadyCannotStartStoppedOrReplacedPlayback() {
+        val launch = PlaybackLaunch()
+        launch.register()
+        launch.beginPlayback { fail("stopped") }
+        launch.stopPlayback()
+        launch.playerReady(false)
+        launch.register()
+        launch.beginPlayback { fail("replaced") }
+        launch.playerReady(true)
+        launch.register()
+        launch.playerReady(false)
+    }
+
     @Test fun overduePlayCannotDisarmTheQueuedWatchdog() {
         val launch = PlaybackLaunch()
         val owner = launch.register()
