@@ -250,7 +250,11 @@ class HomeWidgetService {
     });
   }
 
-  /// Updates the Up Next widget with the current session info
+  // Widget preferences are written asynchronously. Finish the earlier
+  // snapshot before writing the next, including a removal that clears it.
+  static Future<void> _upNextWrite = Future<void>.value();
+
+  /// Updates the Up Next widget with the current session info.
   static Future<void> updateUpNextWidget({
     required String title,
     required String packTitle,
@@ -263,7 +267,11 @@ class HomeWidgetService {
       return;
     }
 
+    final previous = _upNextWrite;
+    final done = Completer<void>();
+    _upNextWrite = done.future;
     try {
+      await previous;
       await _configure();
       await Future.wait([
         HomeWidget.saveWidgetData<String>(_upNextTitleKey, title),
@@ -280,6 +288,8 @@ class HomeWidgetService {
       }
     } catch (e) {
       AppLogger.e('WIDGET', 'Failed to update up next widget', e);
+    } finally {
+      done.complete();
     }
   }
 

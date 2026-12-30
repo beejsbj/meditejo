@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:medito/constants/types/type_constants.dart';
 import 'package:medito/l10n/app_localizations.dart';
 import 'package:medito/app_globals.dart' show appReadyCompleter;
 import 'package:medito/routes/routes.dart';
+import 'package:medito/services/home/up_next_target.dart';
 import 'package:medito/utils/logger.dart';
 import 'package:medito/widgets/snackbar_widget.dart';
 
@@ -36,7 +38,7 @@ class DeepLinkService {
 
     _linkSubscription = _appLinks.uriLinkStream.listen(
       (uri) {
-        AppLogger.d('DEEPLINK', 'Got deep link: $uri');
+        AppLogger.d('DEEPLINK', 'Got deep link');
         handleDeepLink(uri);
       },
       onError: (err) {
@@ -49,7 +51,7 @@ class DeepLinkService {
     try {
       final initialUri = await _appLinks.getInitialLink();
       if (initialUri != null) {
-        AppLogger.d('DEEPLINK', 'Got initial deep link: $initialUri');
+        AppLogger.d('DEEPLINK', 'Got initial deep link');
         await handleDeepLink(initialUri);
       }
     } catch (e) {
@@ -62,7 +64,7 @@ class DeepLinkService {
   }
 
   // Waits until the local app is ready, then navigates.
-  Future<void> _navigateWhenReady(String path, String id) async {
+  Future<void> _navigateWhenReady(Uri uri, String path, String id) async {
     try {
       await appReadyCompleter.future.timeout(const Duration(seconds: 15));
     } on TimeoutException {
@@ -71,6 +73,28 @@ class DeepLinkService {
 
     if (!context.mounted) return;
 
+    if (isUpNextVideoTap(uri)) {
+      final item = await resolveUpNextVideoTap(
+        ProviderScope.containerOf(context, listen: false),
+        uri,
+      );
+      if (!context.mounted || _lastHandledUri != uri) return;
+      if (item == null) {
+        handleNavigation(TypeConstants.tabHome, const [], context, ref: ref);
+        return;
+      }
+      if (item.courseId?.startsWith('yt-playlist-') == true) {
+        handleNavigation(
+          path,
+          [item.trackId],
+          context,
+          ref: ref,
+          courseId: item.courseId,
+          occurrenceOrdinal: item.occurrenceOrdinal,
+        );
+        return;
+      }
+    }
     handleNavigation(path, [id], context, ref: ref);
   }
 
@@ -79,10 +103,7 @@ class DeepLinkService {
   }
 
   Future<void> handleDeepLink(Uri uri) async {
-    AppLogger.d('DEEPLINK', 'Handling deep link: ${uri.toString()}');
-    AppLogger.d('DEEPLINK', 'Scheme: ${uri.scheme}');
-    AppLogger.d('DEEPLINK', 'Host: ${uri.host}');
-    AppLogger.d('DEEPLINK', 'Path: ${uri.path}');
+    AppLogger.d('DEEPLINK', 'Handling ${uri.scheme} link');
 
     // An audio file opened with the app arrives as a content or file link; the
     // share intake imports it, so it is not a deep link to complain about.
@@ -94,7 +115,7 @@ class DeepLinkService {
         now.difference(_lastHandledAt!) < _dedupeWindow) {
       AppLogger.d(
         'DEEPLINK',
-        'Ignoring duplicate deep link within dedupe window: $uri',
+        'Ignoring duplicate deep link within dedupe window',
       );
       return;
     }
@@ -132,9 +153,7 @@ class DeepLinkService {
       var path = pathSegments[0];
       var id = pathSegments.length > 1 ? pathSegments[1] : '';
 
-      AppLogger.d('DEEPLINK', 'Navigating to: $path with id: $id');
-
-      _navigateWhenReady(path, id);
+      await _navigateWhenReady(uri, path, id);
     } catch (e) {
       AppLogger.e('DEEPLINK', 'Error handling deep link', e);
       if (context.mounted) {
