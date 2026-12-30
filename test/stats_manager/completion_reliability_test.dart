@@ -470,39 +470,57 @@ void main() {
     expect(dates, active);
   });
 
-  test(
-    'a pending play ending at a legacy loop start earns separate credit',
-    () async {
-      final shown = DateTime(2026, 10, 14, 23, 55).millisecondsSinceEpoch;
-      final end = shown + 600000;
-      final legacy = LocalAllStats.empty().copyWith(
-        totalTracksCompleted: 1,
-        totalTimeListened: 1200000,
-        audioCompleted: [
-          LocalAudioCompleted(id: 'new', timestamp: shown, durationMs: 1200000),
-        ],
-        completionReceipts: [
-          jsonEncode(['completion', 'new', end]),
-          jsonEncode(['repeat', 'new', end + 600000]),
-        ],
-      );
-      await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
-      expect(await handleStats(payload(end: shown)), isTrue);
-      await restart();
-      for (final time in [shown, end]) {
-        expect(await handleStats(payload(end: time)), isTrue);
-      }
-      final stats = await manager.localAllStats;
-      expect(stats.totalTracksCompleted, 2);
-      expect(stats.totalTimeListened, 1800000);
-      expect(stats.audioCompleted!.map((r) => r.creditTimeMs ?? r.timestamp), [
-        end,
-        shown,
-      ]);
-      await manager.removeAudioCompleted(stats.audioCompleted!.last);
-      expect((await manager.localAllStats).totalTimeListened, 1200000);
-    },
-  );
+  for (final extraLoop in [false, true]) {
+    test(
+      'a play ending at a legacy loop start earns credit (repeat first: $extraLoop)',
+      () async {
+        final shown = DateTime(2026, 10, 14, 23, 55).millisecondsSinceEpoch;
+        final end = shown + 600000;
+        final legacy = LocalAllStats.empty().copyWith(
+          totalTracksCompleted: 1,
+          totalTimeListened: 1200000,
+          audioCompleted: [
+            LocalAudioCompleted(
+              id: 'new',
+              timestamp: shown,
+              durationMs: 1200000,
+            ),
+          ],
+          completionReceipts: [
+            jsonEncode(['completion', 'new', end]),
+            jsonEncode(['repeat', 'new', end + 600000]),
+          ],
+        );
+        await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
+        if (extraLoop) {
+          expect(
+            await handleRepeatPlaythrough(
+              payload(end: end + 1200000),
+              retainedUntilAcknowledged: true,
+            ),
+            isTrue,
+          );
+        }
+        expect(await handleStats(payload(end: shown)), isTrue);
+        await restart();
+        for (final time in [shown, end]) {
+          expect(await handleStats(payload(end: time)), isTrue);
+        }
+        final stats = await manager.localAllStats;
+        expect(stats.totalTracksCompleted, 2);
+        expect(stats.totalTimeListened, extraLoop ? 2400000 : 1800000);
+        expect(
+          stats.audioCompleted!.map((r) => r.creditTimeMs ?? r.timestamp),
+          [end, shown],
+        );
+        await manager.removeAudioCompleted(stats.audioCompleted!.last);
+        expect(
+          (await manager.localAllStats).totalTimeListened,
+          extraLoop ? 1800000 : 1200000,
+        );
+      },
+    );
+  }
 
   test(
     'deleting a longer manual session leaves its shorter noon twin',

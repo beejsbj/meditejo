@@ -17,19 +17,12 @@ export 'reminder_series.dart' show anchorPreferringSavedTime;
 // Settings and completion refreshes write the same notification IDs.
 // Keep platform operations ordered across service instances.
 Future<void>? _writes;
-Future<void> _writeReminders(
-  Future<void> Function() action, {
-  bool cancel = false,
-}) async {
+Future<void> _writeReminders(Future<void> Function() action) async {
   final previous = _writes;
   final done = Completer<void>();
   _writes = done.future;
   try {
-    if (previous != null) {
-      // Disable takes effect even while a platform schedule is stalled.
-      // Cancel again after its reply in case it installed another date.
-      await Future.wait([previous, if (cancel) action()]);
-    }
+    if (previous != null) await previous;
     await action();
   } finally {
     // Do not keep a completed future (or its zone) between writes.
@@ -98,10 +91,28 @@ class DailyRemindersService {
 
   Future<void> disable() async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, false);
-    await _writeReminders(() async {
+    Future<void> cancel() async {
       await reminders.cancelDailyNotification();
       await reminders.cancelReminderSeries();
-    }, cancel: true);
+    }
+
+    if (_writes == null) return _writeReminders(cancel);
+    // Free Settings as soon as the existing notifications are cancelled.
+    // A stalled refresh can still publish dates later. Reserve its cleanup
+    // now, before any subsequent enable, without blocking the caller.
+    final immediate = cancel();
+    unawaited(
+      _writeReminders(() async {
+        try {
+          await immediate;
+        } finally {
+          await cancel();
+        }
+      }).catchError((Object e, StackTrace stack) {
+        AppLogger.e('REMINDER', 'Could not finish cancellation', e, stack);
+      }),
+    );
+    await immediate;
   }
 
   Future<void> _saveTime(TimeOfDay time) async {

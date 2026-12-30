@@ -240,7 +240,6 @@ class StatsManager {
             entry.creditTimeMs == null &&
             // A repeat delivered first can only snapshot the previous
             // aggregate. The matching normal payload has the exact length.
-            (replay || entry.initialElapsedMs == null) &&
             (replay && audioCompleted.creditTimeMs == null
                 ? (entry.initialElapsedMs ?? entry.realOrDurationMs) != elapsed
                 : !receipts.contains(
@@ -266,6 +265,9 @@ class StatsManager {
           _allStats = _allStats!.copyWith(audioCompleted: rows);
           legacy = -1;
         }
+        // An earlier repeat may have captured the whole aggregate. It
+        // rules out adopting the row, not protecting its prior credit.
+        if (row.initialElapsedMs != null) legacy = -1;
       }
       if (replay && legacy < 0) return;
       if (!replay) {

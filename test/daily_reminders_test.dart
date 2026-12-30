@@ -131,7 +131,10 @@ void main() {
         );
         await reminders.entered!.future;
         expect(reminders.items, before);
-        final off = service.disable();
+        var available = false;
+        final off = service.disable().then<void>((_) {
+          available = true;
+        });
         try {
           await Future<void>.delayed(Duration.zero);
           expect(
@@ -140,10 +143,12 @@ void main() {
           );
           expect(reminders.items, isEmpty);
           expect(reminders.cancellations, 2);
+          expect(available, isTrue);
         } finally {
           reminders.resume!.complete();
         }
         await Future.wait([refresh, off]);
+        await Future<void>.delayed(Duration.zero);
         expect(reminders.items, isEmpty);
         expect(reminders.cancellations, 3);
       },
