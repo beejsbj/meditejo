@@ -110,9 +110,52 @@ void main() {
       final finished = await manager.localAllStats;
       expect(finished.totalTracksCompleted, 3);
       expect(finished.tracksChecked, unorderedEquals([a, 'yt-video-b']));
+      expect(await handleRepeatPlaythrough(delayed), isTrue);
+      await restart();
+      await manager.initialize();
+      final sessions = (await manager.localAllStats).audioCompleted!;
+      final replayed = sessions.singleWhere(
+        (entry) => entry.playlistTarget == delayed[TypeConstants.trackIdKey],
+      );
+      expect(replayed.durationMs, 1200000);
+      final first = sessions.singleWhere(
+        (entry) =>
+            entry.id == a && entry.playlistTarget != replayed.playlistTarget,
+      );
+      expect(first.durationMs, 600000);
+      await manager.removeAudioCompleted(first);
+      await restart();
+      expect(await handleStats(delayed, library: db), isTrue);
+      final retained = await manager.localAllStats;
+      expect(retained.totalTracksCompleted, 2);
+      expect(retained.totalTimeListened, 1800000);
+      expect(retained.audioCompleted!, hasLength(2));
+      expect(
+        retained.audioCompleted!
+            .singleWhere((entry) => entry.id == a)
+            .playlistTarget,
+        replayed.playlistTarget,
+      );
       expect(await db.completedOccurrences(course), isEmpty);
     },
   );
+
+  test('a legacy history collision removes only one entry', () async {
+    final entry = LocalAudioCompleted(
+      id: 'legacy',
+      timestamp: now.millisecondsSinceEpoch,
+    );
+    await manager.initialize();
+    await manager.addAudioCompleted(entry, 100000);
+    await manager.addAudioCompleted(entry, 100000);
+    await manager.removeAudioCompleted(entry);
+    await restart();
+    await manager.initialize();
+    final retained = await manager.localAllStats;
+    expect(retained.audioCompleted!, hasLength(1));
+    expect(retained.totalTracksCompleted, 1);
+    expect(retained.totalTimeListened, 100000);
+  });
 
   test(
     'normal completion survives restart and replays exactly once across midnight',

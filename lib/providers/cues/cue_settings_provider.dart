@@ -128,7 +128,11 @@ final cueScopeForRequestProvider =
       final store = ref.read(libraryStoreProvider);
       final parent = await router.courseOfSession(
         request.trackId,
-        openedFrom: await store.sessionContext(request.trackId),
+        // A later start of the same video can change the remembered
+        // context while an earlier TrackView is still open.
+        openedFrom:
+            request.occurrenceCourseId ??
+            await store.sessionContext(request.trackId),
       );
       final group =
           (parent == null ? null : await store.groupOf(parent)) ??

@@ -235,6 +235,7 @@ class StatsManager {
           (_allStats!.audioCompleted ?? []).any(
             (entry) =>
                 entry.id == audioCompleted.id &&
+                entry.playlistTarget == null &&
                 entry.timestamp == audioCompleted.timestamp,
           );
       _allStats = _allStats!.copyWith(
@@ -308,6 +309,7 @@ class StatsManager {
     int? realDuration,
     String? completionId,
     String? trackId,
+    String? playlistTarget,
   }) => _mutate(() async {
     if (completionId != null) {
       if (_allStats!.completionReceipts.contains(completionId)) return;
@@ -323,6 +325,7 @@ class StatsManager {
           ? _timerRealMs(duration, realDuration)
           : realDuration,
       trackId: trackId,
+      playlistTarget: playlistTarget,
     );
     await _saveLocalAllStatsToSharedPrefs();
 
@@ -336,16 +339,17 @@ class StatsManager {
         if (_allStats == null) return;
 
         final currentList = _allStats!.audioCompleted ?? [];
-        final updatedList = currentList
-            .where(
-              (a) => !(a.id == session.id && a.timestamp == session.timestamp),
-            )
-            .toList();
-
-        if (updatedList.length == currentList.length) {
-          // Nothing matched — don't write an update
-          return;
-        }
+        // A/B/A can have distinct receipts for A at the same timestamp.
+        // Even an ambiguous legacy pair removes only one recorded sit.
+        final index = currentList.indexWhere(
+          (a) =>
+              a.id == session.id &&
+              a.timestamp == session.timestamp &&
+              a.playlistTarget == session.playlistTarget,
+        );
+        if (index < 0) return;
+        final updatedList = [...currentList];
+        final removed = updatedList.removeAt(index);
 
         final newTotalTracks = (_allStats!.totalTracksCompleted - 1).clamp(
           0,
@@ -354,9 +358,6 @@ class StatsManager {
 
         // Take back the minutes the entry recorded (an older entry recorded
         // none, and its minutes stay in the total as they always did).
-        final removed = currentList.firstWhere(
-          (a) => a.id == session.id && a.timestamp == session.timestamp,
-        );
         final newTotalTime =
             (_allStats!.totalTimeListened - (removed.durationMs ?? 0)).clamp(
               0,

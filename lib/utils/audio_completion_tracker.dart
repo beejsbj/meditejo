@@ -83,6 +83,7 @@ class AudioCompletionTracker {
     required int duration,
     int? realDuration,
     String? trackId,
+    String? playlistTarget,
   }) {
     final base = stats ?? LocalAllStats.empty();
     var entries = base.audioCompleted;
@@ -91,6 +92,7 @@ class AudioCompletionTracker {
       for (var i = 0; i < entries.length; i++) {
         final entry = entries[i];
         if (entry.id == trackId &&
+            entry.playlistTarget == playlistTarget &&
             entry.durationMs != null &&
             (latest < 0 || entry.timestamp >= entries[latest].timestamp)) {
           latest = i;

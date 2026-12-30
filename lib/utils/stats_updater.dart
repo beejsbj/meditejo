@@ -181,6 +181,7 @@ Future<bool> _handleStats(
     await statsManager.initialize();
 
     var newAudioCompleted = LocalAudioCompleted(
+      playlistTarget: receipt?.encode(),
       id: payload[TypeConstants.trackIdKey],
       timestamp: payload[TypeConstants.timestampIdKey],
     );
@@ -208,7 +209,7 @@ Future<bool> _handleStats(
     if (receipt != null && receipt.row.ordinal > 0 && receipt.owner != null) {
       if (library == null) {
         final context = navigatorKey.currentContext;
-        if (context == null) return false;
+        if (context == null || !context.mounted) return false;
         library = ProviderScope.containerOf(
           context,
           listen: false,
@@ -302,6 +303,7 @@ Future<bool> _handleRepeatPlaythrough(
     }
     await statsManager.addRepeatListeningTime(
       payload[TypeConstants.durationIdKey] as int,
+      playlistTarget: receipt?.encode(),
       realDuration: _realDurationOf(payload),
       completionId: completionId,
       trackId: payload[TypeConstants.trackIdKey] as String?,

@@ -14,6 +14,11 @@ class LocalAudioCompleted {
   final int timestamp;
   final String id;
 
+  /// Captured playlist row, used locally to distinguish two sessions with
+  /// identical media IDs and timestamps. Absent from ordinary and old rows.
+  @JsonKey(includeIfNull: false)
+  final String? playlistTarget;
+
   /// How long the session ran, in milliseconds (a timer's own length, a
   /// recording's full length, a manual entry's minutes). Null before it was
   /// recorded.
@@ -51,6 +56,7 @@ class LocalAudioCompleted {
   LocalAudioCompleted({
     required this.timestamp,
     required this.id,
+    this.playlistTarget,
     this.durationMs,
     this.realMs,
     this.kind,
@@ -91,6 +97,7 @@ class LocalAudioCompleted {
     return LocalAudioCompleted(
       timestamp: timestamp ?? this.timestamp,
       id: id ?? this.id,
+      playlistTarget: playlistTarget,
       durationMs: durationMs ?? this.durationMs,
       realMs: realMs ?? this.realMs,
       kind: kind ?? this.kind,
