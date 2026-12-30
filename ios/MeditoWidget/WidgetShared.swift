@@ -2,7 +2,7 @@ import CoreText
 import Foundation
 import SwiftUI
 
-private let appGroupId = "group.org.medito.widget"
+private let appGroupId = "group.io.github.beejsbj.meditejo.widget"
 
 /// The user-perceived calendar day that contains [date], honouring the
 /// day-boundary offset. Mirrors Dart's `dayOf` and the Android
