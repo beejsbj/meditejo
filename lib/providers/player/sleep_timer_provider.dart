@@ -59,10 +59,6 @@ class _NativeSleepEngine implements SleepTimerEngine {
 /// fade. shortcut: no fade and no native clock off Android; upgrade if iOS
 /// ships.
 class _DartSleepEngine implements SleepTimerEngine {
-  _DartSleepEngine(this._ref);
-
-  final Ref _ref;
-
   @override
   Future<void> arm(Duration after) async {}
 
@@ -71,16 +67,14 @@ class _DartSleepEngine implements SleepTimerEngine {
 
   @override
   Future<void> expired() async {
-    if (Platform.isIOS && iosAudioHandler.playing) {
-      await iosAudioHandler.pause();
-    } else if (!Platform.isIOS) {
-      _ref.read(playerProvider.notifier).playPause();
-    }
+    // All non-Android players share this handler. Toggling playback here
+    // would wake a recording the listener already paused.
+    if (iosAudioHandler.playing) await iosAudioHandler.pause();
   }
 }
 
 final sleepTimerEngineProvider = Provider<SleepTimerEngine>(
-  (ref) => Platform.isAndroid ? _NativeSleepEngine() : _DartSleepEngine(ref),
+  (ref) => Platform.isAndroid ? _NativeSleepEngine() : _DartSleepEngine(),
 );
 
 final sleepTimerProvider =
