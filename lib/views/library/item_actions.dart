@@ -571,7 +571,11 @@ Future<void> _download(BuildContext context, WidgetRef ref, String id) async {
     );
     final state = ref.read(audioDownloaderProvider).audioDownloadState[key];
     if (state == AudioDownloadState.downloading ||
-        state == AudioDownloadState.downloaded) {
+        (state == AudioDownloadState.downloaded &&
+            downloadIsListed(
+              ref.read(downloadedTracksProvider).value,
+              request,
+            ))) {
       return;
     }
     if (context.mounted) {

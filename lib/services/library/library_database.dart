@@ -555,17 +555,25 @@ class LibraryDatabase extends _$LibraryDatabase {
 
   Future<void> insertEntry(LibraryEntriesCompanion entry) async {
     await into(libraryEntries).insert(entry, mode: InsertMode.insertOrIgnore);
+  }
+
+  // A re-add already blocks Undo while the row exists. Only supersede
+  // earlier snapshots once a subsequent removal has actually committed.
+  // A rolled-back insert must leave the original Undo usable.
+  void _supersedeRemovals(String sourceId) {
     for (final ref in _removals) {
       final removal = ref.target;
-      if (removal != null && removal.entry.sourceId == entry.sourceId.value) {
+      if (removal != null && removal.entry.sourceId == sourceId) {
         removal.superseded = true;
       }
     }
   }
 
-  Future<int> deleteEntry(String sourceId) {
+  Future<int> deleteEntry(String sourceId) async {
     if (!sourceId.startsWith('yt-playlist-')) return _deleteEntry(sourceId);
-    return transaction(() => _deletePlaylist(sourceId));
+    final deleted = await transaction(() => _deletePlaylist(sourceId));
+    if (deleted > 0) _supersedeRemovals(sourceId);
+    return deleted;
   }
 
   Future<int> _deleteEntry(String sourceId) =>
@@ -617,6 +625,7 @@ class LibraryDatabase extends _$LibraryDatabase {
       );
     });
     if (removal == null) return null;
+    _supersedeRemovals(id);
     _removals.removeWhere((ref) => ref.target?.superseded ?? true);
     _removals.add(WeakReference(removal));
     return () async {
@@ -648,6 +657,8 @@ class LibraryDatabase extends _$LibraryDatabase {
 
   // A direct start explicitly clears the origin. Checking for a conflicting
   // row on Undo alone would silently reinstate the old course in that case.
+  // These navigation writes must run outside a caller-owned transaction.
+  // Rolling back an outer transaction cannot restore an in-memory snapshot.
   void _forgetRemovedOrigin(String trackId) {
     for (final ref in _removals) {
       ref.target?.origins.remove(trackId);
@@ -758,17 +769,36 @@ class LibraryDatabase extends _$LibraryDatabase {
   )..where((c) => c.trackId.equals(trackId))).getSingleOrNull();
 
   Future<void> saveSessionContext(String trackId, String courseId) async {
+    // Existing route and playback callers also open the first occurrence.
+    if (courseId.startsWith('yt-playlist-') &&
+        trackId.startsWith('yt-video-')) {
+      await saveSessionOccurrence((
+        courseId: courseId,
+        trackId: trackId,
+        ordinal: 0,
+      ));
+      return;
+    }
     await _writeSessionContext(trackId, courseId, 0);
     _forgetRemovedOrigin(trackId);
   }
 
-  Future<void> saveSessionOccurrence(PlaylistOccurrence key) async {
+  Future<void> saveSessionOccurrence(
+    PlaylistOccurrence key, {
+    bool freshStart = false,
+  }) async {
     if (!key.courseId.startsWith('yt-playlist-') ||
         !key.trackId.startsWith('yt-video-')) {
       throw ArgumentError.value(key);
     }
     final saved = await transaction(() async {
-      if ((await entryById(key.courseId))?.kind != 'course') return false;
+      if ((await entryById(key.courseId))?.kind != 'course') {
+        // Starting from an unsaved page is a direct start. Ignore a late
+        // write from a removed course without losing a newer origin.
+        if (!freshStart) return false;
+        await _deleteSessionContext(key.trackId);
+        return true;
+      }
       await _writeSessionContext(key.trackId, key.courseId, key.ordinal);
       return true;
     });
@@ -790,11 +820,12 @@ class LibraryDatabase extends _$LibraryDatabase {
   );
 
   Future<void> clearSessionContextOfTrack(String trackId) async {
-    await (delete(
-      sessionContexts,
-    )..where((c) => c.trackId.equals(trackId))).go();
+    await _deleteSessionContext(trackId);
     _forgetRemovedOrigin(trackId);
   }
+
+  Future<int> _deleteSessionContext(String trackId) =>
+      (delete(sessionContexts)..where((c) => c.trackId.equals(trackId))).go();
 
   Future<void> clearSessionContextsOf(String courseId) =>
       (delete(sessionContexts)..where((c) => c.courseId.equals(courseId))).go();
@@ -916,6 +947,8 @@ class LibraryDatabase extends _$LibraryDatabase {
       );
 
   /// A late write must not recreate progress after the playlist was removed.
+  /// Reject writes while the playlist is absent. A later re-add needs a
+  /// separate saved-playlist identity before accepting delayed receipts.
   Future<void> setOccurrenceCompleted(
     PlaylistOccurrence key, {
     required bool completed,

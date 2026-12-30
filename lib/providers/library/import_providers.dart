@@ -47,7 +47,14 @@ class SystemImportPickers implements ImportPickers {
     return [
       for (final file in result.files)
         if (file.path != null)
-          PickedFile(path: file.path!, name: file.name, sizeBytes: file.size),
+          PickedFile(
+            path: file.path!,
+            name: file.name,
+            sizeBytes: file.size,
+            // FileType.audio already filtered the selection, even when the
+            // display name has no extension. PlatformFile has no MIME type.
+            mimeType: 'audio/*',
+          ),
     ];
   }
 

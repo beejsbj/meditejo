@@ -18,13 +18,38 @@ String withoutSchedule(String title) {
 /// "Live", "Livestream", "Live stream" or "Stream", then days ("Mon-Fri",
 /// "Mondays", "Mon & Wed"), then a time ("09:30", "9.30am") and an
 /// optional zone, at the end, after an optional separator.
+/// A zone abbreviation can identify a time, even without minutes. A bare number
+/// in "Live Week 2" or "Live Monday 3" can identify the episode.
+const _weekday =
+    r'(?:mon(?:days?)?|tue(?:s(?:days?)?)?|wed(?:s|nesdays?)?|'
+    r'thu(?:r(?:s(?:days?)?)?)?|fri(?:days?)?|sat(?:urdays?)?|sun(?:days?)?)\.?';
+
+// A trailing word must be a recognized zone. Keep labels such as
+// "Monday 1 Rest" and "Monday 1 PM Talk" intact.
+// Alphabetic tzdata abbreviations (January and July 2026), plus common
+// broadcast labels for regions whose local clocks use numeric offsets.
+const _zone =
+    'ACDT|ACST|ADT|AEDT|AEST|AKDT|AKST|AST|AWST|BST|CAT|CDT|CEST|CET|CST|'
+    'ChST|EAT|EDT|EEST|EET|EST|GMT|HDT|HKT|HST|IDT|IST|JST|KST|MDT|MSK|'
+    'MST|NDT|NST|NZDT|NZST|PDT|PKT|PST|SAST|SST|UTC|WAT|WEST|WET|WIB|'
+    'WIT|WITA|ET|CT|MT|PT|AT|NT|SGT|ICT|BRT|BRST|ART|MYT|PHT|GST|'
+    'EAST|AET|ACT|AWT|CCT|FJT|NPT|BDT|TRT|UYT|CLT|CLST|PET|COT|VET';
+
 final _schedule = RegExp(
   r'\s*(?:[-–—|｜:·•]\s*)?\b(?:live\s*-?\s*stream(?:ed|ing|s)?|live|streams?)'
-  r'\s+(?:on\s+|every\s+)?'
-  r'(?:mon|tue|wed|thu|fri|sat|sun|week)[a-z]*\.?'
-  r'(?:\s*(?:[-–/&,]|to|and)\s*(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?)*'
-  r'\s*(?:at\s+|@\s*)?\d{1,2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?'
-  r'(?:\s*[a-z]{2,4})?\s*$',
+  r'\s+(?:every\s+week\.?|week\.?(?=\s*(?:at\s|@|\d{1,2}[:.]\d{2}))|(?:on\s+|every\s+)?'
+  '(?:$_weekday|week(?:ly|days?|ends?)'
+  r'\.?))'
+  r'(?:\s*(?:[-–/&,]|to|and)\s*'
+  '$_weekday)*'
+  r'\s*(?:(?:at\s+|@\s*)\d{1,2}(?:[:.]\d{2})?(?:\s*[ap]\.?m\.?)?'
+  r'|\d{1,2}[:.]\d{2}(?:\s*[ap]\.?m\.?)?'
+  r'|(?:0?[1-9]|1[0-2])\s*[ap]\.?m\.?'
+  r'|\d{1,2}(?=\s*'
+  '(?:$_zone)))'
+  r'(?:\s*'
+  '(?:$_zone))?'
+  r'\s*$',
   caseSensitive: false,
 );
 

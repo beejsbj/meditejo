@@ -13,6 +13,7 @@ Future<void> _pump(
   required double width,
   double scale = 1,
   Locale locale = const Locale('en'),
+  Set<String> downloaded = const {},
 }) async {
   final app = await LibraryTestApp.create(tester);
   await app.pump(
@@ -29,6 +30,7 @@ Future<void> _pump(
         ),
       ),
     ),
+    downloaded: downloaded,
   );
   tester.view.physicalSize = Size(width, 800);
   await DharmaSeedTestApp.settle(tester);
@@ -123,8 +125,16 @@ void main() {
   testWidgets('in German at 360 dp with 1.3x text, the title is whole', (
     tester,
   ) async {
-    await _pump(tester, width: 360, scale: 1.3, locale: const Locale('de'));
+    await _pump(
+      tester,
+      width: 360,
+      scale: 1.3,
+      locale: const Locale('de'),
+      downloaded: const {'unsaved'},
+    );
     _titleWhole(tester, 'Deine Bibliothek');
+    _titleWhole(tester, 'Zu Downloads');
+    expect(find.text('Zu Downloads').hitTestable(), findsOneWidget);
     expect(_add, findsOneWidget);
     expect(find.byKey(const ValueKey('you_button')), findsOneWidget);
     expect(tester.takeException(), isNull);

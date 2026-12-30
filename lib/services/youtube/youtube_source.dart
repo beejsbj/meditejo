@@ -468,7 +468,8 @@ class YoutubeSource
         .insertOnConflictUpdate(
           YoutubeVideosCompanion.insert(
             videoId: video.videoId,
-            title: withoutSchedule(video.title),
+            // Preserve the source. Schedule cleanup is for display only.
+            title: video.title,
             uploader: video.uploader,
             thumbnail: video.thumbnail,
             description: Value(video.description),
@@ -542,7 +543,7 @@ class YoutubeSource
             .insertOnConflictUpdate(
               YoutubePlaylistsCompanion.insert(
                 playlistId: id,
-                title: withoutSchedule(playlist.title),
+                title: playlist.title,
                 uploader: playlist.uploader,
                 thumbnail: playlist.thumbnail,
                 videoIds: jsonEncode(
@@ -876,7 +877,7 @@ class YoutubeSource
       final items = await _items(updated);
       await library.updateSnapshot(
         id,
-        title: updated.title,
+        title: withoutSchedule(updated.title),
         subtitle: updated.uploader,
         coverUrl: updated.thumbnail,
         itemCount: items.length,
@@ -1140,7 +1141,7 @@ class YoutubeSource
     final group =
         (parent == null ? null : await library.groupOf(parent)) ??
         await library.groupOf(id) ??
-        youtubeGroup(video.title);
+        youtubeGroup(withoutSchedule(video.title));
     final url = 'https://www.youtube.com/watch?v=$videoId';
     return Track(
       id: id,
@@ -1214,7 +1215,9 @@ class YoutubeSource
     return [
       for (final row in await db.youtubeSessions())
         if (activeVideoIds.contains(row.videoId) &&
-            ('${row.title} ${row.uploader}'.toLowerCase().contains(needle)))
+            ('${withoutSchedule(row.title)} ${row.uploader}'
+                .toLowerCase()
+                .contains(needle)))
           TrackSearchModel(
             id: ytVideoId(row.videoId),
             title: withoutSchedule(row.title),
@@ -1306,7 +1309,7 @@ class YoutubeSource
           title: withoutSchedule(row.title),
           subtitle: row.uploader,
           coverUrl: row.thumbnail,
-          group: youtubeGroup(row.title),
+          group: youtubeGroup(withoutSchedule(row.title)),
           itemCount: items.length,
           durationMs: _playlistDurationMs(items),
         ),
@@ -1321,7 +1324,7 @@ class YoutubeSource
           title: withoutSchedule(row.title),
           subtitle: row.uploader,
           coverUrl: row.thumbnail,
-          group: youtubeGroup(row.title),
+          group: youtubeGroup(withoutSchedule(row.title)),
           durationMs: row.durationSeconds > 0 ? row.durationSeconds * 1000 : 0,
         ),
       );

@@ -1,4 +1,5 @@
 import 'package:xml/xml.dart';
+import 'package:xml/xml_events.dart';
 
 /// A podcast or Atom feed, read into the shapes the library stores.
 class ParsedFeed {
@@ -85,14 +86,31 @@ class FeedFormatException implements Exception {
   String toString() => 'FeedFormatException: $message';
 }
 
-/// Whether [body] looks like the start of a feed (RSS 2.0 or Atom), checked
-/// cheaply without parsing everything.
+const _atomNamespace = 'http://www.w3.org/2005/Atom';
+
+// Keep accepting legacy feeds that omit the namespace entirely.
+bool _isAtomNamespace(String? prefix, String? uri) =>
+    uri == _atomNamespace || (prefix == null && (uri ?? '').isEmpty);
+
+/// Inspect only the first start tag so Atom prefixes resolve against the
+/// root's namespace declarations without reading the entire document.
 bool looksLikeFeed(String body) {
-  final head = body.length > 4096 ? body.substring(0, 4096) : body;
-  return RegExp(
-    r'<(rss|feed|rdf:RDF)[\s>]',
-    caseSensitive: false,
-  ).hasMatch(head);
+  // parseEvents is lazy. A fixed substring can split the opening tag
+  // after a long comment, dropping its namespace declarations.
+  try {
+    final root = parseEvents(
+      body,
+      withParent: true,
+    ).whereType<XmlStartElementEvent>().firstOrNull;
+    if (root == null) return false;
+    final name = root.name.toLowerCase();
+    return name == 'rss' ||
+        name == 'rdf:rdf' ||
+        (root.localName.toLowerCase() == 'feed' &&
+            _isAtomNamespace(root.namespacePrefix, root.namespaceUri));
+  } on XmlException {
+    return false;
+  }
 }
 
 /// Reads an RSS 2.0 or Atom feed. Relative addresses resolve against [base].
@@ -106,7 +124,8 @@ ParsedFeed parseFeed(String body, {Uri? base}) {
   final root = document.rootElement;
   return switch (root.name.local) {
     'rss' => _parseRss(root, base),
-    'feed' => _parseAtom(root, base),
+    'feed' when _isAtomNamespace(root.name.prefix, root.name.namespaceUri) =>
+      _parseAtom(root, base),
     _ => throw const FeedFormatException('Not an RSS or Atom feed'),
   };
 }
@@ -536,21 +555,41 @@ _Draft? _rssItem(
 
 // --------------------------------------------------------------------- Atom
 
+/// Follow the feed's namespace even when a child uses a different prefix.
+Iterable<XmlElement> _atomChildren(XmlElement parent, String local) {
+  if (parent.name.namespaceUri == _atomNamespace) {
+    return parent.findElements(local, namespace: _atomNamespace);
+  }
+  // In an unqualified feed, ignore extensions with their own default namespace.
+  return parent
+      .findElements(local)
+      .where((child) => (child.name.namespaceUri ?? '').isEmpty);
+}
+
+String _atomText(XmlElement parent, String local, {String? fallback}) {
+  final text = _text(_atomChildren(parent, local).firstOrNull);
+  if (text.isNotEmpty || fallback == null) return text;
+  return _text(_atomChildren(parent, fallback).firstOrNull);
+}
+
+String _atomAuthor(XmlElement parent) =>
+    _atomText(_atomChildren(parent, 'author').firstOrNull ?? parent, 'name');
+
 ParsedFeed _parseAtom(XmlElement feed, Uri? base) {
   String siteUrl = '';
   String licenseUrl = '';
-  for (final link in feed.findElements('link')) {
+  for (final link in _atomChildren(feed, 'link')) {
     final rel = link.getAttribute('rel') ?? 'alternate';
     final href = _resolve(link.getAttribute('href'), base);
     if (rel == 'alternate' && siteUrl.isEmpty) siteUrl = href;
     if (rel == 'license') licenseUrl = href;
   }
-  final author = _text(_child(_child(feed, 'author') ?? feed, 'name'));
+  final author = _atomAuthor(feed);
 
   final drafts = <_Draft>[];
   var skipped = 0;
   var index = 0;
-  for (final entry in feed.findElements('entry')) {
+  for (final entry in _atomChildren(feed, 'entry')) {
     final draft = _atomEntry(entry, index++, base, fallbackAuthor: author);
     if (draft == null) {
       skipped++;
@@ -559,17 +598,15 @@ ParsedFeed _parseAtom(XmlElement feed, Uri? base) {
     }
   }
 
-  final title = plainText(_text(_child(feed, 'title')));
-  final logo = _text(_child(feed, 'logo')).isNotEmpty
-      ? _text(_child(feed, 'logo'))
-      : _text(_child(feed, 'icon'));
+  final title = plainText(_atomText(feed, 'title'));
+  final logo = _atomText(feed, 'logo', fallback: 'icon');
   return ParsedFeed(
     title: title.isEmpty ? 'Untitled feed' : title,
-    description: plainText(_text(_child(feed, 'subtitle'))),
+    description: plainText(_atomText(feed, 'subtitle')),
     author: author,
     imageUrl: _resolve(logo, base),
     siteUrl: siteUrl,
-    copyright: _text(_child(feed, 'rights')),
+    copyright: _atomText(feed, 'rights'),
     licenseUrl: licenseUrl,
     licenseName: licenseNameFromUrl(licenseUrl),
     episodes: _order(drafts, serial: false),
@@ -587,7 +624,7 @@ _Draft? _atomEntry(
   String mime = '';
   int? length;
   String page = '';
-  for (final link in entry.findElements('link')) {
+  for (final link in _atomChildren(entry, 'link')) {
     final rel = link.getAttribute('rel') ?? 'alternate';
     final href = _resolve(link.getAttribute('href'), base);
     if (rel == 'enclosure' && url.isEmpty) {
@@ -603,12 +640,10 @@ _Draft? _atomEntry(
   }
   if (url.isEmpty) return null;
 
-  final title = plainText(_text(_child(entry, 'title')));
-  final body = _text(_child(entry, 'content')).isNotEmpty
-      ? _text(_child(entry, 'content'))
-      : _text(_child(entry, 'summary'));
-  final id = _text(_child(entry, 'id'));
-  final entryAuthor = _text(_child(_child(entry, 'author') ?? entry, 'name'));
+  final title = plainText(_atomText(entry, 'title'));
+  final body = _atomText(entry, 'content', fallback: 'summary');
+  final id = _atomText(entry, 'id');
+  final entryAuthor = _atomAuthor(entry);
   return _Draft(
     guid: id.isEmpty ? url : id,
     title: title.isEmpty ? 'Episode ${index + 1}' : title,
@@ -619,9 +654,7 @@ _Draft? _atomEntry(
     lengthBytes: length,
     durationMs: parseDurationMs(_text(_child(entry, 'duration', itunes: true))),
     publishedAt: parseFeedDate(
-      _text(_child(entry, 'published')).isNotEmpty
-          ? _text(_child(entry, 'published'))
-          : _text(_child(entry, 'updated')),
+      _atomText(entry, 'published', fallback: 'updated'),
     ),
     pageUrl: page,
     author: entryAuthor.isNotEmpty ? entryAuthor : fallbackAuthor,

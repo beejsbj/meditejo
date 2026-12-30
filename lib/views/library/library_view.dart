@@ -7,7 +7,9 @@ import 'package:medito/providers/categories/category_providers.dart';
 import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/providers/library/library_view_provider.dart';
 import 'package:medito/providers/main_tab_provider.dart';
+import 'package:medito/providers/meditation/downloaded_track_ids_provider.dart';
 import 'package:medito/services/library/library_models.dart';
+import 'package:medito/views/downloads/downloads_view.dart';
 import 'package:medito/views/library/import_view.dart';
 import 'package:medito/views/library/library_add_sheet.dart';
 import 'package:medito/views/library/library_widgets.dart';
@@ -25,14 +27,10 @@ import 'package:medito/widgets/cards/section_title.dart';
 /// Its header has a "+" ([showLibraryAddSheet]: Import, New playlist), as
 /// Home's and Explore's do, and the You button.
 ///
-/// From the top: the filter chips (All, Practice, Talks, and Downloads once
-/// something is downloaded), the user's labels (a practice's chip leads with
-/// its picture), the sort and the grid or
-/// list switch; then the library by form (#80): Practices and Talks (single
-/// sessions, by kind), Playlists and Courses, sessions as rows, playlists and courses as cards, and saved
-/// teachers last. Practice and Talks go by what a course's sessions are, so a
-/// course with both shows under either ([libraryEntryKinds]). There is no In
-/// progress here: Home's Continue has it.
+/// The downloads link opens every offline session. The chips, labels and sort
+/// apply only to saved entries. Sessions appear as rows, playlists and courses
+/// as cards, and saved teachers come last. A course with both practices and
+/// talks shows under either filter ([libraryEntryKinds]).
 class LibraryView extends ConsumerWidget {
   const LibraryView({super.key});
 
@@ -66,6 +64,34 @@ class LibraryView extends ConsumerWidget {
               : _LibraryBody(entries: data),
           error: (_, _) => const _EmptyLibrary(),
           loading: () => const Center(child: CircularProgressIndicator()),
+        ),
+      ),
+    );
+  }
+}
+
+/// A download can exist without a saved single or a saved parent course.
+class _DownloadsLink extends ConsumerWidget {
+  const _DownloadsLink();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final hasDownloads = ref.watch(
+      downloadedTrackIdsProvider.select((ids) => ids.isNotEmpty),
+    );
+    if (!hasDownloads) return const SizedBox.shrink();
+
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: kCardGutter - 8),
+        child: TextButton.icon(
+          key: const ValueKey('library_all_downloads'),
+          onPressed: () => Navigator.of(context).push<void>(
+            MaterialPageRoute(builder: (_) => const DownloadsView()),
+          ),
+          icon: const Icon(Icons.offline_pin_outlined),
+          label: Text(AppLocalizations.of(context)!.goToDownloads),
         ),
       ),
     );
@@ -248,6 +274,7 @@ class _Controls extends ConsumerWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const _DownloadsLink(),
         FilterChipBar<LibraryFilter>(
           semanticsLabel: l10n.libraryFilterLabel,
           selected: filter,
@@ -462,10 +489,15 @@ class _EmptyLibrary extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     return SingleChildScrollView(
-      child: _EmptyMessage(
-        title: l10n.libraryEmptyTitle,
-        body: l10n.libraryEmptyBody,
-        addKey: const ValueKey('library_empty_add'),
+      child: Column(
+        children: [
+          const _DownloadsLink(),
+          _EmptyMessage(
+            title: l10n.libraryEmptyTitle,
+            body: l10n.libraryEmptyBody,
+            addKey: const ValueKey('library_empty_add'),
+          ),
+        ],
       ),
     );
   }

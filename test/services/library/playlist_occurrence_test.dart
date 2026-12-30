@@ -310,6 +310,61 @@ void main() {
       },
     );
 
+    test(
+      'a late first occurrence cannot replace a newer origin before Undo',
+      () async {
+        await store.noteSessionOccurrence(_repeat);
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        await store.noteSessionOrigin(_a, _two);
+        await store.noteSessionOrigin(_a, _one);
+        expect(await store.sessionContext(_a), _two);
+        await undo();
+        expect(await store.sessionContext(_a), _two);
+      },
+    );
+
+    test(
+      'a fresh tap on an unsaved playlist forgets the previous course',
+      () async {
+        await store.noteSessionOccurrence(_repeat);
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        await store.noteSessionContext(_a, 'my-course-personal');
+        await store.startPlaylistOccurrence((
+          courseId: _one,
+          trackId: _a,
+          ordinal: 0,
+        ));
+        expect(await store.sessionContext(_a), isNull);
+        await undo();
+        expect(await store.sessionContext(_a), isNull);
+        await store.startPlaylistOccurrence(_repeat);
+        expect(await store.sessionOccurrence(_a), _repeat);
+      },
+    );
+
+    test('a rolled-back re-add does not consume an older Undo', () async {
+      await db.setOccurrenceCompleted(_repeat, completed: true);
+      final undo = (await store.removePlaylistWithUndo(_one))!;
+      await expectLater(
+        db.transaction(() async {
+          await db.insertEntry(
+            LibraryEntriesCompanion.insert(
+              sourceId: _one,
+              kind: 'course',
+              title: 'Replacement',
+              addedAt: DateTime.now(),
+            ),
+          );
+          throw StateError('rollback');
+        }),
+        throwsStateError,
+      );
+      expect(await store.contains(_one), isFalse);
+      await undo();
+      expect(await db.completedOccurrences(_one), {_repeat});
+      expect((await store.entry(_one))!.displayTitle, _one);
+    });
+
     test('Undo respects both a new origin and a direct start', () async {
       await store.noteSessionOccurrence(_repeat);
       await store.noteSessionOrigin(_b, _one);

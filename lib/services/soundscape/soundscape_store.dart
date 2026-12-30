@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../models/presets/preset.dart';
 import '../../models/soundscape/sound_mix.dart';
 import '../../models/soundscape/starter_presets.dart';
+import '../../utils/completed_tracks_storage.dart';
 
 /// Remembers the mixer: the current mix, the user's presets, the Sounds
 /// volume and what plays under each kind of session. Plain JSON in shared
@@ -82,6 +83,23 @@ class SoundscapeStore {
       name: name,
       mix: SoundMix.fromJson(json['layers']),
     );
+  }
+
+  /// Change just the stored name. A bell replacement can already be in
+  /// preferences while the controller is still waiting to reload. Avoid
+  /// re-encoding the slots through an older model and dropping newer fields.
+  bool renamePreset(String id, String name) {
+    final raw = _decode(presetsKey);
+    if (raw is! List) return false;
+    final matches = raw.whereType<Map<String, dynamic>>().where(
+      (row) => row['id'] == id,
+    );
+    if (matches.length != 1) return false;
+    final row = matches.single;
+    if (row['name'] is! String || row['name'] == name) return false;
+    row['name'] = name;
+    unawaited(_prefs.setString(presetsKey, jsonEncode(raw)));
+    return true;
   }
 
   void writePresets(List<Preset> presets) => unawaited(
@@ -168,7 +186,13 @@ class SoundscapeStore {
       // The plugin keeps the value in its cache even when the save failed: a
       // later call in this process would find nothing left to migrate and
       // write the version without the setting. Drop the cache's copy.
-      await _prefs.reload();
+      // This replaces the entire cache. Never apply an old snapshot over
+      // an acknowledged download or pending listening receipt.
+      await serializeStatsPreferences(
+        _prefs,
+        _prefs.reload,
+        reloadOnError: false,
+      );
       return;
     }
     await _prefs.setInt(sessionDefaultsVersionKey, _sessionDefaultsVersion);

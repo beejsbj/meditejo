@@ -26,13 +26,17 @@ Future<void> noteSessionOrigin(
     st,
   );
   try {
-    final noted = courseId != null && occurrenceOrdinal > 0
-        ? store.noteSessionOccurrence((
-            courseId: courseId,
-            trackId: trackId,
-            ordinal: occurrenceOrdinal,
-          ))
-        : store.noteSessionOrigin(trackId, courseId);
+    if (courseId != null &&
+        courseId.startsWith('yt-playlist-') &&
+        trackId.startsWith('yt-video-')) {
+      await store.startPlaylistOccurrence((
+        courseId: courseId,
+        trackId: trackId,
+        ordinal: occurrenceOrdinal,
+      ));
+      return;
+    }
+    final noted = store.noteSessionOrigin(trackId, courseId);
     if (courseId == null) {
       unawaited(noted.catchError(failed));
     } else {

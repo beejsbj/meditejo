@@ -108,8 +108,20 @@ Future<void> removeFromLibrary(
   }
 
   if (entry.sourceId.startsWith('yt-playlist-')) {
-    final undo = await store.removePlaylistWithUndo(entry.sourceId);
-    if (undo == null || !context.mounted) return;
+    final Future<void> Function() undo;
+    try {
+      final restoreSnapshot = await store.removePlaylistWithUndo(
+        entry.sourceId,
+      );
+      if (restoreSnapshot == null) return;
+      undo = restoreSnapshot;
+    } catch (_) {
+      showSnackBar(
+        context.mounted ? context : scaffoldMessengerKey.currentContext,
+        l10n.someThingWentWrong,
+      );
+      return;
+    }
     // The removed row may already be gone when Undo finishes. Use the
     // app messenger for Retry and keep the same transactional snapshot.
     var restoring = false;
@@ -130,7 +142,7 @@ Future<void> removeFromLibrary(
     }
 
     showSnackBar(
-      context,
+      context.mounted ? context : scaffoldMessengerKey.currentContext,
       l10n.libraryRemovedSnack,
       actionLabel: l10n.undo,
       onActionPressed: restore,
