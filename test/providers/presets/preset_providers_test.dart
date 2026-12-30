@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/models/cues/cue_settings.dart';
@@ -496,6 +498,46 @@ void main() {
       ]);
       expect(store.readPinnedPresets(), pins);
       expect(store.readLoadedPresets(), loadedIds);
+    });
+
+    test('rename keeps a concurrent bell rewrite and nested fields', () async {
+      await make();
+      final target = sit();
+      const other = Preset(
+        id: 'user-other',
+        name: 'Other',
+        slots: PresetSlots(length: PresetLength.openEnded()),
+      );
+      mixer()
+        ..putPreset(target)
+        ..putPreset(other);
+      // The preference cache has advanced ahead of the mixer listener.
+      final current = [
+        {
+          ...target.toJson(),
+          'bells': {'startSound': _gong},
+        },
+        {
+          ...other.toJson(),
+          'length': {'openEnded': true, 'futureMode': 42},
+        },
+      ];
+      const key = SoundscapeStore.presetsKey;
+      await prefs.setString(key, jsonEncode(current));
+      expect(
+        sound().userPresets.first.slots.bells!.asSettings.startSound,
+        _bowl,
+      );
+      mixer().renamePreset(target.id, 'Evening');
+      expect(
+        sound().userPresets.first.slots.bells!.asSettings.startSound,
+        _gong,
+      );
+      await prefs.reload();
+      expect(jsonDecode(prefs.getString(key)!), [
+        {...current.first, 'name': 'Evening'},
+        current.last,
+      ]);
     });
 
     test('ignores blank names, built-ins and a deleted preset', () async {

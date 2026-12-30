@@ -1648,10 +1648,7 @@ void main() {
         'back', (tester) async {
       phone(tester);
       await pump(tester);
-      expect(
-        find.byKey(const PageStorageKey('sounds_presets')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const PageStorageKey('sounds_presets')), findsOneWidget);
 
       await tester.enterText(search, 'rain');
       await tester.pumpAndSettle();
@@ -1677,10 +1674,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('sounds_search_clear')));
       await tester.pumpAndSettle();
       expect(empty, findsNothing);
-      expect(
-        find.byKey(const PageStorageKey('sounds_presets')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const PageStorageKey('sounds_presets')), findsOneWidget);
       expect(find.byKey(const ValueKey('sounds_search_clear')), findsNothing);
     });
 
