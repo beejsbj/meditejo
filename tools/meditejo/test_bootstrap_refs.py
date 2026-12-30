@@ -122,6 +122,7 @@ class BootstrapLifecycle(unittest.TestCase):
             self.retry_ids.append(int(args[3]))
             return
         if args[:3] == ('gh', 'run', 'download'):
+            self.assertEqual(int(args[3]), self.watches[-1])
             data = b'test only'
             (self.dest / 'unsigned.apk').write_bytes(data)
             (self.dest / 'build.json').write_text(json.dumps(dict(
