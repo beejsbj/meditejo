@@ -175,19 +175,31 @@ class DtCatalogue {
     return null;
   }
 
-  /// Years with talks in [channel], newest first.
-  List<int> years(DtChannel channel) {
-    final years = <int>{
-      for (final talk in talks)
-        if (talk.code == channel.code) ?talk.year,
-    };
-    return years.toList()..sort((a, b) => b.compareTo(a));
+  // Build the archive only when opened. Each catalogue (including a feed
+  // refresh) gets its own index, in the newest-first order of [talks].
+  late final _byYear = _groupByYear();
+
+  Map<String, Map<int, List<DtTalk>>> _groupByYear() {
+    final archive = <String, Map<int, List<DtTalk>>>{};
+    for (final talk in talks) {
+      final year = talk.year;
+      if (year == null) continue;
+      final years = archive[talk.code] ??= {};
+      (years[year] ??= []).add(talk);
+    }
+    return archive;
   }
 
-  List<DtTalk> yearTalks(DtChannel channel, int year) => [
-    for (final talk in talks)
-      if (talk.code == channel.code && talk.year == year) talk,
-  ];
+  /// Years with talks in [channel], newest first.
+  List<int> years(DtChannel channel) =>
+      (_byYear[channel.code]?.keys.toList() ?? <int>[])
+        ..sort((a, b) => b.compareTo(a));
+
+  int yearTalkCount(DtChannel channel, int year) =>
+      _byYear[channel.code]?[year]?.length ?? 0;
+
+  List<DtTalk> yearTalks(DtChannel channel, int year) =>
+      _byYear[channel.code]?[year]?.toList() ?? [];
 
   /// Talks whose title holds every word of [query] (each as a word prefix),
   /// newest first within the exact-phrase matches first.
