@@ -205,6 +205,13 @@ class CueMathTest {
         assertFalse(CueMath.spokenAllowed(due, due + 1000, 360_000.0))
     }
 
+    @Test fun aPulseDuringTheSameTickCanCrossTheQuietMinute() {
+        val due = CueMath.spokenAt(60_000.0, bellRang = false)
+        val dispatch = CueMath.advance(due, 60_000, 60_010, 1.0)
+        assertTrue(CueMath.spokenAllowed(due, due, 120_000.0))
+        assertFalse(CueMath.spokenAllowed(due, dispatch, 120_000.0))
+    }
+
     @Test fun aLineCanWaitAtMostThreeSecondsEvenWithNoEnd() {
         val due = 300_000.0
         for (end in listOf(600_000.0, null)) {
