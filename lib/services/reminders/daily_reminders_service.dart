@@ -74,7 +74,10 @@ class DailyRemindersService {
   final ReminderProvider reminders;
   final DateTime Function() clock;
 
+  final VoidCallback? onChoiceSaved;
+
   DailyRemindersService({
+    this.onChoiceSaved,
     required this.prefs,
     required this.reminders,
     this.clock = DateTime.now,
@@ -126,6 +129,7 @@ class DailyRemindersService {
       ),
     ]);
     if (generation != _generation) return series.onDay(1);
+    onChoiceSaved?.call();
     final scheduler = DailyRemindersScheduler(
       prefs: prefs,
       reminders: reminders,
@@ -140,6 +144,7 @@ class DailyRemindersService {
     _desired = null;
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, false);
     if (generation != _generation) return;
+    onChoiceSaved?.call();
     await _writeSeries(reminders);
   }
 }
@@ -252,15 +257,34 @@ class DailyRemindersScheduler {
     }
     final savedHour = prefs.getInt(SharedPreferenceConstants.savedHours);
     final savedMinute = prefs.getInt(SharedPreferenceConstants.savedMinutes);
-    final series = ReminderSeries.afterSession(
+    var series = ReminderSeries.afterSession(
       endMs: endMs,
       durationMs: durationMs,
       savedHour: savedHour,
       savedMinute: savedMinute,
     );
-    // Replaying a deleted completion can leave only very old history.
-    // Even a partially expired series can erase every near-term reminder.
-    if (!series.onDay(1).isAfter(clock())) return;
+    final now = clock();
+    if (!series.onDay(1).isAfter(now)) {
+      // Late recovery must neither install past dates nor discard the
+      // remaining ones. Preserve an intact replacement (e.g. after deletion).
+      if (!series.onDay(30).isAfter(now)) return;
+      final previous = _desired;
+      try {
+        if (await reminders.hasFullSeries().timeout(
+          const Duration(seconds: 2),
+        )) {
+          return;
+        }
+      } catch (e) {
+        AppLogger.w('REMINDER', 'Could not check pending dates: $e');
+      }
+      if (generation != _generation || !identical(previous, _desired)) return;
+      series = ReminderSeries.next(
+        now.add(const Duration(milliseconds: 1)),
+        series.hour,
+        series.minute,
+      );
+    }
     if (savedHour == null || savedMinute == null) {
       await Future.wait<void>([
         prefs.setInt(SharedPreferenceConstants.savedHours, series.hour),

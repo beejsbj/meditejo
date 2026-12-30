@@ -13,10 +13,8 @@ import 'package:medito/l10n/app_localizations.dart';
 import 'package:medito/models/local_all_stats.dart';
 import 'package:medito/models/local_audio_completed.dart';
 import 'package:medito/models/player/playback_request.dart';
-import 'package:medito/providers/notification/reminder_provider.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/providers/stats_provider.dart';
-import 'package:medito/services/reminders/daily_reminders_service.dart';
 import 'package:medito/utils/logger.dart';
 import 'package:medito/utils/notification_permission_flow.dart';
 import 'package:medito/utils/permission_handler.dart';
@@ -763,17 +761,9 @@ class _EndScreenViewState extends ConsumerState<EndScreenView>
       }
       if (!mounted) return;
 
-      final prefs = ref.read(sharedPreferencesProvider);
-      final service = DailyRemindersService(
-        prefs: prefs,
-        reminders: ref.read(reminderProvider),
-      );
-      await service.enableAt(time, l10n: AppLocalizations.of(context));
-      // The service saved the choice before dispatch. A late reply must
-      // read the winning values rather than write the old choice again.
-      if (!mounted) return;
-      ref.invalidate(reminderEnabledProvider);
-      ref.invalidate(reminderTimeProvider);
+      await ref
+          .read(dailyRemindersServiceProvider)
+          .enableAt(time, l10n: AppLocalizations.of(context));
 
       // No setState: reminderEnabledProvider flipping to true hides the card.
     } catch (e, s) {

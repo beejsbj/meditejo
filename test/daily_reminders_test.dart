@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/constants/strings/shared_preference_constants.dart';
 import 'package:medito/providers/notification/reminder_provider.dart';
+import 'package:medito/providers/providers.dart';
 import 'package:medito/services/reminders/daily_reminders_service.dart';
 import 'package:medito/utils/stats_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -20,6 +22,9 @@ class _Reminders implements ReminderProvider {
   bool holdAfterCommit = false;
   Completer<void>? entered;
   Completer<void>? resume;
+
+  @override
+  Future<bool> hasFullSeries() async => items.length == 16;
 
   @override
   Future<void> cancelDailyNotification() async {}
@@ -109,6 +114,46 @@ void main() {
       }
       expect(service.getSavedTime(), TimeOfDay(hour: hour, minute: minute));
     }
+
+    test(
+      'late recovery restores all future dates after missing day one',
+      () async {
+        await prefs.setInt(SharedPreferenceConstants.savedHours, 7);
+        await prefs.setInt(SharedPreferenceConstants.savedMinutes, 30);
+        await scheduler.rescheduleAfterSession(
+          endMs: DateTime(2026, 3, 6, 7).millisecondsSinceEpoch,
+          durationMs: 600000,
+        );
+        checkSeries(7, 30);
+      },
+    );
+
+    test('the shared choice updates before notification replies', () async {
+      final scope = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          reminderProvider.overrideWithValue(reminders),
+        ],
+      );
+      addTearDown(scope.dispose);
+      final settings = scope.read(dailyRemindersServiceProvider);
+      expect(scope.read(reminderEnabledProvider), isFalse);
+      expect(scope.read(reminderTimeProvider), isNull);
+      reminders.entered = Completer<void>();
+      reminders.resume = Completer<void>();
+      final enable = settings.enableAt(selected);
+      await reminders.entered!.future;
+      try {
+        expect(scope.read(reminderEnabledProvider), isTrue);
+        expect(scope.read(reminderTimeProvider), selected);
+        await settings.disable();
+        expect(scope.read(reminderEnabledProvider), isFalse);
+      } finally {
+        reminders.resume!.complete();
+      }
+      await enable;
+      expect(scope.read(reminderEnabledProvider), isFalse);
+    });
 
     test('a deleted completion replay keeps all 16 future dates', () async {
       final now = service.clock();

@@ -741,6 +741,61 @@ void main() {
     },
   );
 
+  for (final distinct in [false, true]) {
+    test(
+      'midnight ambiguity at the displayed end (new play: $distinct)',
+      () async {
+        final shown = DateTime(2026, 10, 14, 23, 55).millisecondsSinceEpoch;
+        final length = distinct ? 1200000 : 600000;
+        final legacy = LocalAllStats.empty().copyWith(
+          totalTracksCompleted: 1,
+          totalTimeListened: length,
+          audioCompleted: [
+            LocalAudioCompleted(
+              id: 'new',
+              timestamp: shown,
+              durationMs: length,
+            ),
+          ],
+          completionReceipts: [
+            jsonEncode(['completion', 'new', shown + 600000]),
+            jsonEncode(['completion', 'new', shown + (distinct ? length : 0)]),
+            if (distinct) jsonEncode(['repeat', 'new', shown + length]),
+          ],
+        );
+        for (final reverse in [false, true]) {
+          await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
+          await restart();
+          for (final offset in reverse ? [600000, 0, 0] : [0, 600000, 0]) {
+            final duration = !distinct && offset == 0 ? 420000 : 600000;
+            expect(
+              await handleStats(
+                payload(end: shown + offset, duration: duration),
+              ),
+              isTrue,
+            );
+            await restart();
+          }
+          final stats = await manager.localAllStats;
+          expect(stats.audioCompleted!.first.creditTimeMs, isNull);
+          expect(stats.audioCompleted!.first.initialElapsedMs, isNull);
+          expect(stats.totalTracksCompleted, distinct ? 2 : 1);
+          expect(stats.totalTimeListened, distinct ? 1800000 : 600000);
+          if (distinct) {
+            final added = stats.audioCompleted!.last;
+            expect(added.creditTimeMs, shown);
+            await manager.removeAudioCompleted(added);
+            await restart();
+            expect(await handleStats(payload(end: shown)), isTrue);
+            final remaining = await manager.localAllStats;
+            expect(remaining.totalTimeListened, length);
+            expect(remaining.audioCompleted!.single.initialElapsedMs, isNull);
+          }
+        }
+      },
+    );
+  }
+
   for (final aggregate in [false, true]) {
     for (final reverse in [false, true]) {
       test(

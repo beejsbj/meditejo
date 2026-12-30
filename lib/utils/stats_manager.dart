@@ -246,17 +246,25 @@ class StatsManager {
                     jsonEncode(['completion', entry.id, entry.timestamp]),
                   )),
       );
-      if (!replay && legacy >= 0) {
-        // A midnight loop can share its displayed start with the end of
-        // an older queued play. Preserve its separate normal credit before
-        // adding a receipt at that display time.
+      final end = audioCompleted.creditTimeMs ?? audioCompleted.timestamp;
+      if (replay &&
+          history.any(
+            (r) => r.id == audioCompleted.id && r.creditTimeMs == end,
+          )) {
+        return;
+      }
+      if (legacy >= 0) {
         final row = history[legacy];
-        final prior = AudioCompletionTracker.creditForOrdering(
+        final prior = AudioCompletionTracker.unambiguousCredit(
           row,
           receipts.toSet(),
           history,
         );
-        if (prior != row.timestamp && prior != audioCompleted.creditTimeMs) {
+        // Both an unshifted and a shifted replay can be a tombstone.
+        // Ambiguity must never relabel a row or swallow a new play.
+        if (prior == null || (replay && prior != end)) {
+          legacy = -1;
+        } else if (!replay && prior != row.timestamp && prior != end) {
           final rows = [...history];
           rows[legacy] = row.copyWith(
             creditTimeMs: prior,
@@ -268,18 +276,6 @@ class StatsManager {
       }
       if (replay) {
         if (legacy < 0) return;
-        final row = history[legacy];
-        // A deleted play can have the same displayed midnight start.
-        // Its replay proves that it happened, not that this row owns it.
-        // Leave ambiguous legacy metadata untouched in either arrival order.
-        if (audioCompleted.creditTimeMs != null) {
-          final credit = AudioCompletionTracker.creditForOrdering(
-            row,
-            receipts.toSet(),
-            history,
-          );
-          if (credit != audioCompleted.creditTimeMs) return;
-        }
       } else {
         _allStats = _allStats!.copyWith(
           completionReceipts: [...receipts, completionId],
@@ -290,13 +286,16 @@ class StatsManager {
         // A legacy row with unknown minutes must still display as unknown.
         final rows = [...history];
         rows[legacy] = rows[legacy].copyWith(
-          creditTimeMs: audioCompleted.creditTimeMs,
+          creditTimeMs: end,
           initialElapsedMs: elapsed,
         );
         _allStats = _allStats!.copyWith(audioCompleted: rows);
         await _saveLocalAllStatsToSharedPrefs();
         return;
       }
+      // Record even an unshifted end. A later midnight play can have
+      // exactly the same display time, including after a restart.
+      audioCompleted = audioCompleted.copyWith(creditTimeMs: end);
     }
 
     // Update stats with the completed audio

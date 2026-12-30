@@ -39,7 +39,7 @@ class LocalAudioCompleted {
   /// sessions sat in this app.
   final String? title;
 
-  /// Original credit time if the history date was moved across midnight.
+  /// Exact receipt time, even if the displayed time did not move.
   /// Legacy entries have only the displayed timestamp.
   @JsonKey(includeIfNull: false)
   final int? creditTimeMs;

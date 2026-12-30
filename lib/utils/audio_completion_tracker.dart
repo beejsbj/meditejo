@@ -104,6 +104,14 @@ class AudioCompletionTracker {
     LocalAudioCompleted row,
     Set<String> receipts,
     List<LocalAudioCompleted> rows,
+  ) => unambiguousCredit(row, receipts, rows) ?? row.timestamp;
+
+  // A displayed end and one or more shifted ends can all fit a row.
+  // The ordering fallback is not evidence that this row owns a receipt.
+  static int? unambiguousCredit(
+    LocalAudioCompleted row,
+    Set<String> receipts,
+    List<LocalAudioCompleted> rows,
   ) {
     final known = row.creditTimeMs;
     if (known != null) return known;
@@ -113,11 +121,13 @@ class AudioCompletionTracker {
         !checkTrackCrossedMidnight(
           endTimestamp: shown + length,
           duration: length,
-        ) ||
-        receipts.contains(jsonEncode(['completion', row.id, shown]))) {
+        )) {
       return shown;
     }
-    int? candidate;
+    int? candidate =
+        receipts.contains(jsonEncode(['completion', row.id, shown]))
+        ? shown
+        : null;
     for (final id in receipts) {
       try {
         if (jsonDecode(id) case [
@@ -136,7 +146,7 @@ class AudioCompletionTracker {
               )) {
             continue;
           }
-          if (candidate != null) return shown;
+          if (candidate != null) return null;
           candidate = time;
         }
       } on FormatException {
