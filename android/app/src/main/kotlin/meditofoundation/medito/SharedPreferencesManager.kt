@@ -26,11 +26,13 @@ object SharedPreferencesManager {
         }
     }
 
-    fun getPendingCompletions(context: Context): List<CompletionData> =
-        PendingCompletions.read(
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).all,
-            KEY_LAST_COMPLETED_TRACK,
-        )
+    // Snapshot once. A repeat saved while the normal batch is being
+    // dispatched belongs to the next replay, along with its normal credit.
+    fun pendingPlayback(context: Context): Pair<List<CompletionData>, List<CompletionData>> {
+        val entries = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).all
+        val normal = PendingCompletions.read(entries, KEY_LAST_COMPLETED_TRACK)
+        return normal to repeats(parseRepeats(entries[KEY_PENDING_REPEATS] as? String))
+    }
 
     fun acknowledgeCompletion(context: Context, receipt: CompletionData) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -61,9 +63,7 @@ object SharedPreferencesManager {
         writePendingRepeats(context, pending)
     }
 
-    @Synchronized
-    fun getPendingRepeats(context: Context): List<CompletionData> {
-        val pending = readPendingRepeats(context)
+    private fun repeats(pending: JSONArray): List<CompletionData> {
         return (0 until pending.length()).mapNotNull { i ->
             try {
                 val json = pending.getJSONObject(i)
@@ -100,7 +100,12 @@ object SharedPreferencesManager {
 
     private fun readPendingRepeats(context: Context): JSONArray {
         val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_PENDING_REPEATS, null) ?: return JSONArray()
+            .getString(KEY_PENDING_REPEATS, null)
+        return parseRepeats(raw)
+    }
+
+    private fun parseRepeats(raw: String?): JSONArray {
+        if (raw == null) return JSONArray()
         return try {
             JSONArray(raw)
         } catch (e: JSONException) {

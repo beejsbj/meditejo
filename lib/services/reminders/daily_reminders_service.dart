@@ -17,12 +17,19 @@ export 'reminder_series.dart' show anchorPreferringSavedTime;
 // Settings and completion refreshes write the same notification IDs.
 // Keep platform operations ordered across service instances.
 Future<void>? _writes;
-Future<void> _writeReminders(Future<void> Function() action) async {
+Future<void> _writeReminders(
+  Future<void> Function() action, {
+  bool cancel = false,
+}) async {
   final previous = _writes;
   final done = Completer<void>();
   _writes = done.future;
   try {
-    if (previous != null) await previous;
+    if (previous != null) {
+      // Disable takes effect even while a platform schedule is stalled.
+      // Cancel again after its reply in case it installed another date.
+      await Future.wait([previous, if (cancel) action()]);
+    }
     await action();
   } finally {
     // Do not keep a completed future (or its zone) between writes.
@@ -94,7 +101,7 @@ class DailyRemindersService {
     await _writeReminders(() async {
       await reminders.cancelDailyNotification();
       await reminders.cancelReminderSeries();
-    });
+    }, cancel: true);
   }
 
   Future<void> _saveTime(TimeOfDay time) async {
@@ -219,6 +226,10 @@ class DailyRemindersScheduler {
       );
     }
 
+    if (prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
+        false) {
+      return;
+    }
     final scheduledReminders = items
         .map(
           (e) => ScheduledReminder(

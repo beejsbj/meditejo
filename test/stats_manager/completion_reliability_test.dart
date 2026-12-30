@@ -6,6 +6,7 @@ import 'package:medito/constants/strings/shared_preference_constants.dart';
 import 'package:medito/constants/types/type_constants.dart';
 import 'package:medito/models/local_all_stats.dart';
 import 'package:medito/models/local_audio_completed.dart';
+import 'package:medito/services/reminders/reminder_series.dart';
 import 'package:medito/utils/stats_manager.dart';
 import 'package:medito/utils/stats_updater.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -365,7 +366,7 @@ void main() {
       await manager.removeAudioCompleted(rows.last);
       expect(await handleStats(payload(end: last)), isTrue);
       await pendingCompletionReminders;
-      expect(anchors, [last, first]);
+      expect(anchors, [last]);
     },
   );
 
@@ -424,6 +425,103 @@ void main() {
       },
     );
   }
+
+  test('a deleted replay cannot bring tomorrow’s 20:00 forward', () async {
+    await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+    final yesterday = now.subtract(const Duration(days: 1));
+    List<DateTime> dates = [];
+    reminderReschedulerOverride =
+        ({required int endMs, required int durationMs}) async {
+          final series = ReminderSeries.afterSession(
+            endMs: endMs,
+            durationMs: durationMs,
+            savedHour: 20,
+            savedMinute: 0,
+          );
+          dates = [
+            for (final day in [...List.generate(15, (i) => i + 1), 30])
+              series.onDay(day),
+          ];
+        };
+    addTearDown(() => reminderReschedulerOverride = null);
+    expect(
+      await handleStats(payload(end: yesterday.millisecondsSinceEpoch)),
+      isTrue,
+    );
+    expect(await handleStats(payload()), isTrue);
+    await pendingCompletionReminders;
+    final session = (await manager.localAllStats).audioCompleted!.last;
+    await manager.removeAudioCompleted(session);
+    await reminderReschedulerOverride!(
+      endMs: now.millisecondsSinceEpoch,
+      durationMs: 0,
+    );
+    final active = [...dates];
+    expect(active.first, DateTime(2026, 10, 16, 20));
+    await restart();
+    expect(await handleStats(payload()), isTrue);
+    await pendingCompletionReminders;
+    expect(dates, active);
+    expect(
+      await handleStats(payload(end: yesterday.millisecondsSinceEpoch)),
+      isTrue,
+    );
+    await pendingCompletionReminders;
+    expect(dates, active);
+  });
+
+  test(
+    'a pending play ending at a legacy loop start earns separate credit',
+    () async {
+      final shown = DateTime(2026, 10, 14, 23, 55).millisecondsSinceEpoch;
+      final end = shown + 600000;
+      final legacy = LocalAllStats.empty().copyWith(
+        totalTracksCompleted: 1,
+        totalTimeListened: 1200000,
+        audioCompleted: [
+          LocalAudioCompleted(id: 'new', timestamp: shown, durationMs: 1200000),
+        ],
+        completionReceipts: [
+          jsonEncode(['completion', 'new', end]),
+          jsonEncode(['repeat', 'new', end + 600000]),
+        ],
+      );
+      await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
+      expect(await handleStats(payload(end: shown)), isTrue);
+      await restart();
+      for (final time in [shown, end]) {
+        expect(await handleStats(payload(end: time)), isTrue);
+      }
+      final stats = await manager.localAllStats;
+      expect(stats.totalTracksCompleted, 2);
+      expect(stats.totalTimeListened, 1800000);
+      expect(stats.audioCompleted!.map((r) => r.creditTimeMs ?? r.timestamp), [
+        end,
+        shown,
+      ]);
+      await manager.removeAudioCompleted(stats.audioCompleted!.last);
+      expect((await manager.localAllStats).totalTimeListened, 1200000);
+    },
+  );
+
+  test(
+    'deleting a longer manual session leaves its shorter noon twin',
+    () async {
+      for (final duration in [300000, 900000]) {
+        await manager.addAudioCompleted(
+          LocalAudioCompleted(
+            id: 'manual',
+            timestamp: now.millisecondsSinceEpoch,
+          ),
+          duration,
+        );
+      }
+      await manager.removeAudioCompleted(
+        (await manager.localAllStats).audioCompleted!.last,
+      );
+      expect((await manager.localAllStats).totalTimeListened, 300000);
+    },
+  );
 
   test('a loop aggregate cannot claim a deleted midnight receipt', () async {
     final shown = DateTime(2026, 10, 14, 23, 55).millisecondsSinceEpoch;

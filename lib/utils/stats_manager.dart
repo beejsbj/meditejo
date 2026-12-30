@@ -233,7 +233,7 @@ class StatsManager {
       // A replay gives us the original elapsed time even when that history
       // already has a receipt. Never recreate a deleted row.
       final history = _allStats!.audioCompleted ?? <LocalAudioCompleted>[];
-      final legacy = history.indexWhere(
+      var legacy = history.indexWhere(
         (entry) =>
             entry.id == audioCompleted.id &&
             entry.timestamp == audioCompleted.timestamp &&
@@ -247,6 +247,26 @@ class StatsManager {
                     jsonEncode(['completion', entry.id, entry.timestamp]),
                   )),
       );
+      if (!replay && legacy >= 0) {
+        // A midnight loop can share its displayed start with the end of
+        // an older queued play. Preserve its separate normal credit before
+        // adding a receipt at that display time.
+        final row = history[legacy];
+        final prior = AudioCompletionTracker.creditForOrdering(
+          row,
+          receipts.toSet(),
+          history,
+        );
+        if (prior != row.timestamp && prior != audioCompleted.creditTimeMs) {
+          final rows = [...history];
+          rows[legacy] = row.copyWith(
+            creditTimeMs: prior,
+            initialElapsedMs: prior - row.timestamp,
+          );
+          _allStats = _allStats!.copyWith(audioCompleted: rows);
+          legacy = -1;
+        }
+      }
       if (replay && legacy < 0) return;
       if (!replay) {
         _allStats = _allStats!.copyWith(
@@ -358,12 +378,14 @@ class StatsManager {
         if (_allStats == null) return;
 
         final currentList = _allStats!.audioCompleted ?? [];
+        final length = session.durationMs;
         // Crossing midnight can give separate plays the same display time.
         final index = currentList.indexWhere(
           (a) =>
               a.id == session.id &&
               a.timestamp == session.timestamp &&
-              a.creditTimeMs == session.creditTimeMs,
+              a.creditTimeMs == session.creditTimeMs &&
+              (length == null || a.durationMs == length),
         );
         // A replay may have repaired the raw time while confirmation was
         // open. Refresh the selection instead of guessing by display time.

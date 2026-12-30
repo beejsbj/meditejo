@@ -130,6 +130,7 @@ void main() {
           durationMs: 0,
         );
         await reminders.entered!.future;
+        expect(reminders.items, before);
         final off = service.disable();
         try {
           await Future<void>.delayed(Duration.zero);
@@ -137,14 +138,14 @@ void main() {
             prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled),
             isFalse,
           );
-          expect(reminders.items, before);
-          expect(reminders.cancellations, 1);
+          expect(reminders.items, isEmpty);
+          expect(reminders.cancellations, 2);
         } finally {
           reminders.resume!.complete();
         }
         await Future.wait([refresh, off]);
         expect(reminders.items, isEmpty);
-        expect(reminders.cancellations, 2);
+        expect(reminders.cancellations, 3);
       },
     );
 

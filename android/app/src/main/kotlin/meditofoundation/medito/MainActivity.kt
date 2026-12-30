@@ -527,7 +527,7 @@ class MainActivity : FlutterFragmentActivity(), MeditoAndroidAudioServiceManager
 
     private fun checkAndSendCompletionData() {
         activityScope.launch(Dispatchers.IO) {
-            val pending = SharedPreferencesManager.getPendingCompletions(this@MainActivity)
+            val (pending, pendingRepeats) = SharedPreferencesManager.pendingPlayback(this@MainActivity)
             for (completionData in pending) {
                 try {
                     withContext(Dispatchers.Main) {
@@ -544,7 +544,6 @@ class MainActivity : FlutterFragmentActivity(), MeditoAndroidAudioServiceManager
                 }
             }
 
-            val pendingRepeats = SharedPreferencesManager.getPendingRepeats(this@MainActivity)
             if (pendingRepeats.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
                     pendingRepeats.forEach { repeat ->

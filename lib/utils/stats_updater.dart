@@ -226,20 +226,22 @@ Future<void>? _reminderTail;
 Future<void> get pendingCompletionReminders =>
     _reminderTail ?? Future<void>.value();
 
-void _scheduleLatestCompletion(StatsManager manager) {
+void _scheduleLatestCompletion(StatsManager manager, String trigger) {
   final turn = pendingCompletionReminders
       .then((_) async {
         final stats = await manager.localAllStats;
         final receipts = stats.completionReceipts.toSet();
         // Receipt tombstones prevent replay after deletion. Only a surviving
         // session can anchor the streak and score shown in the reminder.
+        var survives = false;
         int? latest;
         int? duration;
         for (final row in stats.audioCompleted ?? <LocalAudioCompleted>[]) {
           final end = row.creditTimeMs ?? row.timestamp;
           final elapsed = row.initialElapsedMs ?? row.realOrDurationMs;
-          if ((latest == null || end > latest) &&
-              receipts.contains(jsonEncode(['completion', row.id, end]))) {
+          final key = jsonEncode(['completion', row.id, end]);
+          if (key == trigger) survives = true;
+          if ((latest == null || end > latest) && receipts.contains(key)) {
             latest = end;
             // An unshifted normal receipt started on its own day. A
             // legacy aggregate crossing midnight includes later loops.
@@ -255,9 +257,16 @@ void _scheduleLatestCompletion(StatsManager manager) {
             }
           }
         }
-        if (latest != null && duration != null) {
-          await _rescheduleReminders(endMs: latest, durationMs: duration);
+        // Deletion deliberately schedules from now. A duplicate of the
+        // deleted receipt cannot replace that series with yesterday's.
+        if (!survives || latest == null || duration == null) return;
+        // A surviving older replay can arrive in the same batch as that
+        // tombstone. Do not use it to move the anchor backwards either.
+        for (final receipt in receipts) {
+          final normal = _normalReceipt(receipt);
+          if (normal != null && normal.end > latest) return;
         }
+        await _rescheduleReminders(endMs: latest, durationMs: duration);
       })
       .catchError((Object error) {
         AppLogger.e('STATS', 'Could not check reminder anchor', error);
@@ -370,7 +379,7 @@ Future<bool> _handleStats(
       );
     }
 
-    _scheduleLatestCompletion(statsManager);
+    _scheduleLatestCompletion(statsManager, completionId);
 
     // Optional Health writes follow local recording and never request permission.
     await _syncHealthKit(payload).catchError((e) {

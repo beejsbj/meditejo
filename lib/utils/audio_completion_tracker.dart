@@ -30,7 +30,7 @@ class AudioCompletionTracker {
           checkTrackCrossedMidnight(endTimestamp: end, duration: elapsed) &&
           // An aggregate that includes loops can end at a later, deleted
           // play's receipt. Wait for the original replay when ambiguous.
-          _repeatCredit(row, receipts, rows) == end &&
+          creditForOrdering(row, receipts, rows) == end &&
           claimed.add((row.id, end))) {
         repaired ??= [...rows];
         repaired[i] = row.copyWith(creditTimeMs: end);
@@ -100,7 +100,7 @@ class AudioCompletionTracker {
   // duration is an upper bound, not its original elapsed time. Use the
   // sole unclaimed normal receipt inside that span for ordering only.
   // Leave the actual row and reminder anchor for its original replay.
-  static int _repeatCredit(
+  static int creditForOrdering(
     LocalAudioCompleted row,
     Set<String> receipts,
     List<LocalAudioCompleted> rows,
@@ -179,7 +179,7 @@ class AudioCompletionTracker {
       for (var i = 0; i < entries.length; i++) {
         final entry = entries[i];
         if (entry.id != trackId || entry.durationMs == null) continue;
-        final credited = _repeatCredit(entry, receipts, entries);
+        final credited = creditForOrdering(entry, receipts, entries);
         if ((repeatEndMs == null || credited <= repeatEndMs) &&
             (latestCredit == null || credited >= latestCredit)) {
           latest = i;
