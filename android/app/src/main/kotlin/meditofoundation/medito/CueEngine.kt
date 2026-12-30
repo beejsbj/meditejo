@@ -123,11 +123,11 @@ internal class CueEngine(
     // ---- Lifecycle -------------------------------------------------------
 
     /** Applies a configuration. Mid-session it re-arms the cues from where the session is. */
-    fun configure(cfg: CueConfig) {
+    fun configure(cfg: CueConfig, repeats: Boolean = repeating()) {
         val live = phase == Phase.PLAYING || phase == Phase.EXTENSION || phase == Phase.COUNTDOWN || phase == Phase.HOLD
         if (!live) stopTimers()
         // A repeating recording has no holds: its silence is all after the last pass.
-        val holds = if (cfg.isTimer || repeating()) emptyList() else cfg.holds
+        val holds = if (cfg.isTimer || repeats) emptyList() else cfg.holds
         // Before a session the player may still hold the previous recording, so
         // its length says nothing about this one: the holds come from this
         // recording's own pause map and are not checked against it.

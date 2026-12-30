@@ -465,7 +465,14 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       // Android already aborted this attempt. On iOS retain the existing
       // stop-on-Back behavior if a resume seek failed after playback began.
       _releaseDnd();
-      if (!Platform.isIOS) _playRequested = false;
+      if (!Platform.isIOS) {
+        _playRequested = false;
+        // Android aborted the players, but a failed autoplay can still
+        // own the Dart mixer from the previous session.
+        if (ref.exists(soundscapeProvider)) {
+          ref.read(soundscapeProvider.notifier).endSession();
+        }
+      }
       _countdownPoll?.cancel();
       _countdownPoll = null;
       _countdownExpected = false;

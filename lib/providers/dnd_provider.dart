@@ -78,26 +78,33 @@ class DndNotifier extends Notifier<bool> {
   }
 
   Future<void> _filterTail = Future<void>.value();
-  bool _applied = false;
+  bool _releaseDue = false;
+  static const _filterTimeout = Duration(seconds: 2);
 
-  /// Applies or lifts Do Not Disturb around playback. Best effort: no-op when
-  /// the preference is off or access has been revoked.
+  /// Order filter requests across a handoff. Android applies these in
+  /// channel order, but a missing reply must never prevent the release.
   Future<void> setDndMode(bool enable) =>
       _filterTail = _filterTail.then((_) => _applyFilter(enable));
 
   Future<void> _applyFilter(bool enable) async {
     if (!Platform.isAndroid) return;
-
     try {
-      final hasAccess = await _dndPlugin.isNotificationPolicyAccessGranted();
-      if (hasAccess && (enable ? state : _applied)) {
-        await _dndPlugin.setInterruptionFilter(
-          enable ? InterruptionFilter.alarms : InterruptionFilter.all,
-        );
-        _applied = enable;
+      if (enable) {
+        if (!state) return;
+        if (!await hasAccess().timeout(_filterTimeout) || !state) return;
+      } else if (!_releaseDue) {
+        return;
       }
-    } catch (e) {
-      // Handle the error silently as this is a best-effort feature
+      // The Android plugin also checks access inside each setter.
+      // Once dispatched, an unacknowledged enable may already be active.
+      final applied = _dndPlugin.setInterruptionFilter(
+        enable ? InterruptionFilter.alarms : InterruptionFilter.all,
+      );
+      if (enable) _releaseDue = true;
+      await applied.timeout(_filterTimeout);
+      if (!enable) _releaseDue = false;
+    } catch (_) {
+      // Best effort if notification access was revoked or a reply was lost.
     }
   }
 }

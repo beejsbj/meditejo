@@ -1799,7 +1799,9 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         // not cut the autoplay interlude or its hold short.
         if (args["update"] == true && cues.phase == CueEngine.Phase.ENDED) return
         sessionBells.disable()
-        cues.configure(CueConfig.fromMap(args))
+        // Initial configuration precedes replacing the old Media3 queue.
+        // Use this request's mode when mapping Resume across silent holds.
+        cues.configure(CueConfig.fromMap(args), repeats = currentRepeatMode != RepeatMode.NONE)
     }
 
     fun holdInterlude(seconds: Int, ready: () -> Unit) {

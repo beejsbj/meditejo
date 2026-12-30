@@ -632,11 +632,13 @@ class IosAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> pause() async {
+    final generation = _cueGeneration;
     if (_nativeCues && (_nativeCountdown || _nativeExtending)) {
       _nativeHoldPaused = true;
       await NativeCueController.channel.invokeMethod<void>('setHeld', {
         'held': true,
       });
+      if (generation != _cueGeneration) return;
       _sessionCompleted.add(false);
     }
     unawaited(_player.pause());
@@ -673,11 +675,12 @@ class IosAudioHandler extends BaseAudioHandler {
   /// player is still paused, so an abandoned pause does not keep the app in
   /// background-audio state indefinitely.
   void _schedulePauseDeactivation() {
+    final generation = _cueGeneration;
     _pauseDeactivationTimer?.cancel();
     _pauseDeactivationTimer = Timer(_pauseGracePeriod, () {
       if ((!_player.playing ||
           _player.processingState == ProcessingState.completed)) {
-        unawaited(_deactivateSession());
+        unawaited(_deactivateSession(generation));
       }
     });
   }
@@ -693,10 +696,10 @@ class IosAudioHandler extends BaseAudioHandler {
   /// running in the background, draining the battery. The
   /// `notifyOthersOnDeactivation` option lets other apps (e.g. music) resume
   /// once we release the session.
-  Future<void> _deactivateSession([int? generation]) async {
+  Future<void> _deactivateSession(int generation) async {
     try {
       final session = await AudioSession.instance;
-      if (generation != null && generation != _cueGeneration) return;
+      if (generation != _cueGeneration) return;
       await session.setActive(
         false,
         avAudioSessionSetActiveOptions:
@@ -884,13 +887,14 @@ class IosAudioHandler extends BaseAudioHandler {
 
   /// The Swift bell and silent keep-alive must finish before deactivation.
   void _releaseAfterTail(int tailMs) {
+    final generation = _cueGeneration;
     _nativeTailRelease?.cancel();
     _nativeTailRelease = Timer(Duration(milliseconds: tailMs + 350), () {
       if (_nativeCues &&
           !_nativeExtending &&
           (!_player.playing ||
               _player.processingState == ProcessingState.completed)) {
-        unawaited(_deactivateSession());
+        unawaited(_deactivateSession(generation));
       }
     });
   }
