@@ -10,11 +10,13 @@ import 'package:medito/models/pack/pack_model.dart';
 import 'package:medito/models/player/playback_request.dart';
 import 'package:medito/providers/background_sounds/background_sounds_notifier.dart';
 import 'package:medito/providers/cues/cue_settings_provider.dart';
+import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/providers/player/android_playback_start.dart';
 import 'package:medito/providers/player/sleep_timer_provider.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/providers/review_service_provider.dart';
 import 'package:medito/providers/stats_provider.dart';
+import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/review_service.dart';
 import 'package:medito/src/audio_pigeon.g.dart';
 import 'package:medito/views/end_screen/end_screen_view.dart';
@@ -22,6 +24,20 @@ import 'package:medito/views/home/previews/stats_fixtures.dart';
 import 'package:medito/views/player/player_view.dart';
 import 'package:medito/views/previews/preview_support.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../helpers/memory_session_store.dart';
+
+class _DisplacedStore extends MemorySessionStore {
+  @override
+  Future<ResumePoint?> resumePoint(String trackId) async =>
+      trackId == _welcome.trackId
+      ? const ResumePoint(
+          positionMs: 754000,
+          durationMs: 3600000,
+          fileId: 'welcome-file',
+        )
+      : null;
+}
 
 const _welcome = PlaybackRequest(
   trackId: 'welcome',
@@ -114,6 +130,7 @@ class _RetryPlayer extends _FakePlayer {
 
   final requests = <PlaybackRequest>[];
   var accepted = false;
+  var seekable = false;
 
   @override
   Future<void> play(PlaybackRequest request) {
@@ -122,7 +139,8 @@ class _RetryPlayer extends _FakePlayer {
       startService: () async {},
       isServiceReady: () async => true,
       configure: () async {},
-      resumeReady: () => Completer<bool>().future,
+      resumeReady: () =>
+          seekable ? Future.value(true) : Completer<bool>().future,
       resume: request.startPositionMs > 0 ? () async {} : null,
       playAudio: () async {
         if (request.startPositionMs > 0) return true;
@@ -369,7 +387,9 @@ void main() {
   testWidgets(
     'a cancelled replacement cannot leave the first recording playing',
     (tester) async {
-      final player = _RetryPlayer()..accepted = true;
+      final player = _RetryPlayer()
+        ..accepted = true
+        ..seekable = true;
       final held = Completer<CueScope>();
       final key = GlobalKey();
       await tester.pumpWidget(
@@ -377,6 +397,7 @@ void main() {
           prefs: prefsDark,
           overrides: [
             playerProvider.overrideWith(() => player),
+            libraryStoreProvider.overrideWithValue(_DisplacedStore()),
             cueScopeForRequestProvider.overrideWith((ref, request) async {
               if (request.trackId == 'replacement') return held.future;
               return const CueScope(CueKind.practice);
@@ -428,12 +449,20 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.text('Retry'), findsOneWidget);
+      expect(player.stops, 1);
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(player.requests, [
+        _welcome,
+        _welcome.copyWith(startPositionMs: 754000),
+      ]);
       nav.pop();
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       expect(find.byType(PlayerView, skipOffstage: false), findsNothing);
-      expect(player.requests, [_welcome]);
-      expect(player.stops, 1);
+      expect(player.stops, 2);
       await tester.pumpWidget(const SizedBox());
     },
   );

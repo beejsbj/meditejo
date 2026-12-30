@@ -139,6 +139,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   // playback here — so this is how a start failure surfaces to the user.
   AppError? _startError;
   PlaybackRequest? _retryRequest;
+  bool _recordingLoaded = false;
 
   /// Whether playback has actually started on this screen. Until it has, the
   /// play button shows a spinner regardless of the shared audio state, which
@@ -360,6 +361,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     final request = ref.read(playerProvider);
     if (request == null || _popped || _isClosing) return;
     _retryRequest = request;
+    _recordingLoaded = false;
     final owner = _preparation;
     bool ownsStart() =>
         _ownsPreparation &&
@@ -421,6 +423,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       await ref.read(playerProvider.notifier).play(request);
       // Back can cancel a pending start while this route is still mounted.
       if (!ownsStart() || !_playRequested) return;
+      _recordingLoaded = !request.isTimer;
       if (!request.isTimer && ref.read(sleepTimerProvider).endsAt != null) {
         unawaited(ref.read(sleepTimerProvider.notifier).rearmAfterStart());
       }
@@ -512,8 +515,8 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     });
   }
 
-  void _retryPlayback({bool restart = false}) {
-    final request = _retryRequest;
+  Future<void> _retryPlayback({bool restart = false}) async {
+    var request = _retryRequest;
     if ((_startError == null && _ownsPreparation) ||
         request == null ||
         _popped ||
@@ -524,13 +527,31 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     // Retry after Back belongs to this route's failed recording.
     if (restart || !_ownsPreparation) {
       final player = ref.read(playerProvider.notifier);
+      final expected = player.preparation;
+      // A displaced recording can have progressed since its original
+      // request. A failed or unfinished start still retries that request.
+      if (!restart && _recordingLoaded && !_autoplayPending) {
+        try {
+          final point = await ref
+              .read(libraryStoreProvider)
+              .resumePoint(request.trackId);
+          if (point != null && point.appliesTo(request.fileId)) {
+            request = request.copyWith(startPositionMs: point.positionMs);
+          }
+        } catch (e) {
+          // A read failure is not permission to start at zero.
+          AppLogger.w('PLAYER', 'Could not read the current bookmark: $e');
+          return;
+        }
+      }
+      if (!mounted || _popped || _isClosing) return;
       // Reusing this State would also reuse its cancelled interlude,
       // polling, completion gate and continuations for the old recording.
       final route = PlayerView.prepareRoute(
         ModalRoute.of(context),
         player,
         request,
-        expected: player.preparation,
+        expected: expected,
         restart: restart,
         skipCustomize: widget.skipCustomize || _customized,
       );
