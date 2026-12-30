@@ -8,17 +8,20 @@ final _statsPreferencesQueues = Expando<_StatsPreferencesQueue>();
 
 Future<T> serializeStatsPreferences<T>(
   SharedPreferences prefs,
-  Future<T> Function() operation,
-) {
+  Future<T> Function() operation, {
+  bool reloadOnError = true,
+}) {
   final queue = _statsPreferencesQueues[prefs] ??= _StatsPreferencesQueue();
   final result = queue.tail.then((_) async {
-    if (queue.needsReload) {
+    // Downloads wait for in-flight reloads but have independent recovery.
+    if (reloadOnError && queue.needsReload) {
       await prefs.reload();
       queue.needsReload = false;
     }
     try {
       return await operation();
     } catch (_) {
+      if (!reloadOnError) rethrow;
       // Legacy preferences update their cache before the platform replies.
       // Reload actual storage rather than overwriting an ambiguous commit.
       queue.needsReload = true;
