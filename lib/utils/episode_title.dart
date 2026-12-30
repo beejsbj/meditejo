@@ -18,16 +18,22 @@ String withoutSchedule(String title) {
 /// "Live", "Livestream", "Live stream" or "Stream", then days ("Mon-Fri",
 /// "Mondays", "Mon & Wed"), then a time ("09:30", "9.30am") and an
 /// optional zone, at the end, after an optional separator.
-/// A known zone can identify a time, even without minutes. A bare number
+/// A zone abbreviation can identify a time, even without minutes. A bare number
 /// in "Live Week 2" or "Live Monday 3" can identify the episode.
+const _weekday =
+    r'(?:mon(?:days?)?|tue(?:s(?:days?)?)?|wed(?:nesdays?)?|'
+    r'thu(?:r(?:s(?:days?)?)?)?|fri(?:days?)?|sat(?:urdays?)?|sun(?:days?)?)\.?';
+
 final _schedule = RegExp(
   r'\s*(?:[-–—|｜:·•]\s*)?\b(?:live\s*-?\s*stream(?:ed|ing|s)?|live|streams?)'
-  r'\s+(?:on\s+|every\s+)?'
-  r'(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*|week(?:day|end)s?)\.?'
-  r'(?:\s*(?:[-–/&,]|to|and)\s*(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?)*'
+  r'\s+(?:every\s+week\.?|week\.?(?=\s*(?:at\s|@|\d{1,2}[:.]\d{2}))|(?:on\s+|every\s+)?'
+  '(?:$_weekday|week(?:ly|days?|ends?)'
+  r'\.?))'
+  r'(?:\s*(?:[-–/&,]|to|and)\s*'
+  '$_weekday)*'
   r'\s*(?:at\s+|@\s*|(?=\d{1,2}[:.]\d{2})'
   r'|(?=(?:0?[1-9]|1[0-2])\s*[ap]\.?m\.?(?:\s*[a-z]{2,4})?\s*$)'
-  r'|(?=\d{1,2}\s*(?:[ecmp][sd]?t|gmt|utc|bst|ces?t|ees?t|[ijk]st|ae[ds]t|nz[sd]t)\s*$))'
+  r'|(?=\d{1,2}\s*(?:[a-z]{1,2}[sd]t|[ecmp]t|[ecw]et|[ewc]at|gmt|utc|msk|wib|wita|hkt)\s*$))'
   r'\d{1,2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?'
   r'(?:\s*[a-z]{2,4})?\s*$',
   caseSensitive: false,
