@@ -85,6 +85,23 @@ class SoundscapeStore {
     );
   }
 
+  /// Change just the stored name. A bell replacement can already be in
+  /// preferences while the controller is still waiting to reload. Avoid
+  /// re-encoding the slots through an older model and dropping newer fields.
+  bool renamePreset(String id, String name) {
+    final raw = _decode(presetsKey);
+    if (raw is! List) return false;
+    final matches = raw.whereType<Map<String, dynamic>>().where(
+      (row) => row['id'] == id,
+    );
+    if (matches.length != 1) return false;
+    final row = matches.single;
+    if (row['name'] is! String || row['name'] == name) return false;
+    row['name'] = name;
+    unawaited(_prefs.setString(presetsKey, jsonEncode(raw)));
+    return true;
+  }
+
   void writePresets(List<Preset> presets) => unawaited(
     _prefs.setString(
       presetsKey,
