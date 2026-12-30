@@ -283,6 +283,31 @@ void main() {
     },
   );
 
+  test('a delayed completion cannot end a replacement voice', () async {
+    final pending = Completer<void>();
+    final calls = _mockSwift();
+    final streams = _Streams();
+    final handler = _WiredHandler(streams.player());
+    await handler.ensureInitialized();
+    await handler.configureCues(const CueSettings(), _guided);
+    await handler.play();
+    await _settle();
+    calls.clear();
+    _messenger.setMockMethodCallHandler(_cueChannel, (call) async {
+      calls.add(call);
+      if (call.method == 'transport') await pending.future;
+      return null;
+    });
+    streams.processing.add(ProcessingState.completed);
+    await _settle();
+    expect(calls.map((c) => c.method), contains('transport'));
+    await handler.configureCues(const CueSettings(), _guided);
+    pending.complete();
+    await _settle();
+    expect(calls.map((c) => c.method), isNot(contains('voiceEnded')));
+    expect(handler.nativeHold, isFalse);
+  });
+
   test('Swift hears of state changes, not every position tick', () async {
     final calls = _mockSwift({'sampleListening': false});
     final streams = _Streams();

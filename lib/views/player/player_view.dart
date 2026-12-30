@@ -396,7 +396,10 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       }
     } catch (e, st) {
       AppLogger.e('CUES', 'Could not load customization', e, st);
-      if (ownsStart()) setState(() => _startError = const UnknownError());
+      if (ownsStart()) {
+        _stopAudio();
+        setState(() => _startError = const UnknownError());
+      }
       return;
     }
     // So the end screen can be rebuilt if the app is killed before this
@@ -818,8 +821,14 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       _playbackStarted = false;
       _autoplayPending = false;
       _finishing = false;
+      final previous = _preparation;
       ref.read(playerProvider.notifier).prepare(next);
       _preparation = ref.read(playerProvider.notifier).preparation;
+      // This same route still owes the previous session its DND release
+      // and pending-screen cleanup while the next cue scope is loading.
+      PlayerView._retire[previous] = null;
+      PlayerView._retire[_preparation] = _stopAudio;
+      if (identical(_pendingOwner, previous)) _pendingOwner = _preparation;
       if (mounted) setState(() {});
       await _startPlayback();
     } catch (e, st) {

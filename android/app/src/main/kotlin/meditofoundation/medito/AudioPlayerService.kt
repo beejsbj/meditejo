@@ -493,7 +493,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     private fun finishPlayback() {
-        if (!launch.canFinish(startPending)) return
+        if (!launch.canUseQueue(startPending)) return
         stopPositionUpdates()
         clearNotification()
         stopSelf()
@@ -1514,7 +1514,10 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     override fun setRepeatMode(mode: RepeatMode) {
         Log.d(TAG, "🔊 Setting repeat mode to: $mode")
         currentRepeatMode = mode
-        
+        // stop() retains both the old item and playWhenReady. A replacement
+        // consumes the mode in playAudio, never by preparing that old queue.
+        if (notificationOwner == null || !launch.canUseQueue(startPending)) return
+
         if (::primaryPlayer.isInitialized) {
             val currentMediaItem = primaryPlayer.currentMediaItem
             if (currentMediaItem == null) {

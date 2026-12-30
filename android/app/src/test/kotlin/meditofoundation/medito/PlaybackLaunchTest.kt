@@ -29,22 +29,22 @@ class PlaybackLaunchTest {
         launch.beginPlayback()
         launch.delivered(4)
         assertFalse(launch.retireAction(requested = false))
-        assertTrue(launch.canFinish(pending = false))
+        assertTrue(launch.canUseQueue(pending = false))
     }
 
-    @Test fun oldBellTailCannotFinishAPendingOrConfiguringReplacement() {
+    @Test fun oldQueueCannotBeRebuiltOrFinishedDuringAReplacement() {
         val launch = PlaybackLaunch()
         launch.delivered(1)
         launch.register()
         launch.beginPlayback()
-        assertTrue(launch.canFinish(pending = false))
-        assertFalse(launch.canFinish(pending = true))
+        assertTrue(launch.canUseQueue(pending = false))
+        assertFalse(launch.canUseQueue(pending = true))
         launch.delivered(2)
         launch.register()
-        assertFalse(launch.canFinish(pending = false))
+        assertFalse(launch.canUseQueue(pending = false))
         assertTrue(launch.registered)
         launch.beginPlayback()
-        assertTrue(launch.canFinish(pending = false))
+        assertTrue(launch.canUseQueue(pending = false))
     }
 
     @Test fun expiryOnlyRetiresAnAbandonedConfiguration() {

@@ -23,7 +23,7 @@ internal class PlaybackLaunch {
 
     fun beginPlayback() { configuring = null }
 
-    fun canFinish(pending: Boolean) = !pending && configuring == null
+    fun canUseQueue(pending: Boolean) = !pending && configuring == null
 
     fun shouldExpire(owner: Any, pending: Boolean) = !pending && configuring === owner
 

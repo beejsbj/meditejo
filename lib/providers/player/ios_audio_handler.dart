@@ -224,42 +224,41 @@ class IosAudioHandler extends BaseAudioHandler {
     _player.processingStateStream.listen((state) async {
       if (state != ProcessingState.completed) _sessionCompleted.add(false);
       if (state == ProcessingState.completed) {
+        final generation = _cueGeneration;
         // Handle repeat once mode
         if (_currentRepeatMode == RepeatMode.once && !_hasReplayedOnce) {
           _hasReplayedOnce = true;
           unawaited(_recordPlaythrough());
           await _player.seek(Duration.zero);
+          if (generation != _cueGeneration) return;
           await _player.play();
           return;
         }
 
         if (_nativeCues) {
           await _reportNativeTransport();
+          if (generation != _cueGeneration || !_nativeCues) return;
           _nativeExtending = true;
           _lastExtensionRemainingMs = _extensionMs;
           _nativeHoldPaused = false;
           _sessionCompleted.add(false);
           await NativeCueController.channel.invokeMethod<void>('voiceEnded');
+          if (generation != _cueGeneration || !_nativeCues) return;
           unawaited(_followExtension());
           return;
         }
         _sessionCompleted.add(true);
 
-        // Playback has finished and is not repeating. Release the audio
-        // session first so iOS does not keep the app alive in the background,
-        // which otherwise drains battery for as long as the session stays
-        // active after the meditation ends. Recording the completion runs
-        // afterwards because local storage and platform updates can be slow and must
-        // not delay session release.
+        // Snapshot the finished play before a replacement changes the
+        // source. Neither storage nor platform updates should delay release.
         _cancelPauseDeactivationTimer();
-        // The ambient background player loops and keeps rendering audio after
-        // the narration ends; pause it first so the shared session is idle and
-        // iOS will actually let us deactivate it (a busy session is rejected).
-        await iosBackgroundPlayer.pause();
+        final pausing = iosBackgroundPlayer.pause();
+        unawaited(_recordPlaythrough());
+        await pausing;
+        if (generation != _cueGeneration) return;
         await sessionBells.disable();
-        await _deactivateSession();
-
-        await _recordPlaythrough();
+        if (generation != _cueGeneration) return;
+        await _deactivateSession(generation);
       }
     });
 
@@ -459,7 +458,9 @@ class IosAudioHandler extends BaseAudioHandler {
       await _endNativePass();
       return recorded;
     }
+    final generation = _cueGeneration;
     final heardPass = await _endNativePass();
+    if (generation != _cueGeneration) return;
     if (_completedPlaythroughs > _completionPlaythroughIndex + 1 &&
         (heardPass || _isTimer)) {
       return recordRepeatPlaythrough();
@@ -847,12 +848,13 @@ class IosAudioHandler extends BaseAudioHandler {
   /// and the session is released once the end bell has rung out.
   Future<void> endInterlude() async {
     if (!_nativeCues) return;
+    final generation = _cueGeneration;
     try {
       await NativeCueController.endInterlude();
     } catch (e) {
       AppLogger.e('CUES', 'Could not end the interlude: $e');
     }
-    _releaseAfterTail(_nativeTailMs);
+    if (generation == _cueGeneration) _releaseAfterTail(_nativeTailMs);
   }
 
   int _nativeTailMs = 0;
@@ -867,8 +869,11 @@ class IosAudioHandler extends BaseAudioHandler {
     // (sampled above). A finished extension after a seek to the end does not.
     _nativeCompletionEarned = _nativeCompletionEarned || _isTimer;
     _cancelPauseDeactivationTimer();
-    await iosBackgroundPlayer.pause();
-    await _recordPlaythrough();
+    final generation = _cueGeneration;
+    final pausing = iosBackgroundPlayer.pause();
+    // Capture this session's credit before a replacement can take over.
+    await Future.wait<void>([pausing, _recordPlaythrough()]);
+    if (generation != _cueGeneration) return;
     // The true end is terminal whether or not it earned the stats above.
     _sessionCompleted.add(true);
     _nativeTailMs = tailMs;
