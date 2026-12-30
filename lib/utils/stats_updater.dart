@@ -203,11 +203,27 @@ Future<void> _scheduleLatestCompletion(
   final end = payload[TypeConstants.timestampIdKey] as int;
   final result = _reminderTail.then((_) async {
     final stats = await manager.localAllStats;
+    var latest = (track: payload[TypeConstants.trackIdKey] as String, end: end);
     for (final id in stats.completionReceipts.reversed) {
       final session = _normalReceipt(id);
-      if (session != null && session.end > end) return;
+      if (session != null && session.end > latest.end) latest = session;
     }
-    await _rescheduleReminders(endMs: end, durationMs: _elapsedOf(payload));
+    if (latest.end == end) {
+      await _rescheduleReminders(endMs: end, durationMs: _elapsedOf(payload));
+      return;
+    }
+    // An older credit may change the streak. Refresh the text from the
+    // latest session, unless it has since been deleted or has no duration.
+    for (final row in stats.audioCompleted ?? <LocalAudioCompleted>[]) {
+      if (row.id == latest.track &&
+          (row.creditTimeMs ?? row.timestamp) == latest.end) {
+        final elapsed = row.initialElapsedMs ?? row.realOrDurationMs;
+        if (elapsed != null) {
+          await _rescheduleReminders(endMs: latest.end, durationMs: elapsed);
+        }
+        return;
+      }
+    }
   });
   _reminderTail = result.catchError((Object error) {
     AppLogger.e('STATS', 'Could not check reminder anchor', error);

@@ -187,6 +187,22 @@ void main() {
         expect(stats.totalTimeListened, 1200000);
         expect(stats.audioCompleted, hasLength(2));
         expect(stats.completionReceipts, hasLength(2));
+        final removed = stats.audioCompleted!.first;
+        final kept = stats.audioCompleted!.last;
+        expect(removed.timestamp, kept.timestamp);
+        await manager.removeAudioCompleted(removed);
+        await restart();
+        final after = await manager.localAllStats;
+        expect(after.audioCompleted!.single.creditTimeMs, kept.creditTimeMs);
+        expect(after.totalTracksCompleted, 1);
+        expect(after.totalTimeListened, 600000);
+        expect(
+          await handleStats(
+            payload(end: removed.creditTimeMs ?? removed.timestamp),
+          ),
+          isTrue,
+        );
+        expect((await manager.localAllStats).audioCompleted, hasLength(1));
       },
     );
   }
@@ -235,20 +251,21 @@ void main() {
 
   test('older receipt and cold duplicate cannot rewind reminders', () async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
-    final anchors = <int>[];
+    final anchors = <(int, int)>[];
     reminderReschedulerOverride =
         ({required int endMs, required int durationMs}) async {
-          anchors.add(endMs);
+          anchors.add((endMs, durationMs));
         };
     addTearDown(() => reminderReschedulerOverride = null);
     final old = payload(
       end: now.subtract(const Duration(days: 1)).millisecondsSinceEpoch,
     );
     expect(await handleStats(payload(id: 'latest')), isTrue);
+    expect(await handleRepeatPlaythrough(payload(id: 'latest')), isTrue);
     expect(await handleStats(old), isTrue);
     await restart();
     expect(await handleStats(old), isTrue);
-    expect(anchors, [now.millisecondsSinceEpoch]);
+    expect(anchors, List.filled(3, (now.millisecondsSinceEpoch, 600000)));
   });
 
   test(

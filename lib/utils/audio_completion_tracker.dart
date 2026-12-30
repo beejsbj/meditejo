@@ -107,6 +107,7 @@ class AudioCompletionTracker {
             ? null
             : entry.realOrDurationMs! + (realDuration ?? duration);
         entries[latest] = entry.copyWith(
+          initialElapsedMs: entry.initialElapsedMs ?? entry.realOrDurationMs,
           durationMs: entry.durationMs! + duration,
           realMs: realMs,
         );

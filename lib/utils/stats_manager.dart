@@ -339,16 +339,16 @@ class StatsManager {
         if (_allStats == null) return;
 
         final currentList = _allStats!.audioCompleted ?? [];
-        final updatedList = currentList
-            .where(
-              (a) => !(a.id == session.id && a.timestamp == session.timestamp),
-            )
-            .toList();
-
-        if (updatedList.length == currentList.length) {
-          // Nothing matched — don't write an update
-          return;
-        }
+        // Crossing midnight can give separate plays the same display time.
+        final index = currentList.indexWhere(
+          (a) =>
+              a.id == session.id &&
+              a.timestamp == session.timestamp &&
+              a.creditTimeMs == session.creditTimeMs,
+        );
+        if (index < 0) return;
+        final updatedList = [...currentList];
+        final removed = updatedList.removeAt(index);
 
         final newTotalTracks = (_allStats!.totalTracksCompleted - 1).clamp(
           0,
@@ -357,9 +357,6 @@ class StatsManager {
 
         // Take back the minutes the entry recorded (an older entry recorded
         // none, and its minutes stay in the total as they always did).
-        final removed = currentList.firstWhere(
-          (a) => a.id == session.id && a.timestamp == session.timestamp,
-        );
         final newTotalTime =
             (_allStats!.totalTimeListened - (removed.durationMs ?? 0)).clamp(
               0,

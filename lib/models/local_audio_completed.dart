@@ -44,6 +44,11 @@ class LocalAudioCompleted {
   @JsonKey(includeIfNull: false)
   final int? creditTimeMs;
 
+  /// Elapsed time before the first repeat extended this history row.
+  /// Replaying a different receipt must preserve this reminder anchor.
+  @JsonKey(includeIfNull: false)
+  final int? initialElapsedMs;
+
   static const kindPractice = 'practice';
   static const kindTalks = 'talks';
 
@@ -63,6 +68,7 @@ class LocalAudioCompleted {
     this.courseTitle,
     this.title,
     this.creditTimeMs,
+    this.initialElapsedMs,
   });
 
   factory LocalAudioCompleted.fromJson(Map<String, dynamic> json) =>
@@ -94,6 +100,7 @@ class LocalAudioCompleted {
     String? courseTitle,
     String? title,
     int? creditTimeMs,
+    int? initialElapsedMs,
   }) {
     return LocalAudioCompleted(
       timestamp: timestamp ?? this.timestamp,
@@ -105,6 +112,7 @@ class LocalAudioCompleted {
       courseTitle: courseTitle ?? this.courseTitle,
       title: title ?? this.title,
       creditTimeMs: creditTimeMs ?? this.creditTimeMs,
+      initialElapsedMs: initialElapsedMs ?? this.initialElapsedMs,
     );
   }
 }
