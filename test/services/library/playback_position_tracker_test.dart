@@ -207,6 +207,7 @@ void main() {
       String fileId = 'file1',
       bool playing = true,
       bool recording = true,
+      bool silence = false,
       bool historicalStart = false,
       bool completed = false,
     }) => tracker.onState(
@@ -218,6 +219,7 @@ void main() {
       durationMs: 3600000,
       isPlaying: playing,
       isRecordingPlaying: recording,
+      isPlayingSilence: silence,
       historicalStart: historicalStart,
       isCompleted: completed,
     );
@@ -233,6 +235,69 @@ void main() {
         fileId: current.fileId,
       );
     });
+
+    test(
+      'Resume in silent Extend saves progress and clears at the end',
+      () async {
+        const resume = PlaybackPositionSession(
+          id: 2,
+          trackId: 'lib-track-1',
+          fileId: 'file1',
+          restart: false,
+          resume: true,
+        );
+        await report(820000, session: resume, recording: false, silence: true);
+        await report(822000, session: resume, recording: false, silence: true);
+        await tracker.onStop(resume);
+        expect(await position(), 822000);
+        await report(
+          3600000,
+          session: resume,
+          recording: false,
+          playing: false,
+          completed: true,
+        );
+        expect(await position(), isNull);
+      },
+    );
+
+    test(
+      'the first matching end completes Resume but silence never proves Restart',
+      () async {
+        const resume = PlaybackPositionSession(
+          id: 3,
+          trackId: 'lib-track-1',
+          fileId: 'file1',
+          restart: false,
+          resume: true,
+        );
+        await report(820000, recording: false, silence: true);
+        await report(
+          3600000,
+          recording: false,
+          playing: false,
+          completed: true,
+        );
+        await report(
+          3600000,
+          session: resume,
+          playbackId: 2,
+          recording: false,
+          playing: false,
+          completed: true,
+        );
+        expect(await position(), 754000);
+        await report(
+          3600000,
+          session: resume,
+          playbackId: 3,
+          recording: false,
+          playing: false,
+          completed: true,
+        );
+        expect(await position(), isNull);
+      },
+    );
 
     test('Resume waits for a real start after the seek', () async {
       const resume = PlaybackPositionSession(

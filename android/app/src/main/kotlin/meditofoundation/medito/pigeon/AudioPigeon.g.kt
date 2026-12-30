@@ -269,7 +269,8 @@ data class PlaybackState (
   val volume: Long,
   val track: Track,
   val backgroundSound: BackgroundSound? = null,
-  val isRecordingPlaying: Boolean? = null
+  val isRecordingPlaying: Boolean? = null,
+  val isPlayingSilence: Boolean? = null
 )
  {
   companion object {
@@ -285,7 +286,8 @@ data class PlaybackState (
       val track = pigeonVar_list[8] as Track
       val backgroundSound = pigeonVar_list[9] as BackgroundSound?
       val isRecordingPlaying = pigeonVar_list[10] as Boolean?
-      return PlaybackState(isPlaying, isBuffering, isSeeking, isCompleted, position, duration, speed, volume, track, backgroundSound, isRecordingPlaying)
+      val isPlayingSilence = pigeonVar_list[11] as Boolean?
+      return PlaybackState(isPlaying, isBuffering, isSeeking, isCompleted, position, duration, speed, volume, track, backgroundSound, isRecordingPlaying, isPlayingSilence)
     }
   }
   fun toList(): List<Any?> {
@@ -301,6 +303,7 @@ data class PlaybackState (
       track,
       backgroundSound,
       isRecordingPlaying,
+      isPlayingSilence,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -311,7 +314,7 @@ data class PlaybackState (
       return true
     }
     val other = other as PlaybackState
-    return AudioPigeonPigeonUtils.deepEquals(this.isPlaying, other.isPlaying) && AudioPigeonPigeonUtils.deepEquals(this.isBuffering, other.isBuffering) && AudioPigeonPigeonUtils.deepEquals(this.isSeeking, other.isSeeking) && AudioPigeonPigeonUtils.deepEquals(this.isCompleted, other.isCompleted) && AudioPigeonPigeonUtils.deepEquals(this.position, other.position) && AudioPigeonPigeonUtils.deepEquals(this.duration, other.duration) && AudioPigeonPigeonUtils.deepEquals(this.speed, other.speed) && AudioPigeonPigeonUtils.deepEquals(this.volume, other.volume) && AudioPigeonPigeonUtils.deepEquals(this.track, other.track) && AudioPigeonPigeonUtils.deepEquals(this.backgroundSound, other.backgroundSound) && AudioPigeonPigeonUtils.deepEquals(this.isRecordingPlaying, other.isRecordingPlaying)
+    return AudioPigeonPigeonUtils.deepEquals(this.isPlaying, other.isPlaying) && AudioPigeonPigeonUtils.deepEquals(this.isBuffering, other.isBuffering) && AudioPigeonPigeonUtils.deepEquals(this.isSeeking, other.isSeeking) && AudioPigeonPigeonUtils.deepEquals(this.isCompleted, other.isCompleted) && AudioPigeonPigeonUtils.deepEquals(this.position, other.position) && AudioPigeonPigeonUtils.deepEquals(this.duration, other.duration) && AudioPigeonPigeonUtils.deepEquals(this.speed, other.speed) && AudioPigeonPigeonUtils.deepEquals(this.volume, other.volume) && AudioPigeonPigeonUtils.deepEquals(this.track, other.track) && AudioPigeonPigeonUtils.deepEquals(this.backgroundSound, other.backgroundSound) && AudioPigeonPigeonUtils.deepEquals(this.isRecordingPlaying, other.isRecordingPlaying) && AudioPigeonPigeonUtils.deepEquals(this.isPlayingSilence, other.isPlayingSilence)
   }
 
   override fun hashCode(): Int {
@@ -327,6 +330,7 @@ data class PlaybackState (
     result = 31 * result + AudioPigeonPigeonUtils.deepHash(this.track)
     result = 31 * result + AudioPigeonPigeonUtils.deepHash(this.backgroundSound)
     result = 31 * result + AudioPigeonPigeonUtils.deepHash(this.isRecordingPlaying)
+    result = 31 * result + AudioPigeonPigeonUtils.deepHash(this.isPlayingSilence)
     return result
   }
 }

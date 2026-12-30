@@ -43,7 +43,7 @@ class PlaybackPositionTracker {
   static bool _neverIgnore(String _) => false;
 
   int? _sessionId;
-  var _waitingForRecording = false;
+  var _waitingForStart = false;
   var _lastSavedMs = 0;
   var _wasPlaying = false;
   var _touched = false;
@@ -85,6 +85,7 @@ class PlaybackPositionTracker {
     required bool isCompleted,
     String fileId = '',
     bool historicalStart = false,
+    bool isPlayingSilence = false,
   }) {
     // Check the attempt at receipt. Earlier valid writes already in the queue
     // finish before this attempt can replace them, even on a same-file retry.
@@ -101,11 +102,14 @@ class PlaybackPositionTracker {
     // the latest tick. A countdown alone has no recording position to save.
     // A delayed native start can prove Restart even after pause or seek.
     // Its historical position is never the live position to flush on Close.
+    // A direct Resume into Extend may have no further voice samples.
+    // Silence and countdowns can never prove an explicit Restart.
+    final started =
+        isRecordingPlaying ||
+        (session.resume && !session.restart && isPlayingSilence);
     if (!historicalStart) {
       _playing =
-          isPlaying &&
-              !isCompleted &&
-              (isRecordingPlaying || _playing?.id == session.id)
+          isPlaying && !isCompleted && (started || _playing?.id == session.id)
           ? (id: session.id, positionMs: positionMs, durationMs: durationMs)
           : null;
     }
@@ -113,7 +117,7 @@ class PlaybackPositionTracker {
       (_) => _handle(
         session: session,
         historicalStart: historicalStart,
-        isRecordingPlaying: isRecordingPlaying,
+        started: started,
         trackId: trackId,
         positionMs: positionMs,
         durationMs: durationMs,
@@ -132,7 +136,7 @@ class PlaybackPositionTracker {
   Future<void> _handle({
     required PlaybackPositionSession session,
     required bool historicalStart,
-    required bool isRecordingPlaying,
+    required bool started,
     required String trackId,
     required int positionMs,
     required int durationMs,
@@ -142,16 +146,24 @@ class PlaybackPositionTracker {
   }) async {
     if (session.id != _sessionId) {
       _sessionId = session.id;
-      _waitingForRecording = session.restart || session.resume;
+      _waitingForStart = session.restart || session.resume;
       _lastSavedMs = 0;
       _wasPlaying = false;
       _touched = false;
     }
 
-    if (_waitingForRecording) {
+    // The end can arrive before the first poll of a short remaining tail.
+    final resumedEnd =
+        session.resume &&
+        !session.restart &&
+        isCompleted &&
+        !isPlaying &&
+        durationMs > 0 &&
+        positionMs >= durationMs;
+    if (_waitingForStart && !resumedEnd) {
       // A countdown or a successful Resume seek does not prove that the
       // recording started. A denied activation can still land back at zero.
-      if (!isPlaying || !isRecordingPlaying || isCompleted) return;
+      if (!isPlaying || !started || isCompleted) return;
       if (session.restart) {
         // In the opening seconds savePosition clears the prior place. If the
         // first state arrived later, keep the progress it already contains.
@@ -163,7 +175,7 @@ class PlaybackPositionTracker {
         );
         _lastSavedMs = positionMs;
       }
-      _waitingForRecording = false;
+      _waitingForStart = false;
     }
 
     if (historicalStart) return;

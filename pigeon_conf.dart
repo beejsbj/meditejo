@@ -105,6 +105,8 @@ class PlaybackState {
   BackgroundSound? backgroundSound;
   // Unlike isPlaying, excludes countdowns and silent holds.
   bool? isRecordingPlaying;
+  // Extend holds and tails can run without another voice sample.
+  bool? isPlayingSilence;
 
   PlaybackState({
     required this.isPlaying,
@@ -118,6 +120,7 @@ class PlaybackState {
     required this.track,
     this.backgroundSound,
     this.isRecordingPlaying,
+    this.isPlayingSilence,
   });
 }
 

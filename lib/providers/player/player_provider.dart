@@ -374,6 +374,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
       session: session,
       playbackId: track.playbackId,
       isRecordingPlaying: sample.isRecordingPlaying == true,
+      isPlayingSilence: sample.isPlayingSilence == true,
       trackId: track.id,
       fileId: track.fileId,
       positionMs: sample.position,

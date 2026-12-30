@@ -154,6 +154,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     private fun playbackSnapshot() = PlaybackState(
         isPlaying = sessionRunning(),
         isRecordingPlaying = primaryPlayer.isPlaying,
+        isPlayingSilence = sessionInSilence() && sessionRunning(),
         position = sessionPositionMs(),
         volume = primaryPlayer.volume.toLong(),
         speed = Speed(primaryPlayer.playbackParameters.speed.toDouble()),
