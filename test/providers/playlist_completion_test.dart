@@ -13,6 +13,7 @@ import 'package:medito/providers/pack/pack_provider.dart';
 import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
 import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/services/content/content_source.dart';
+import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
 import 'package:medito/services/library/playlist_occurrence.dart';
@@ -108,6 +109,21 @@ void main() {
     ],
   );
 
+  Future<void> refresh(String ids) async {
+    await store.db
+        .into(store.db.youtubePlaylists)
+        .insertOnConflictUpdate(
+          YoutubePlaylistsCompanion.insert(
+            playlistId: 'one',
+            title: 'Series',
+            uploader: '',
+            thumbnail: '',
+            videoIds: ids,
+            lastCheckedAt: DateTime.utc(2026),
+          ),
+        );
+  }
+
   setUp(() async {
     store = LibraryStore(memoryLibraryDb());
     await store.add(
@@ -117,6 +133,7 @@ void main() {
         title: 'Series',
       ),
     );
+    await refresh('["a","b","a"]');
     checks = _Checks();
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -192,6 +209,28 @@ void main() {
       expect(next.sessionNumber, 3);
       expect(next.occurrenceOrdinal, 1);
       expect(ticks(), [true, true, false]);
+    },
+  );
+
+  test(
+    'an open row menu and Mark all reject a repeat lost on refresh',
+    () async {
+      await loadStats();
+      final page = container.read(provider.notifier);
+      await refresh('["a","b"]');
+      expect(
+        await page.setIsComplete(
+          trackId: _a,
+          occurrenceOrdinal: 1,
+          complete: true,
+        ),
+        isFalse,
+      );
+      await expectLater(page.markAll(complete: false), throwsStateError);
+      expect(checks.batches, isEmpty);
+      expect(checks.checked, {_a, _b});
+      await refresh('["a","b","a"]');
+      expect(await store.completedOccurrences(_id), isEmpty);
     },
   );
 

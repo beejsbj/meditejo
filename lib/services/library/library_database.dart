@@ -823,31 +823,39 @@ class LibraryDatabase extends _$LibraryDatabase {
 
   /// Use the persisted source order, even if TrackView or the cue scope
   /// still sees the old playlist. A/B has the same parent for A as A/B/A.
-  Future<bool> _containsRepeat(PlaylistOccurrence key) async {
+  Future<bool> containsPlaylistRepeats(List<PlaylistOccurrence> rows) async {
+    if (rows.isEmpty) return true;
+    final course = rows.first.courseId;
+    if (!course.startsWith('yt-playlist-')) return false;
     final playlist = await youtubePlaylist(
-      key.courseId.substring('yt-playlist-'.length),
+      course.substring('yt-playlist-'.length),
     );
     if (playlist == null) return false;
-    final video = key.trackId.substring('yt-video-'.length);
+    // Validate the whole batch before Mark all can mutate either store.
+    final counts = <String, int>{};
     try {
       final ids = jsonDecode(playlist.videoIds);
       if (ids is! List) return false;
-      var ordinal = 0;
       for (final id in ids) {
-        if (id == video && ordinal++ == key.ordinal) return true;
+        if (id is! String) return false;
+        counts.update('yt-video-$id', (n) => n + 1, ifAbsent: () => 1);
       }
     } on FormatException {
-      // A damaged cache cannot establish ownership of a repeat.
       return false;
     }
-    return false;
+    return rows.every(
+      (key) =>
+          key.courseId == course &&
+          key.ordinal > 0 &&
+          key.ordinal < (counts[key.trackId] ?? 0),
+    );
   }
 
   Future<String> capturePlaylistTarget(
     PlaylistOccurrence key, {
     required String kind,
   }) => transaction(() async {
-    if (key.ordinal > 0 && !await _containsRepeat(key)) {
+    if (key.ordinal > 0 && !await containsPlaylistRepeats([key])) {
       return PlaylistReceipt.creditOnly(key.trackId);
     }
     final owner = await playlistOwner(key.courseId);
@@ -872,7 +880,7 @@ class LibraryDatabase extends _$LibraryDatabase {
     if (previous != null) return;
     // A refresh may have removed just this copy during playback. Consume
     // the receipt even then, so a replay cannot tick a later addition.
-    if (await _containsRepeat(key)) {
+    if (await containsPlaylistRepeats([key])) {
       await setOccurrenceCompleted(key, completed: true);
     }
     await into(occurrenceReceipts).insert(

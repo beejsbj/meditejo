@@ -96,6 +96,8 @@ void main() {
       await refresh('["other","a","b","a"]');
       expect(PlaylistReceipt.decode(await capture())!.row, _repeat);
       expect(await db.completedOccurrences(_one), isEmpty);
+      await refresh('["a",12,"a"]');
+      expect(PlaylistReceipt.creditTrack(await capture()), _a);
       await refresh('broken');
       expect(PlaylistReceipt.creditTrack(await capture()), _a);
       await db.delete(db.youtubePlaylists).go();
@@ -148,6 +150,32 @@ void main() {
         expect(await db.completedOccurrences(_one), isEmpty);
         await db.applyOccurrenceReceipt(_repeat, owner, 'twice');
         expect(await db.completedOccurrences(_one), {_repeat});
+      },
+    );
+
+    test(
+      'a stale manual batch changes neither repeats nor shared checks',
+      () async {
+        const third = (courseId: _one, trackId: _a, ordinal: 2);
+        var sharedWrites = 0;
+        for (final complete in [true, false]) {
+          final saved = await store.setOccurrencesCompleted(
+            [_repeat, third],
+            completed: complete,
+            beforeCommit: () async {
+              sharedWrites++;
+            },
+          );
+          expect(saved, isFalse);
+          expect(await db.completedOccurrences(_one), isEmpty);
+        }
+        expect(sharedWrites, 0);
+        await refresh('["a","a","b","a"]');
+        expect(
+          await store.setOccurrencesCompleted([third], completed: true),
+          isTrue,
+        );
+        expect(await db.completedOccurrences(_one), {third});
       },
     );
 

@@ -353,6 +353,9 @@ class LibraryStore {
       }
       for (final row in rows) {
         if (row.courseId != courseId) throw ArgumentError.value(row);
+      }
+      if (!await db.containsPlaylistRepeats(rows)) return false;
+      for (final row in rows) {
         await db.setOccurrenceCompleted(row, completed: completed);
       }
       await beforeCommit?.call();
