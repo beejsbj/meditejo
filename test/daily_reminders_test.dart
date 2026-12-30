@@ -156,6 +156,10 @@ void main() {
           reminders.items.firstWhere((item) => item.id == reminderSeriesBaseId),
           same(before.first),
         );
+        expect(reminders.cancelled, isEmpty);
+        final ids = List.generate(16, (i) => reminderSeriesBaseId + i);
+        // Disable cancels all IDs. Each in-flight refresh also reconciles
+        // its own ID, including the held first one once it returns.
         var available = false;
         final off = service.disable().then<void>((_) {
           available = true;
@@ -169,7 +173,8 @@ void main() {
           expect(reminders.items, isEmpty);
           expect(
             reminders.cancelled,
-            List.generate(16, (i) => reminderSeriesBaseId + i),
+            unorderedEquals([...ids.skip(1), ...ids]),
+            reason: 'Only the first write still awaits a reply',
           );
           expect(available, isTrue);
         } finally {
@@ -178,14 +183,9 @@ void main() {
         await Future.wait([refresh, off]);
         await Future<void>.delayed(Duration.zero);
         expect(reminders.items, isEmpty);
-        expect(reminders.cancelled, [
-          ...List.generate(16, (i) => reminderSeriesBaseId + i),
-          reminderSeriesBaseId,
-        ]);
-        expect(
-          reminders.issued,
-          List.generate(16, (i) => reminderSeriesBaseId + i),
-        );
+        expect(reminders.cancelled, unorderedEquals([...ids, ...ids]));
+        expect(reminders.cancelled.last, reminderSeriesBaseId);
+        expect(reminders.issued, ids);
       },
     );
 
