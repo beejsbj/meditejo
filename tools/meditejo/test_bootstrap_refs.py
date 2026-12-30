@@ -54,7 +54,9 @@ def review(creation, refs, runs, watched, *, retries_finished=False, artifact_ch
     if len(runs) != 1:
         return 'ambiguous ownership'
     run = runs[0]
-    if (run.get('id'), run.get('run_attempt')) != watched:
+    observed = (run.get('id'), run.get('run_attempt'))
+    # Missing fields can compare equal. Python also treats True as 1.
+    if observed != watched or any(type(n) is not int or n <= 0 for n in observed + watched):
         return 'unconfirmed attempt'
     if (run.get('event') != 'push' or run.get('path') != github_run.WORKFLOW or
             (run.get('head_repository') or {}).get('full_name') != repo or
@@ -80,6 +82,20 @@ class BootstrapLifecycle(unittest.TestCase):
         self.retry_ids = []
         self.artifact = {'name': f'meditejo-dev-release-{SHA[:8]}', 'expired': False}
         self.failed_watch = False
+
+    def test_incomplete_or_invalid_attempt_is_never_evidence(self):
+        creation = REPO, BRANCH, SHA
+        refs = {(REPO, BRANCH): SHA}
+        for pair in ((12, None), (None, None), (0, 0), (-1, 1),
+                     (12, True), ('12', 1), (12, 1.0)):
+            with self.subTest(pair=pair):
+                run = run_info(pair[0], run_attempt=pair[1])
+                if pair[1] is None:
+                    del run['run_attempt']
+                for observed, watched in [(run, pair), (run_info(), pair), (run, (12, 1))]:
+                    self.assertEqual(review(creation, refs, [observed], watched,
+                                            retries_finished=True, artifact_checked=True),
+                                     'unconfirmed attempt')
 
     def command(self, *args, capture=True):
         if args[:2] == ('git', 'rev-parse'):
