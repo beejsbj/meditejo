@@ -10,6 +10,7 @@ import 'package:medito/providers/player/download/audio_downloader_provider.dart'
 import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
 import 'package:medito/repositories/downloader/downloader_repository.dart';
 import 'package:medito/repositories/track/track_repository.dart';
+import 'package:medito/utils/completed_tracks_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/stats_preferences_store.dart';
@@ -32,6 +33,13 @@ class _Files extends Fake implements DownloaderRepository {
   final complete = <String>{};
   Completer<void>? transfer;
   Completer<void>? lookup;
+  bool rejectDelete = false;
+
+  @override
+  Future<void> deleteDownloadedFile(String fileName) async {
+    if (rejectDelete) throw StateError('cannot delete');
+    complete.remove(fileName);
+  }
 
   @override
   Future<void> downloadFile(
@@ -190,6 +198,71 @@ void main() {
     final saved = await container.read(downloadedTracksProvider.future);
     expect(saved.single.id, video.trackId);
     expect(saved.single.voices.single.audioFiles.single.path, isEmpty);
+  });
+
+  test('a failed reload bars rejected rows from subsequent edits', () async {
+    store.onWrite = (_, _, _) async {
+      store.failReads = true;
+      return false;
+    };
+    await expectLater(downloader.downloadTrackAudio(_talk), throwsStateError);
+    final repository = container.read(trackRepositoryProvider);
+    await expectLater(repository.fetchTrackFromPreference(), throwsStateError);
+    store.failReads = false;
+    store.onWrite = null;
+    await downloader.downloadTrackAudio(
+      _talk.copyWith(trackId: 'b', fileId: 'b'),
+    );
+    expect((await repository.fetchTrackFromPreference()).single.id, 'b');
+  });
+
+  test('failed download recovery cannot race a completion write', () async {
+    final receipts = CompletedTracksStorage(
+      container.read(sharedPreferencesProvider),
+    );
+    final saving = Completer<void>();
+    final release = Completer<void>();
+    store.onWrite = (key, _, persist) async {
+      if (key.endsWith(CompletedTracksStorage.completedTracksKey)) {
+        expect(release.isCompleted, isTrue);
+        return persist();
+      }
+      saving.complete();
+      await release.future;
+      return false;
+    };
+    final failed = expectLater(
+      downloader.downloadTrackAudio(_talk),
+      throwsStateError,
+    );
+    await saving.future;
+    final write = receipts.addCompletedTrack({'id': 'a'});
+    await Future<void>.delayed(Duration.zero);
+    release.complete();
+    await Future.wait([failed, write]);
+    expect(await receipts.loadPendingTracks(), ['{"id":"a"}']);
+  });
+
+  test('removal waits for the replacement and wins its final state', () async {
+    files.transfer = Completer<void>();
+    final saving = downloader.downloadTrackAudio(_talk);
+    final removing = downloader.deleteTrackAudio(_name, _talk.fileId);
+    files.transfer!.complete();
+    await Future.wait([saving, removing]);
+    expect(files.complete, isEmpty);
+    expect(await container.read(downloadedTracksProvider.future), isEmpty);
+    expect(state().audioDownloadState[_name], AudioDownloadState.download);
+  });
+
+  test('failed file deletion restores the acknowledged row', () async {
+    await downloader.downloadTrackAudio(_talk);
+    files.rejectDelete = true;
+    await expectLater(
+      downloader.deleteTrackAudio(_name, _talk.fileId),
+      throwsStateError,
+    );
+    expect(files.complete, contains(_name));
+    expect(await container.read(downloadedTracksProvider.future), hasLength(1));
   });
 
   test('different files transfer together and both entries survive', () async {

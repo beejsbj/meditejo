@@ -9,6 +9,7 @@ import 'package:medito/providers/player/playback_source.dart';
 import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
 import 'package:medito/services/content/content_source.dart';
 import 'package:medito/services/local_catalogue.dart';
+import 'package:medito/utils/completed_tracks_storage.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'track_repository.g.dart';
@@ -57,35 +58,28 @@ class TrackRepositoryImpl extends TrackRepository {
 
   @override
   Future<List<Track>> fetchTrackFromPreference() async {
-    var downloadedTrackList = <Track>[];
-    var downloadedTrackFromPref = ref
-        .read(sharedPreferencesProvider)
-        .getString(SharedPreferenceConstants.downloads);
-    if (downloadedTrackFromPref != null) {
-      var tempList = [];
-      tempList = json.decode(downloadedTrackFromPref);
-      for (var element in tempList) {
-        downloadedTrackList.add(Track.fromJson(element));
-      }
-    }
-
-    return downloadedTrackList;
+    final prefs = ref.read(sharedPreferencesProvider);
+    // Reload replaces the entire legacy cache. Use the same recovery gate
+    // as completion receipts, including after a failed reload.
+    return serializeStatsPreferences(prefs, () async {
+      final raw = prefs.getString(SharedPreferenceConstants.downloads);
+      if (raw == null) return <Track>[];
+      return [
+        for (final item in json.decode(raw) as List) Track.fromJson(item),
+      ];
+    });
   }
 
   @override
   Future<void> addTrackInPreference(List<Track> trackList) async {
     final prefs = ref.read(sharedPreferencesProvider);
-    try {
+    await serializeStatsPreferences(prefs, () async {
       final saved = await prefs.setString(
         SharedPreferenceConstants.downloads,
         json.encode(trackList.map(withoutYoutubeStream).toList()),
       );
       if (!saved) throw StateError('Could not save downloaded tracks');
-    } catch (_) {
-      // Legacy preferences update the cache before the platform replies.
-      await prefs.reload();
-      rethrow;
-    }
+    });
   }
 
   @override

@@ -210,8 +210,8 @@ class AudioDownloadWidget extends ConsumerWidget {
             .read(audioDownloaderProvider.notifier)
             .deleteTrackAudio(
               audioFileName(request.trackId, request.fileId, request.remoteUrl),
+              request.fileId,
             );
-        ref.read(deleteDownloadedTrackByIdProvider(fileId: request.fileId));
       } catch (e) {
         if (!context.mounted) return;
         showSnackBar(

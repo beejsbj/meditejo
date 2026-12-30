@@ -37,6 +37,7 @@ final audioDownloaderProvider =
 class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
   final _versions = <String, int>{};
   final _inFlight = <String, Future<void>>{};
+  final _removing = <String, Future<void>>{};
   Future<void> _lastSave = Future<void>.value();
 
   @override
@@ -50,6 +51,9 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
       request.fileId,
       request.remoteUrl,
     );
+    final removal = _removing[fileName];
+    if (removal != null)
+      return removal.then((_) => downloadTrackAudio(request));
     final active = _inFlight[fileName];
     if (active != null) return active;
 
@@ -118,15 +122,30 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
 
   // Queue the whole read-modify-write. A drag or deletion can start while
   // another file is still waiting for its metadata acknowledgement.
-  Future<void> editDownloads(void Function(List<Track>) edit) {
+  Future<void> editDownloads(
+    void Function(List<Track>) edit, {
+    Future<void> Function()? afterSave,
+  }) {
     final save = _lastSave.then((_) async {
       if (!ref.mounted) return;
-      final tracks = await ref.read(downloadedTracksProvider.future);
-      if (!ref.mounted) return;
-      final updated = List.of(tracks);
-      edit(updated);
-      await ref.read(trackRepositoryProvider).addTrackInPreference(updated);
-      if (ref.mounted) ref.invalidate(downloadedTracksProvider);
+      try {
+        final tracks = await ref.read(downloadedTracksProvider.future);
+        if (!ref.mounted) return;
+        final repository = ref.read(trackRepositoryProvider);
+        final updated = List.of(tracks);
+        edit(updated);
+        await repository.addTrackInPreference(updated);
+        if (afterSave != null) {
+          try {
+            await afterSave();
+          } catch (_) {
+            await repository.addTrackInPreference(tracks);
+            rethrow;
+          }
+        }
+      } finally {
+        if (ref.mounted) ref.invalidate(downloadedTracksProvider);
+      }
     });
     _lastSave = save.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return save;
@@ -145,18 +164,37 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
         tracks.insertAll(0, ordered);
       });
 
-  Future<void> deleteTrackAudio(String fileName) async {
-    final downloadAudio = ref.read(downloaderRepositoryProvider);
-    await downloadAudio.deleteDownloadedFile(fileName);
-    _versions[fileName] = (_versions[fileName] ?? 0) + 1;
+  Future<void> deleteTrackAudio(String fileName, String fileId) =>
+      _removing.putIfAbsent(
+        fileName,
+        () => _remove(fileName, fileId).whenComplete(() {
+          _removing.remove(fileName);
+        }),
+      );
 
+  Future<void> _remove(String fileName, String fileId) async {
+    // A replacement may still own this filename. Remove its final row
+    // only after the owner releases it, even if the transfer failed.
+    final active = _inFlight[fileName];
+    if (active != null) await active.catchError((Object _) {});
     if (!ref.mounted) return;
-
-    var newDownloadState = Map<String, AudioDownloadState>.from(
-      state.audioDownloadState,
+    final files = ref.read(downloaderRepositoryProvider);
+    await editDownloads(
+      (tracks) => tracks.removeWhere(
+        (t) => t.voices.any(
+          (voice) => voice.audioFiles.any((file) => file.id == fileId),
+        ),
+      ),
+      afterSave: () => files.deleteDownloadedFile(fileName),
     );
-    newDownloadState[fileName] = AudioDownloadState.download;
-    state = state.copyWith(audioDownloadState: newDownloadState);
+    _versions[fileName] = (_versions[fileName] ?? 0) + 1;
+    if (!ref.mounted) return;
+    state = state.copyWith(
+      audioDownloadState: {
+        ...state.audioDownloadState,
+        fileName: AudioDownloadState.download,
+      },
+    );
   }
 
   Future<String?> getTrackPath(String fileName) async {

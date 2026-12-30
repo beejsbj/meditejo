@@ -1,11 +1,9 @@
 import 'dart:async';
 
 import 'package:medito/models/models.dart';
-import 'package:medito/repositories/downloader/downloader_repository.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../repositories/track/track_repository.dart';
-import '../../utils/logger.dart';
 import '../../utils/utils.dart';
 import '../player/download/audio_downloader_provider.dart';
 
@@ -28,40 +26,14 @@ Future<void> removeDownloadedTrack(
 }) async {
   final fileName = audioFileName(trackId, fileId, fileUrl);
 
-  AppLogger.d('DOWNLOAD', 'removeDownloadedTrack: checking file $fileName');
-  final isDownloaded = await ref
-      .read(downloaderRepositoryProvider)
-      .isFileDownloaded(fileName);
-
-  AppLogger.d('DOWNLOAD', 'removeDownloadedTrack: isDownloaded=$isDownloaded');
-  if (isDownloaded) {
-    await ref.read(audioDownloaderProvider.notifier).deleteTrackAudio(fileName);
-    AppLogger.d('DOWNLOAD', 'removeDownloadedTrack: audio file deleted');
-  }
-  await ref.read(deleteDownloadedTrackByIdProvider(fileId: fileId).future);
+  await ref
+      .read(audioDownloaderProvider.notifier)
+      .deleteTrackAudio(fileName, fileId);
 }
 
 bool _containsFile(Track track, String fileId) => track.voices.any(
   (voice) => voice.audioFiles.any((file) => file.id == fileId),
 );
-
-/// Removes any persisted download entry referencing [fileId].
-@riverpod
-Future<void> deleteDownloadedTrackById(
-  Ref ref, {
-  required String fileId,
-}) async {
-  try {
-    await ref
-        .read(audioDownloaderProvider.notifier)
-        .editDownloads(
-          (tracks) =>
-              tracks.removeWhere((track) => _containsFile(track, fileId)),
-        );
-  } catch (e) {
-    AppLogger.e('DOWNLOAD', 'Error in deleteDownloadedTrackById: $e');
-  }
-}
 
 /// [url] without a `token` query parameter: the downloads list is kept in
 /// plain preferences, and a server key does not belong there. The address

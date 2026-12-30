@@ -9,7 +9,6 @@ import 'package:medito/models/models.dart';
 import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/providers/library/session_origin.dart';
 import 'package:medito/providers/providers.dart';
-import 'package:medito/repositories/repositories.dart';
 import 'package:medito/utils/duration_extensions.dart';
 import 'package:medito/utils/resume_request.dart';
 import 'package:medito/utils/utils.dart';
@@ -336,22 +335,9 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
     final firstFile = item.voices.first.audioFiles.first;
     final fileName = audioFileName(item.id, firstFile.id, firstFile.path);
 
-    final isDownloaded = await container
-        .read(downloaderRepositoryProvider)
-        .isFileDownloaded(fileName);
-    if (isDownloaded) {
-      await container
-          .read(audioDownloaderProvider.notifier)
-          .deleteTrackAudio(fileName);
-    }
-
     await container
         .read(audioDownloaderProvider.notifier)
-        .editDownloads(
-          (tracks) => tracks.removeWhere(
-            (t) => t.voices.first.audioFiles.any((f) => f.id == firstFile.id),
-          ),
-        );
+        .deleteTrackAudio(fileName, firstFile.id);
   }
 
   @override

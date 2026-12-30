@@ -214,10 +214,12 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('Something went wrong, please try again'), findsOneWidget);
     expect(find.text('Track a'), findsOneWidget);
+    expect(files.deleted, isEmpty);
     tracks.rejectSave = false;
     await swipeAway(tester, 'Track a');
     await tester.pump(const Duration(seconds: 5));
     await _settle(tester);
+    expect(files.deleted, ['a-file-a.mp3']);
     expect(tracks.saved.map((t) => t.id), ['b']);
   });
 
@@ -235,7 +237,8 @@ void main() {
     await tester.tap(find.text('Undo').hitTestable());
     await _settle(tester);
     await tester.pump(const Duration(seconds: 5));
-    expect(files.deleted, ['a-file-a.mp3']);
+    expect(files.deleted, isEmpty);
+    expect(tracks.saved.map((t) => t.id), ['a', 'b']);
     expect(find.text('Track b'), findsOneWidget);
   });
 
