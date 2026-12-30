@@ -7,6 +7,7 @@ internal class PlaybackLaunch {
         private set
     private var configuring: Any? = null
     private var retired = false
+    private var resumeMs = 0L
     private var onReady: (() -> Unit)? = null
 
     // Notification actions are service starts too, even when they return early.
@@ -17,6 +18,7 @@ internal class PlaybackLaunch {
     fun retireAction(requested: Boolean) = retired && !requested
 
     fun register(): Any {
+        resumeMs = 0L
         onReady = null
         retired = false
         registered = true
@@ -27,8 +29,23 @@ internal class PlaybackLaunch {
     fun canAccept(nowMs: Long, deadlineMs: Long) =
         registered && configuring != null && nowMs < deadlineMs
 
-    fun beginPlayback(start: (() -> Unit)? = null) {
+    // Configuration already carries the position Dart will seek to after
+    // playAudio replies. Keep the watchdog and the sample/transport guard
+    // until that seek is applied, even when READY wins the race.
+    fun expectResume(positionMs: Long) {
+        if (configuring != null && onReady == null) resumeMs = positionMs.coerceAtLeast(0L)
+    }
+
+    fun canResume(positionMs: Long, pending: Boolean) =
+        !pending && onReady != null && resumeMs > 0L && resumeMs == positionMs
+
+    fun resumeApplied() {
+        resumeMs = 0L
         configuring = null
+    }
+
+    fun beginPlayback(start: (() -> Unit)? = null) {
+        if (resumeMs == 0L) configuring = null
         onReady = start
     }
 

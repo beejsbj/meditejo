@@ -310,8 +310,8 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       final cueState = await NativeCueController.state();
       if (!current()) return;
       ref.read(cueRuntimeProvider.notifier).updateFromMap(cueState);
-      // Seen, or the voice is already playing (no countdown after all): the
-      // phase itself decides from here, however long the source buffered.
+      // The screen may have missed the whole countdown while locked.
+      // Resume can go straight into a hold or tail without playing voice.
       final phase = cueState['phase'];
       var changed = false;
       if (phase == 'countdown' && _skipCountdownPending) {
@@ -320,6 +320,8 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       }
       if (_countdownExpected &&
           (phase == 'countdown' ||
+              phase == 'hold' ||
+              phase == 'extension' ||
               (phase == 'playing' && ref.read(audioStateProvider).isPlaying))) {
         _countdownExpected = false;
         changed = true;

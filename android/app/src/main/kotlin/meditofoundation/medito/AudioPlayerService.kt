@@ -637,6 +637,15 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                     updateNotification()
                 }
 
+                override fun startSilence() {
+                    // The countdown can pause an already prepared ambient
+                    // track. A silent Resume never starts the voice to wake it.
+                    if (backgroundSoundUri != null && !backgroundMusicPlayer.playWhenReady &&
+                        backgroundMusicPlayer.playbackState != Player.STATE_IDLE
+                    ) backgroundMusicPlayer.play()
+                    updateNotification()
+                }
+
                 override fun onSessionEnded(extensionFinished: Boolean, tailMs: Long) {
                     isCompletionHandled = true
                     finalizeSession(extensionFinished, tailMs)
@@ -1422,7 +1431,18 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         }
     }
 
-    override fun seekToPosition(position: Long) = seekSession(position)
+    override fun seekToPosition(position: Long) {
+        if (notificationOwner == null || !launch.registered) return
+        if (launch.canUseQueue(startPending)) return seekSession(position)
+        check(launch.canResume(position, startPending)) { "Unexpected startup seek" }
+        seekSession(position)
+        if (!launch.canAccept(SystemClock.elapsedRealtime(), startDeadlineMs)) {
+            abortStart()
+            error("Resume exceeded the startup deadline")
+        }
+        launch.resumeApplied()
+        if (primaryPlayer.playbackState == Player.STATE_READY) launch.playerReady(startPending)
+    }
 
     /**
      * Seeks the session: on the extended timeline for a guided session (into
@@ -1734,6 +1754,9 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         // not cut the autoplay interlude or its hold short.
         if (args["update"] == true && cues.phase == CueEngine.Phase.ENDED) return
         sessionBells.disable()
+        if (args["update"] != true) {
+            launch.expectResume((args["startPositionMs"] as? Number)?.toLong() ?: 0L)
+        }
         // Initial configuration precedes replacing the old Media3 queue.
         // Use this request's mode when mapping Resume across silent holds.
         cues.configure(CueConfig.fromMap(args), repeats = currentRepeatMode != RepeatMode.NONE)

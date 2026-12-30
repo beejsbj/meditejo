@@ -35,6 +35,9 @@ internal class CueEngine(
         /** The countdown is over (or skipped): start the narration now. */
         fun startNarration()
 
+        /** Resume inside a hold or the tail, without starting the voice. */
+        fun startSilence()
+
         /** The session reached its true end. [tailMs] is how long the end bell still rings. */
         fun onSessionEnded(extensionFinished: Boolean, tailMs: Long)
 
@@ -365,7 +368,7 @@ internal class CueEngine(
     // visible even while the player is still preparing at the start.
     fun positionMs(): Long = when {
         phase == Phase.ENDED -> durationMs()
-        pendingSilenceMs >= 0L -> pendingSilenceMs.coerceAtMost(durationMs())
+        pendingSilenceMs >= 0L -> pendingSilenceMs.coerceAtMost(durationMs().takeIf { it > 0L } ?: pendingSilenceMs)
         else -> timeline.positionMs(primary.currentPosition.coerceAtLeast(0L), mediaDurationMs())
     }
 
@@ -442,6 +445,12 @@ internal class CueEngine(
         if (!extendsTimeline) return false
         if (phase != Phase.PLAYING && phase != Phase.HOLD && phase != Phase.EXTENSION && phase != Phase.COUNTDOWN) return false
         val media = mediaDurationMs()
+        // Feeds may omit duration. Wait for the prepared source before
+        // deciding whether this bookmark belongs to the voice or silence.
+        if (media <= 0 && beforeReady) {
+            pendingSilenceMs = positionMs
+            return true
+        }
         if (media <= 0) return false
         val running = isSessionRunning()
         val speed = primary.playbackParameters.speed.toDouble()
@@ -577,6 +586,7 @@ internal class CueEngine(
         pendingSilenceMs = -1L
         if (pending < 0 || !seekTo(pending) || !isSilent) return false
         if (!isHoldRunning()) toggleHold()
+        host.startSilence()
         return true
     }
 

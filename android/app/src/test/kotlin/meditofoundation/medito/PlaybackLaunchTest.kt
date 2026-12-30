@@ -87,6 +87,41 @@ class PlaybackLaunchTest {
         assertEquals(1, starts)
     }
 
+    @Test fun firstReadyCannotExposeZeroWhileTheResumeSeekIsInFlight() {
+        val launch = PlaybackLaunch()
+        val owner = launch.register()
+        launch.expectResume(320_000L)
+        var starts = 0
+        launch.beginPlayback { starts++ }
+        launch.playerReady(false)
+        assertEquals(0, starts)
+        assertFalse(launch.canUseQueue(false))
+        assertFalse(launch.acceptsAction(false, "A", "A"))
+        assertTrue(launch.shouldExpire(owner, false))
+        assertFalse(launch.canResume(0L, false))
+        assertFalse(launch.canResume(320_000L, true))
+        assertTrue(launch.canResume(320_000L, false))
+        launch.resumeApplied()
+        launch.playerReady(false)
+        assertEquals(1, starts)
+        assertTrue(launch.acceptsAction(false, "A", "A"))
+        assertFalse(launch.shouldExpire(owner, false))
+    }
+
+    @Test fun missingSeekExpiresAndCannotReleaseTheNextCountdown() {
+        val launch = PlaybackLaunch()
+        launch.register()
+        launch.expectResume(123L)
+        launch.beginPlayback { fail("overdue") }
+        launch.abort()
+        launch.register()
+        launch.expectResume(456L)
+        launch.beginPlayback { fail("wrong seek") }
+        assertFalse(launch.canResume(123L, false))
+        launch.playerReady(false)
+        assertTrue(launch.canResume(456L, false))
+    }
+
     @Test fun lateReadyCannotStartStoppedOrReplacedPlayback() {
         val launch = PlaybackLaunch()
         launch.register()
