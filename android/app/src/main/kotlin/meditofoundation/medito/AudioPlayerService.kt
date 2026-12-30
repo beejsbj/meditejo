@@ -934,6 +934,11 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         Log.d(TAG, "🔊 Service onStartCommand called with action: ${intent?.action}")
         
         launch.delivered(startId)
+        val requested = intent?.hasExtra(START_TOKEN) == true
+        if (launch.retireAction(requested)) {
+            if (!startPending && stopSelfResult(startId)) clearNotification()
+            return START_NOT_STICKY
+        }
         // Handle media button actions from notification
         if (isServiceFullyInitialized) when (intent?.action) {
             ACTION_PLAY_PAUSE -> {
@@ -983,7 +988,6 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
         // A foreground launch must promote even when Back beat delivery or
         // onCreate failed. Stopping before promotion can crash the process.
-        val requested = intent?.hasExtra(START_TOKEN) == true
         val stale = requested && intent?.getLongExtra(START_TOKEN, 0L) != startToken
         if (requested && !stale) startPending = false
         if (!isServiceFullyInitialized || stale) {
@@ -1009,8 +1013,10 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             MeditoAudioServiceApi.setUp(engine.dartExecutor.binaryMessenger, this)
             meditoAudioApi = MeditoAudioServiceCallbackApi(engine.dartExecutor.binaryMessenger)
             flutterEngine = engine
-            handler.removeCallbacks(pendingFinish)
-            launch.register()
+            if (requested) {
+                handler.removeCallbacks(pendingFinish)
+                launch.register()
+            }
             startPositionUpdates()
         } catch (e: Exception) {
             Log.e(TAG, "Could not register audio channels", e)

@@ -325,10 +325,64 @@ void main() {
     },
   );
 
-  for (final timer in [false, true]) {
+  testWidgets('an armed player cannot close a replacement on completion', (
+    tester,
+  ) async {
+    final player = _FakePlayer();
+    await tester.pumpWidget(
+      PreviewShell(
+        prefs: prefsDark,
+        overrides: [
+          playerProvider.overrideWith(() => player),
+          cueScopeForRequestProvider.overrideWith(
+            (ref, request) async => const CueScope(CueKind.practice),
+          ),
+          audioStateProvider.overrideWith(AudioStateNotifier.new),
+          backgroundSoundsNotifierProvider.overrideWith(
+            _SilentBackgroundSounds.new,
+          ),
+          statsProvider.overrideWith(_Stats.new),
+          reviewServiceProvider.overrideWithValue(_Review()),
+        ],
+        child: const PlayerView(skipCustomize: true),
+      ),
+    );
+    await tester.pump();
+    final context = tester.element(find.byType(PlayerView));
+    final audio = ProviderScope.containerOf(
+      context,
+      listen: false,
+    ).read(audioStateProvider.notifier);
+    player.loaded.complete();
+    audio.updatePlaybackState(
+      _state(completed: false, positionMs: 1, playing: true),
+    );
+    await tester.pump();
+    await tester.pump();
+    player.prepare(_welcome.copyWith(trackId: 'other'));
+    unawaited(
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => const Scaffold(body: Text('Replacement')),
+        ),
+      ),
+    );
+    audio.updatePlaybackState(_state(completed: true, positionMs: 48024));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Replacement'), findsOneWidget);
+    expect(find.byType(EndScreenView), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final scenario in ['recording', 'timer', 'replacement']) {
+    final timer = scenario == 'timer';
+    final replacement = scenario == 'replacement';
     testWidgets(
       timer
           ? 'a timed-out timer with countdown can Retry'
+          : replacement
+          ? 'Retry reclaims the recording after Open Timer and Back'
           : 'Android rejection shows Retry for the same session',
       (tester) async {
         final request = timer
@@ -369,11 +423,36 @@ void main() {
         expect(find.byType(PlayerScreenLayout), findsNothing);
         expect(player.requests, [request]);
 
+        if (replacement) {
+          player.accepted = true;
+          final navigator = Navigator.of(
+            tester.element(find.byType(PlayerView)),
+          );
+          player.prepare(_welcome.copyWith(trackId: 'timer-60'));
+          unawaited(
+            navigator.push<void>(
+              MaterialPageRoute(
+                builder: (_) => const PlayerView(skipCustomize: true),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          navigator.pop();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(player.requests.last.trackId, 'timer-60');
+          expect(find.text('Retry'), findsOneWidget);
+        }
         player.accepted = true;
         await tester.tap(find.text('Retry'));
         await tester.pump();
         await tester.pump();
-        expect(player.requests, [request, request]);
+        expect(player.requests, [
+          request,
+          if (replacement) _welcome.copyWith(trackId: 'timer-60'),
+          request,
+        ]);
         expect(find.text('Retry'), findsNothing);
         expect(find.byType(PlayerScreenLayout), findsOneWidget);
 

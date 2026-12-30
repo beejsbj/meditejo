@@ -6,11 +6,17 @@ internal class PlaybackLaunch {
     var registered = false
         private set
     private var configuring = false
+    private var retired = false
 
     // Notification actions are service starts too, even when they return early.
     fun delivered(id: Int) { latestId = id }
 
+    // Android can assign an ID before dispatching its notification action.
+    // Keep retiring those deliveries until a new playback request arrives.
+    fun retireAction(requested: Boolean) = retired && !requested
+
     fun register() {
+        retired = false
         registered = true
         configuring = true
     }
@@ -22,6 +28,7 @@ internal class PlaybackLaunch {
     fun abort(): Int? {
         if (!registered) return null
         registered = false
+        retired = true
         configuring = false
         return latestId
     }

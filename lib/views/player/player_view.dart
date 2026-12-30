@@ -107,6 +107,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   // caller no longer awaits play() before navigating — we own starting
   // playback here — so this is how a start failure surfaces to the user.
   AppError? _startError;
+  PlaybackRequest? _retryRequest;
 
   /// Whether playback has actually started on this screen. Until it has, the
   /// play button shows a spinner regardless of the shared audio state, which
@@ -161,6 +162,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       _,
       isCompleted,
     ) {
+      if (!_ownsPreparation || _popped || _isClosing) return;
       _completionGate.completionChanged(isCompleted);
       // Here, not in build(): with the screen locked no frame is built, and
       // the end of a session must still start autoplay.
@@ -310,6 +312,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     if (!_ownsPreparation) return;
     final request = ref.read(playerProvider);
     if (request == null || _popped || _isClosing) return;
+    _retryRequest = request;
     final owner = _preparation;
     bool ownsStart() =>
         _ownsPreparation &&
@@ -438,7 +441,23 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   }
 
   void _retryPlayback() {
-    if (_startError == null) return;
+    final request = _retryRequest;
+    if (_startError == null ||
+        request == null ||
+        _popped ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    // Open Timer can push another player from the error screen. A deliberate
+    // Retry after Back belongs to this route's failed recording.
+    if (!_ownsPreparation) {
+      final player = ref.read(playerProvider.notifier);
+      player.prepare(request);
+      _preparation = player.preparation;
+      ref
+          .read(backgroundSoundsNotifierProvider.notifier)
+          .setTimerScope(request.isTimer);
+    }
     setState(() {
       _startError = null;
       _playbackStarted = false;
@@ -911,6 +930,8 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   }
 
   void _openEndScreen({VoidCallback? afterStop}) {
+    if (!_ownsPreparation || _popped || _isClosing) return;
+    final owner = _preparation;
     // The end screen waits for a frame, and none comes while the screen is
     // locked. The mix must not wait with it: end its session now, so it
     // finishes its fade and releases the audio output.
@@ -920,7 +941,13 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       ref.read(soundscapeProvider.notifier).endSession();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_endScreenOpened && mounted) {
+      if (!_ownsPreparation ||
+          !identical(owner, _preparation) ||
+          _popped ||
+          _isClosing) {
+        return;
+      }
+      if (!_endScreenOpened) {
         final endedNatively = ref.read(audioStateProvider).isCompleted;
         unawaited(ref.read(sleepTimerProvider.notifier).cancel());
         _resetState();
