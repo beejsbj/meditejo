@@ -260,13 +260,7 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
       ref,
       PlaybackRequest.fromTrack(track, voice, file),
     );
-    if (!mounted ||
-        !identical(expected, ref.read(playerProvider.notifier).preparation))
-      return;
-    // Downloads has no course: forget the one this was last opened from.
-    unawaited(
-      noteSessionOrigin(ref.read(libraryStoreProvider), track.id, null),
-    );
+    if (!mounted) return;
     // Prepare + open the player immediately; PlayerView starts playback and
     // shows its own loading state (no wait on this screen).
     final route = PlayerView.prepareRoute(
@@ -275,7 +269,12 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
       request,
       expected: expected,
     );
-    if (route != null) unawaited(Navigator.push(context, route));
+    if (route == null) return;
+    // Only a committed Downloads launch forgets the previous course.
+    unawaited(
+      noteSessionOrigin(ref.read(libraryStoreProvider), track.id, null),
+    );
+    unawaited(Navigator.push(context, route));
   }
 
   /// Hides the row at once and offers Undo; the audio file is only deleted

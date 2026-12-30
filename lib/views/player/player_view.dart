@@ -88,6 +88,7 @@ class PlayerView extends ConsumerStatefulWidget {
   const PlayerView({super.key, this.skipCustomize = false, this.preparation});
 
   final Object? preparation;
+  static final _retire = Expando<VoidCallback>();
 
   // Two lookups from one screen may finish frames apart. Once that
   // screen is covered, a late result must not replace the active player.
@@ -102,6 +103,9 @@ class PlayerView extends ConsumerStatefulWidget {
         !identical(expected, player.preparation)) {
       return null;
     }
+    // A deep link can open another player above a live recording. Retire
+    // it while it still owns stop, even if the next Customize is cancelled.
+    _retire[expected]?.call();
     player.prepare(request);
     final owner = player.preparation;
     return MaterialPageRoute<void>(
@@ -400,6 +404,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     unawaited(PendingEndScreen.start(_prefs, request, _statsAtSessionStart));
     try {
       _playRequested = true;
+      PlayerView._retire[owner] = _stopAudio;
       await ref.read(playerProvider.notifier).play(request);
       // Back can cancel a pending start while this route is still mounted.
       if (!ownsStart() || !_playRequested) return;
@@ -512,6 +517,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   void dispose() {
     // Gone with this screen either way: the end screen opened, or the
     // session was closed before it finished.
+    PlayerView._retire[_preparation] = null;
     PendingEndScreen.playerUnmounted();
     WidgetsBinding.instance.removeObserver(this);
     if (identical(_pendingOwner, _preparation)) {

@@ -344,6 +344,78 @@ void main() {
     });
   }
 
+  testWidgets(
+    'a cancelled replacement cannot leave the first recording playing',
+    (tester) async {
+      final player = _RetryPlayer()..accepted = true;
+      final held = Completer<CueScope>();
+      final key = GlobalKey();
+      await tester.pumpWidget(
+        PreviewShell(
+          prefs: prefsDark,
+          overrides: [
+            playerProvider.overrideWith(() => player),
+            cueScopeForRequestProvider.overrideWith((ref, request) async {
+              if (request.trackId == 'replacement') return held.future;
+              return const CueScope(CueKind.practice);
+            }),
+            audioStateProvider.overrideWith(AudioStateNotifier.new),
+            backgroundSoundsNotifierProvider.overrideWith(
+              _SilentBackgroundSounds.new,
+            ),
+            statsProvider.overrideWith(_Stats.new),
+            reviewServiceProvider.overrideWithValue(_Review()),
+          ],
+          child: SizedBox(key: key),
+        ),
+      );
+      final context = key.currentContext!;
+      final nav = Navigator.of(context);
+      final notifier = ProviderScope.containerOf(
+        context,
+        listen: false,
+      ).read(playerProvider.notifier);
+      unawaited(
+        nav.push(
+          PlayerView.prepareRoute(
+            ModalRoute.of(context),
+            notifier,
+            _welcome,
+            expected: notifier.preparation,
+            skipCustomize: true,
+          )!,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(player.requests, [_welcome]);
+      expect(player.stops, 0);
+      final route = PlayerView.prepareRoute(
+        ModalRoute.of(tester.element(find.byType(PlayerView))),
+        notifier,
+        _welcome.copyWith(trackId: 'replacement'),
+        expected: notifier.preparation,
+        skipCustomize: true,
+      )!;
+      unawaited(nav.push(route));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      nav.pop();
+      held.complete(const CueScope(CueKind.practice));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Retry'), findsOneWidget);
+      nav.pop();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(PlayerView, skipOffstage: false), findsNothing);
+      expect(player.requests, [_welcome]);
+      expect(player.stops, 1);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   for (final exit in ['Back', 'replacement', 'same recording']) {
     testWidgets('pending cue scope loses ownership on $exit', (tester) async {
       final scope = Completer<CueScope>();

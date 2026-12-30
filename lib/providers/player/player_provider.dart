@@ -40,6 +40,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   Object _preparation = Object();
   Object get preparation => _preparation;
   AndroidPlaybackStart? _androidStart;
+  Future<void>? _iosStop;
 
   @override
   PlaybackRequest? build() {
@@ -298,6 +299,10 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
         if (identical(_androidStart, start)) _androidStart = null;
       }
     } else {
+      // A handoff stop is asynchronous on iOS. Let it finish before
+      // reusing the shared player for a replacement.
+      if (_iosStop != null) await _iosStop;
+      if (generation != _generation) return;
       AppLogger.d('PLAYER', 'On iOS - setting up audio');
       setRepeatMode(repeatMode);
       await _applySpeed(startSpeed());
@@ -349,7 +354,9 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     if (Platform.isAndroid) {
       _stopAndroidAudio();
     } else {
-      iosAudioHandler.stop();
+      _iosStop = iosAudioHandler.stop().catchError((Object error) {
+        AppLogger.w('PLAYER', 'Could not stop iOS audio: $error');
+      });
     }
   }
 
