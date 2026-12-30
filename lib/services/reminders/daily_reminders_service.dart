@@ -358,6 +358,13 @@ class DailyRemindersScheduler {
       savedMinute: savedMinute,
     );
     final now = clock();
+    // Yesterday's manual edit can postdate the user's choice and still
+    // predate a newer calendar, even with today's alarm ahead of us.
+    final copyOnly =
+        manualEdit &&
+        (beforeChoice ||
+            endMs <
+                DateTime(now.year, now.month, now.day).millisecondsSinceEpoch);
     final previous = _desired;
     bool stillCurrent() {
       final currentEnd = _desired?.endMs;
@@ -366,10 +373,10 @@ class DailyRemindersScheduler {
     }
 
     Map<int, String?>? installed;
-    if (beforeChoice || !series.onDay(1).isAfter(now)) {
+    if (copyOnly || !series.onDay(1).isAfter(now)) {
       // Late recovery must neither install past dates nor discard the
       // remaining ones. Preserve an intact replacement (e.g. after deletion).
-      if (!beforeChoice && !series.onDay(30).isAfter(now)) return;
+      if (!copyOnly && !series.onDay(30).isAfter(now)) return;
       // Delivered dates naturally drop out of the pending list. Only a
       // completely missing series restarts at day one. For a partial repair
       // keep the original day numbers and final date.
@@ -385,7 +392,7 @@ class DailyRemindersScheduler {
       }
       if (generation != _generation || !stillCurrent()) return;
       final checkedAt = clock();
-      if (beforeChoice) {
+      if (copyOnly) {
         // Only day one can include streak or consistency. A manual edit
         // changes those values now, even if the session date is old.
         final first = _firstAlarm(pending[reminderSeriesBaseId], by: checkedAt);
@@ -418,10 +425,10 @@ class DailyRemindersScheduler {
       }
       if (!series.onDay(30).isAfter(checkedAt)) return;
       if (pending.isNotEmpty) {
-        // Legacy IDs have no dates. Filling their gaps from a different
-        // calendar can double the same morning. Leave the set intact,
-        // including delayed alarms, until a fresh session or choice.
-        if (pending.values.any((value) => _firstAlarm(value) == null)) return;
+        // An entirely untagged calendar has no recoverable dates. Mixed
+        // slots are an interrupted replacement. Use the tagged anchor
+        // and retry missing and mismatched future IDs, including legacy ones.
+        if (pending.values.every((value) => _firstAlarm(value) == null)) return;
         installed = pending;
         // A cold retry after an empty-queue restart must use that actual
         // calendar, even when one of the replacement dates is missing.

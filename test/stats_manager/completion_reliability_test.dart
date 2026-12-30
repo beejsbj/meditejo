@@ -398,7 +398,7 @@ void main() {
   );
 
   test(
-    'legacy midnight credit orders repeats and survives a cold reminder refresh',
+    'legacy midnight ordering does not assign credit until a matching replay',
     () async {
       final midnight = DateTime(2026, 10, 15).millisecondsSinceEpoch;
       final first = midnight - 900000;
@@ -430,7 +430,7 @@ void main() {
       await restart();
       final rows = (await manager.localAllStats).audioCompleted!;
       expect(rows.map((r) => r.durationMs), [1200000, 600000]);
-      expect(rows.last.creditTimeMs, last);
+      expect(rows.last.creditTimeMs, isNull);
       await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
       final anchors = <int>[];
       reminderReschedulerOverride =
@@ -440,10 +440,59 @@ void main() {
       addTearDown(() => reminderReschedulerOverride = null);
       expect(await handleStats(payload(end: first)), isTrue);
       await pendingCompletionReminders;
-      await manager.removeAudioCompleted(rows.last);
+      expect(anchors, isEmpty);
+      expect(await handleStats(payload(end: last)), isTrue);
+      await pendingCompletionReminders;
+      await restart();
+      final matched = (await manager.localAllStats).audioCompleted!.last;
+      expect(matched.creditTimeMs, last);
+      await manager.removeAudioCompleted(matched);
       expect(await handleStats(payload(end: last)), isTrue);
       await pendingCompletionReminders;
       expect(anchors, [last]);
+    },
+  );
+
+  test(
+    'a deleted faster play cannot claim an older receipt-less row',
+    () async {
+      final shown = DateTime(2026, 10, 14, 23, 55).millisecondsSinceEpoch;
+      final deleted = shown + 600000;
+      final old = LocalAllStats.empty().copyWith(
+        audioCompleted: [
+          LocalAudioCompleted(id: 'new', timestamp: shown, durationMs: 600000),
+        ],
+        totalTracksCompleted: 1,
+        totalTimeListened: 600000,
+        completionReceipts: [
+          jsonEncode(['completion', 'new', deleted]),
+        ],
+      );
+      await prefs.setString(statsKey, jsonEncode(old.toJson()));
+      await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+      final anchors = <int>[];
+      reminderReschedulerOverride =
+          ({required int endMs, required int durationMs}) async {
+            anchors.add(endMs);
+          };
+      addTearDown(() => reminderReschedulerOverride = null);
+      expect(
+        (await manager.localAllStats).audioCompleted!.single.creditTimeMs,
+        isNull,
+      );
+      expect(
+        await handleStats({
+          ...payload(end: deleted),
+          TypeConstants.realDurationIdKey: 300000,
+        }),
+        isTrue,
+      );
+      await pendingCompletionReminders;
+      await restart();
+      final row = (await manager.localAllStats).audioCompleted!.single;
+      expect(row.timestamp, shown);
+      expect(row.creditTimeMs, isNull);
+      expect(anchors, isEmpty);
     },
   );
 

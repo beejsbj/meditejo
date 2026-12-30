@@ -18,6 +18,7 @@ class _Reminders implements ReminderProvider {
   final issued = <int>[];
   final cancelled = <int>[];
   int? failOnce;
+  int? failAlways;
   int schedules = 0;
   bool holdAfterCommit = false;
   Completer<void>? entered;
@@ -42,6 +43,7 @@ class _Reminders implements ReminderProvider {
   @override
   Future<void> scheduleReminder(ScheduledReminder item) async {
     issued.add(item.id);
+    if (failAlways == item.id) throw StateError('interrupted replacement');
     if (failOnce == item.id) {
       failOnce = null;
       throw StateError('one failed replacement');
@@ -372,6 +374,89 @@ void main() {
           );
         },
       );
+    }
+
+    test('cold recovery replaces the one remaining untagged slot', () async {
+      var now = DateTime(2026, 10, 18, 12);
+      final end = now.millisecondsSinceEpoch;
+      await prefs.setInt(SharedPreferenceConstants.savedHours, 8);
+      await prefs.setInt(SharedPreferenceConstants.savedMinutes, 0);
+      final slot = reminderSeriesBaseId + 9;
+      reminders.items.add(
+        ScheduledReminder(
+          id: slot,
+          scheduledDate: tz.TZDateTime(tz.UTC, 2026, 10, 21, 8),
+          title: 'old',
+          body: '',
+          payload: '{}',
+        ),
+      );
+      var incomplete = false;
+      Future<void> replay() => DailyRemindersScheduler(
+        prefs: prefs,
+        reminders: reminders,
+        clock: () => now,
+        onIncomplete: () => incomplete = true,
+      ).rescheduleAfterSession(endMs: end, durationMs: 600000);
+      reminders.failAlways = slot;
+      await replay();
+      expect(incomplete, isTrue);
+      now = DateTime(2026, 10, 20, 9);
+      reminders.items.removeWhere((i) => !i.scheduledDate.isAfter(now));
+      incomplete = false;
+      await replay();
+      expect(incomplete, isTrue);
+      reminders.failAlways = null;
+      reminders.issued.clear();
+      incomplete = false;
+      await replay();
+      expect(incomplete, isFalse);
+      expect(reminders.issued, [slot]);
+      expect(
+        reminders.items.map((i) => i.scheduledDate).toSet(),
+        hasLength(14),
+      );
+      expect(
+        reminders.items
+            .singleWhere((i) => i.id == slot)
+            .scheduledDate
+            .millisecondsSinceEpoch,
+        DateTime(2026, 10, 28, 8).millisecondsSinceEpoch,
+      );
+    });
+
+    for (final hour in [8, 20]) {
+      test('yesterday after a choice keeps the newer $hour calendar', () async {
+        var now = DateTime(2026, 10, 1, 9);
+        await DailyRemindersService(
+          prefs: prefs,
+          reminders: reminders,
+          clock: () => now,
+        ).enableAt(TimeOfDay(hour: hour, minute: 0));
+        now = DateTime(2026, 10, 20, 9);
+        final active = DailyRemindersScheduler(
+          prefs: prefs,
+          reminders: reminders,
+          clock: () => now,
+        );
+        await active.rescheduleAfterSession(
+          endMs: now.millisecondsSinceEpoch,
+          durationMs: 600000,
+        );
+        final before = {
+          for (final item in reminders.items) item.id: item.scheduledDate,
+        };
+        reminders.issued.clear();
+        await active.rescheduleAfterSession(
+          endMs: DateTime(2026, 10, 19, 12).millisecondsSinceEpoch,
+          durationMs: 600000,
+          manualEdit: true,
+        );
+        expect(reminders.issued, [reminderSeriesBaseId]);
+        expect({
+          for (final item in reminders.items) item.id: item.scheduledDate,
+        }, before);
+      });
     }
 
     test('a recovering schedule cannot replace a newer completion', () async {

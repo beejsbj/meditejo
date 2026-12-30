@@ -6,39 +6,6 @@ import 'package:medito/models/timer/timer_session.dart';
 import 'package:medito/utils/day_boundary.dart';
 
 class AudioCompletionTracker {
-  /// Older histories moved midnight plays to their start without keeping
-  /// their end on the row. Only repair that date when the original receipt
-  /// independently confirms it and the displayed time has no own credit.
-  static LocalAllStats restoreCreditTimes(LocalAllStats stats) {
-    final rows = stats.audioCompleted;
-    if (rows == null || stats.completionReceipts.isEmpty) return stats;
-    final receipts = stats.completionReceipts.toSet();
-    final claimed = {
-      for (final row in rows)
-        if (row.creditTimeMs != null) (row.id, row.creditTimeMs),
-    };
-    List<LocalAudioCompleted>? repaired;
-    for (var i = 0; i < rows.length; i++) {
-      final row = rows[i];
-      final elapsed = row.initialElapsedMs ?? row.realOrDurationMs;
-      if (row.creditTimeMs != null || elapsed == null || elapsed <= 0) continue;
-      final end = row.timestamp + elapsed;
-      bool credited(int ms) =>
-          receipts.contains(jsonEncode(['completion', row.id, ms]));
-      if (!credited(row.timestamp) &&
-          credited(end) &&
-          checkTrackCrossedMidnight(endTimestamp: end, duration: elapsed) &&
-          // An aggregate that includes loops can end at a later, deleted
-          // play's receipt. Wait for the original replay when ambiguous.
-          creditForOrdering(row, receipts, rows) == end &&
-          claimed.add((row.id, end))) {
-        repaired ??= [...rows];
-        repaired[i] = row.copyWith(creditTimeMs: end);
-      }
-    }
-    return repaired == null ? stats : stats.copyWith(audioCompleted: repaired);
-  }
-
   /// Checks if a track crossed the user-perceived day boundary.
   ///
   /// With `dayBoundaryOffset = Duration.zero` (default) this is the legacy
