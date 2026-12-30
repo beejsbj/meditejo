@@ -822,7 +822,12 @@ internal class CueEngine(
     private fun scheduleNext(maxDelayMs: Long = Long.MAX_VALUE) {
         val next = minOf(intervalAtMs, beatAtMs, halfwayAtMs, nextHoldAtMs(), spokenAtMs)
         if (next == Double.MAX_VALUE && maxDelayMs == Long.MAX_VALUE) return
-        val wait = if (next == Double.MAX_VALUE) Double.MAX_VALUE else (next - sessionMs)
+        // Playing a pulse or preloading a line can consume some of the
+        // remaining wait. Do not move the baseline used by the next tick.
+        val voiceNow = if (spokenAtMs != Double.MAX_VALUE && phase == Phase.PLAYING) {
+            CueMath.advance(sessionMs, lastPositionMs, primary.currentPosition, primary.playbackParameters.speed.toDouble())
+        } else sessionMs
+        val wait = CueMath.nextCueWait(next, sessionMs, spokenAtMs, voiceNow)
         val delay = minOf(maxOf(wait, 1.0), 1000.0, maxDelayMs.toDouble()).toLong()
         handler.postDelayed(tick, maxOf(delay, 1L))
     }

@@ -232,6 +232,19 @@ class CueMathTest {
         assertEquals(125_400.0, CueMath.spokenAt(CueMath.halfwayVoiceBase(tick, end, true), true), 0.0)
     }
 
+    @Test fun pulseAndLateDecodeShareTheLastSeventeenMilliseconds() {
+        val tick = 60_000.0
+        val now = CueMath.advance(tick, 60_000, 60_010, 1.0)
+        val end = 120_017.0
+        val poll = CueMath.nextSpokenPoll(tick, now, end)
+        val wake = now + CueMath.nextCueWait(poll, tick, poll, now)
+        assertEquals(60_017.0, wake, 0.0)
+        assertTrue(CueMath.spokenAllowed(tick, wake, end))
+        assertFalse(CueMath.spokenAllowed(tick, wake + 1, end))
+        assertEquals(7.0, CueMath.nextCueWait(60_015.0, tick, poll, now), 0.0)
+        assertEquals(5.0, CueMath.nextCueWait(60_005.0, tick, poll, now), 0.0)
+    }
+
     @Test fun decoderPollWakesAtTheQuietBoundaryOrTheOriginalDeadline() {
         val due = 5_339_983.0
         val end = 5_400_000.0

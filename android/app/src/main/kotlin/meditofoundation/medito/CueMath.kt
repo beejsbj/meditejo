@@ -262,6 +262,11 @@ internal object CueMath {
     fun lastSpokenSlot(nextIntervalMs: Double, bell: Boolean, endMs: Double?): Boolean =
         endMs != null && spokenAt(nextIntervalMs, bell) > endMs - SPOKEN_QUIET_END_MS
 
+    /** A pending Voice wake is relative to the live playhead, even when
+     * an earlier beat, hold or bell was armed on the tick-entry clock. */
+    fun nextCueWait(next: Double, tick: Double, voice: Double, now: Double): Double =
+        minOf(next - tick, voice - now)
+
     /** Never sleep through the final eligible instant of a loading line. */
     fun nextSpokenPoll(due: Double, now: Double, end: Double?): Double {
         val cutoff = end?.minus(SPOKEN_QUIET_END_MS) ?: Double.MAX_VALUE
