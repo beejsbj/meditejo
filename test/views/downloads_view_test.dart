@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -37,12 +39,14 @@ class _FakeTrackRepository implements TrackRepository {
 
   List<Track> saved;
   bool rejectSave = false;
+  Completer<void>? saving;
 
   @override
   Future<List<Track>> fetchTrackFromPreference() async => [...saved];
 
   @override
   Future<void> addTrackInPreference(List<Track> trackList) async {
+    await saving?.future;
     if (rejectSave) throw StateError('Save failed');
     saved = [...trackList];
   }
@@ -274,6 +278,44 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     expect(files.deleted, isEmpty);
     expect(tracks.saved.map((t) => t.id), ['a', 'b']);
+  });
+
+  testWidgets('a committed swipe stays hidden until the save completes', (
+    tester,
+  ) async {
+    await pumpDownloads(tester);
+    tracks.saving = Completer<void>();
+    await swipeAway(tester, 'Track a');
+    await swipeAway(tester, 'Track b');
+    await _settle(tester);
+    expect(find.text('Track a'), findsNothing);
+    await tester.tap(find.text('Undo').hitTestable());
+    await _settle(tester);
+    expect(find.text('Track a'), findsNothing);
+    expect(find.text('Track b'), findsOneWidget);
+    expect(files.deleted, isEmpty);
+    tracks.saving!.complete();
+    await _settle(tester);
+    expect(files.deleted, ['a-file-a.mp3']);
+    expect(tracks.saved.single.id, 'b');
+  });
+
+  testWidgets('a superseded queued Undo yields to the latest swipe', (
+    tester,
+  ) async {
+    await pumpDownloads(tester);
+    final messenger = scaffoldMessengerKey.currentState!;
+    messenger.showSnackBar(const SnackBar(content: Text('Earlier')));
+    await _settle(tester);
+    messenger.showSnackBar(const SnackBar(content: Text('Save error')));
+    await swipeAway(tester, 'Track a');
+    await swipeAway(tester, 'Track b');
+    await _settle(tester);
+    await tester.tap(find.text('Undo').hitTestable());
+    await _settle(tester);
+    await tester.pump(const Duration(seconds: 5));
+    expect(files.deleted, ['a-file-a.mp3']);
+    expect(tracks.saved.single.id, 'b');
   });
 
   testWidgets('a second swipe commits the first removal', (tester) async {

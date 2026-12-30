@@ -92,9 +92,16 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
 
   Widget _getDownloadList(List<Track> tracks) {
     final pending = _pendingDelete;
-    final visible = pending == null
-        ? tracks
-        : tracks.where((t) => _fileId(t) != _fileId(pending.track)).toList();
+    final removing = ref.watch(
+      audioDownloaderProvider.select((s) => s.removing),
+    );
+    // A committed swipe no longer has an Undo. Keep it hidden through
+    // the whole queued edit, including any rollback after a failed save.
+    final visible = tracks.where((track) {
+      final id = _fileId(track);
+      return !removing.contains(id) &&
+          (pending == null || id != _fileId(pending.track));
+    }).toList();
     if (visible.isEmpty) return _getEmptyWidget();
 
     return ReorderableListView(
@@ -300,7 +307,11 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
       // The messenger may still be animating an earlier dismissal or error.
       // Count only time with this action visible and usable.
       onVisible: () {
-        if (_pendingDelete != pending) return;
+        if (_pendingDelete != pending) {
+          // A later swipe committed this queued action before it was shown.
+          scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
+          return;
+        }
         pending.timer ??= Timer(_undoWindow, _commitPendingDelete);
       },
       onActionPressed: () {

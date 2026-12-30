@@ -10,19 +10,23 @@ import 'package:medito/utils/utils.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 class AudioDownloaderState {
+  final Set<String> removing;
   final Map<String, double> downloadingProgress;
   final Map<String, AudioDownloadState> audioDownloadState;
 
   const AudioDownloaderState({
+    this.removing = const {},
     this.downloadingProgress = const {},
     this.audioDownloadState = const {},
   });
 
   AudioDownloaderState copyWith({
+    Set<String>? removing,
     Map<String, double>? downloadingProgress,
     Map<String, AudioDownloadState>? audioDownloadState,
   }) {
     return AudioDownloaderState(
+      removing: removing ?? this.removing,
       downloadingProgress: downloadingProgress ?? this.downloadingProgress,
       audioDownloadState: audioDownloadState ?? this.audioDownloadState,
     );
@@ -171,9 +175,21 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
   Future<void> deleteTrackAudio(String fileName, String fileId) =>
       _removing.putIfAbsent(
         fileName,
-        () => _remove(fileName, fileId).whenComplete(() {
-          _removing.remove(fileName);
-        }),
+        // A closing Downloads view may commit during dispose. Reserve now,
+        // then notify all Downloads views outside that lifecycle callback.
+        () =>
+            Future<void>.microtask(() async {
+              if (!ref.mounted) return;
+              state = state.copyWith(removing: {...state.removing, fileId});
+              await _remove(fileName, fileId);
+            }).whenComplete(() {
+              _removing.remove(fileName);
+              if (ref.mounted) {
+                state = state.copyWith(
+                  removing: {...state.removing}..remove(fileId),
+                );
+              }
+            }),
       );
 
   Future<void> _remove(String fileName, String fileId) async {
