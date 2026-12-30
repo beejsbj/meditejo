@@ -136,6 +136,29 @@ void main() {
       await store.setGroup(sits, LibraryGroup.practice);
     });
 
+    test(
+      'a captured repeat survives a newer origin, subject to membership',
+      () async {
+        await youtube.storePlaylist(
+          playlistOne,
+          playlist([item(videoA), item(videoB), item(videoA)]),
+        );
+        final captured = request(
+          shared,
+        ).copyWith(occurrenceCourseId: talks, occurrenceOrdinal: 1);
+        await store.noteSessionContext(shared, sits);
+        final provider = cueScopeForRequestProvider(captured);
+        expect(
+          await container.read(provider.future),
+          CueScope(CueKind.talks, courseId: talks),
+        );
+        expect((await scopeOf(shared)).courseId, sits);
+        await youtube.storePlaylist(playlistOne, playlist([item(videoB)]));
+        container.invalidate(provider);
+        expect((await container.read(provider.future)).courseId, sits);
+      },
+    );
+
     test('the cues follow the course it was opened from', () async {
       await store.noteSessionContext(shared, talks);
       expect(await scopeOf(shared), CueScope(CueKind.talks, courseId: talks));

@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:medito/services/library/playlist_occurrence.dart';
+import 'package:medito/services/library/playlist_receipt.dart';
 
 part 'library_database.g.dart';
 
@@ -49,6 +52,11 @@ class LibraryEntries extends Table {
 class PlaybackPositions extends Table {
   TextColumn get trackId => text()();
   IntColumn get positionMs => integer()();
+
+  // Stored with the position so browsing another copy cannot move Resume.
+  TextColumn get originCourse => text().nullable()();
+  IntColumn get originOrdinal => integer().withDefault(const Constant(0))();
+  TextColumn get originOwner => text().nullable()();
 
   /// The audio file the position belongs to (a track can have several
   /// lengths); empty when unknown.
@@ -321,14 +329,37 @@ class LibraryLabels extends Table {
   Set<Column> get primaryKey => {sourceId, label};
 }
 
+/// Redelivery after a lost ACK must not re-tick a manually cleared row.
+@DataClassName('OccurrenceReceiptRow')
+class OccurrenceReceipts extends Table {
+  TextColumn get courseId => text()();
+  TextColumn get receiptId => text()();
+
+  @override
+  Set<Column> get primaryKey => {courseId, receiptId};
+}
+
 /// Owned by the Undo callback until the snackbar expires. A later re-add or
 /// session start can supersede the saved state even if it was cleared again.
 class _PlaylistRemoval {
-  _PlaylistRemoval(this.entry, this.origins, this.checks);
+  _PlaylistRemoval(
+    this.entry,
+    this.origins,
+    this.checks,
+    this.versions,
+    this.owner,
+    this.receipts,
+  );
 
   final LibraryEntryRow entry;
   final Map<String, SessionContextRow> origins;
   final List<OccurrenceCompletionRow> checks;
+  final Map<String, String> versions;
+  final String? owner;
+  final List<OccurrenceReceiptRow> receipts;
+  // An ACK can arrive while Undo is visible. A missing row consumes
+  // the receipt without reserving a check against a later refresh.
+  final lateReceipts = <String, PlaylistReceipt?>{};
   bool superseded = false;
 }
 
@@ -346,23 +377,41 @@ class _PlaylistRemoval {
     MyCourseItems,
     SessionContexts,
     OccurrenceCompletions,
+    OccurrenceReceipts,
     LibraryLabels,
   ],
 )
 class LibraryDatabase extends _$LibraryDatabase {
-  LibraryDatabase(super.executor);
+  LibraryDatabase(
+    super.executor, {
+    Future<String?> Function()? readBatchToken,
+    Future<List<String>> Function()? readReceipts,
+  }) : _readBatchToken = readBatchToken,
+       _readReceipts = readReceipts;
+
+  final Future<List<String>> Function()? _readReceipts;
+
+  final Future<String?> Function()? _readBatchToken;
 
   /// The app's library file, opened on first query so constructing it touches
   /// no platform channel.
-  factory LibraryDatabase.open() => LibraryDatabase(
+  factory LibraryDatabase.open({
+    required Future<String?> Function() readBatchToken,
+    required Future<List<String>> Function() readReceipts,
+  }) => LibraryDatabase(
     LazyDatabase(() => driftDatabase(name: 'meditejo_library')),
+    readBatchToken: readBatchToken,
+    readReceipts: readReceipts,
   );
 
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 8;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
+    beforeOpen: (_) async {
+      if (_readBatchToken != null) await _recoverBatch();
+    },
     // If the last step fails, an older library must be able to retry all
     // intervening versions too (including the v4 column additions).
     onUpgrade: (m, from, to) => transaction(() async {
@@ -432,6 +481,43 @@ class LibraryDatabase extends _$LibraryDatabase {
         }
         if (!await _hasTable(occurrenceCompletions.actualTableName)) {
           await m.createTable(occurrenceCompletions);
+        }
+      }
+      if (from < 8 && !await _hasTable(occurrenceReceipts.actualTableName)) {
+        await m.createTable(occurrenceReceipts);
+      }
+      if (from < 8) {
+        final table = playbackPositions.actualTableName;
+        if (!await _hasTable(table)) {
+          await m.createTable(playbackPositions);
+        } else if (!await _hasColumn(
+          table,
+          playbackPositions.originCourse.name,
+        )) {
+          await m.addColumn(playbackPositions, playbackPositions.originCourse);
+          await m.addColumn(playbackPositions, playbackPositions.originOrdinal);
+          await m.addColumn(playbackPositions, playbackPositions.originOwner);
+          // Before v8 only the last-opened origin was available. Snapshot
+          // it once at upgrade. Later navigation never changes the bookmark.
+          await customStatement('''
+            UPDATE playback_positions SET (origin_course, origin_ordinal) =
+              (SELECT course_id, ordinal FROM session_contexts
+               WHERE session_contexts.track_id = playback_positions.track_id)
+            WHERE track_id IN (SELECT track_id FROM session_contexts)
+          ''');
+          await customStatement(
+            "UPDATE playback_positions SET origin_course = '' WHERE origin_course IS NULL",
+          );
+          final courses = await customSelect(
+            "SELECT DISTINCT origin_course FROM playback_positions WHERE origin_course LIKE 'yt-playlist-%'",
+          ).get();
+          for (final row in courses) {
+            final course = row.read<String>('origin_course');
+            final owner = await playlistOwner(course);
+            await (update(playbackPositions)
+                  ..where((p) => p.originCourse.equals(course)))
+                .write(PlaybackPositionsCompanion(originOwner: Value(owner)));
+          }
         }
       }
     }),
@@ -507,7 +593,9 @@ class LibraryDatabase extends _$LibraryDatabase {
 
   Future<int> deleteEntry(String sourceId) async {
     if (!sourceId.startsWith('yt-playlist-')) return _deleteEntry(sourceId);
-    final deleted = await transaction(() => _deletePlaylist(sourceId));
+    final deleted = await _playlistEdit(
+      () => transaction(() => _deletePlaylist(sourceId)),
+    );
     if (deleted > 0) _supersedeRemovals(sourceId);
     return deleted;
   }
@@ -521,6 +609,12 @@ class LibraryDatabase extends _$LibraryDatabase {
       await (delete(
         occurrenceCompletions,
       )..where((c) => c.courseId.equals(sourceId))).go();
+      await (delete(
+        occurrenceReceipts,
+      )..where((r) => r.courseId.equals(sourceId))).go();
+      await (delete(
+        libraryMeta,
+      )..where((m) => m.key.equals(_ownerKey(sourceId)))).go();
       await clearSessionContextsOf(sourceId);
     }
     return removed;
@@ -530,7 +624,10 @@ class LibraryDatabase extends _$LibraryDatabase {
 
   /// Capture exactly the rows removed by this transaction. Only the UI's
   /// callback owns them, so dismissing Undo leaves no persistent backup.
-  Future<Future<bool> Function()?> deletePlaylistWithUndo(String id) async {
+  Future<Future<bool> Function()?> deletePlaylistWithUndo(String id) =>
+      _playlistEdit(() => _removePlaylistWithUndo(id));
+
+  Future<Future<bool> Function()?> _removePlaylistWithUndo(String id) async {
     if (!id.startsWith('yt-playlist-')) throw ArgumentError.value(id);
     final removal = await transaction(() async {
       final entry = await entryById(id);
@@ -541,33 +638,79 @@ class LibraryDatabase extends _$LibraryDatabase {
       final checks = await (select(
         occurrenceCompletions,
       )..where((c) => c.courseId.equals(id))).get();
+      final owner = await metaValue(_ownerKey(id));
+      final receipts = await (select(
+        occurrenceReceipts,
+      )..where((r) => r.courseId.equals(id))).get();
       if (await _deletePlaylist(id) == 0) return null;
-      return _PlaylistRemoval(entry, {
-        for (final row in origins) row.trackId: row,
-      }, checks);
+      return _PlaylistRemoval(
+        entry,
+        {for (final row in origins) row.trackId: row},
+        checks,
+        await _copyVersions(id),
+        owner,
+        receipts,
+      );
     });
     if (removal == null) return null;
     _supersedeRemovals(id);
     _removals.removeWhere((ref) => ref.target?.superseded ?? true);
     _removals.add(WeakReference(removal));
-    return () async {
+    return () => _playlistEdit(() async {
       final restored = await transaction(() async {
         if (removal.superseded || await entryById(id) != null) return false;
+        // A source refresh can replace a copy while Undo holds its check.
+        final versions = await _copyVersions(id);
+        final playlist = await youtubePlaylist(
+          id.substring('yt-playlist-'.length),
+        );
+        final counts = playlist == null
+            ? null
+            : _videoCounts(playlist.videoIds);
+        bool survives(OccurrenceCompletionRow row) {
+          final key = '${row.trackId}:${row.ordinal}';
+          return removal.versions[key] == versions[key] &&
+              (counts == null || row.ordinal < (counts[row.trackId] ?? 0));
+        }
+
         await into(libraryEntries).insert(removal.entry);
         await batch((b) {
-          b.insertAll(occurrenceCompletions, removal.checks);
+          if (removal.owner case final owner?) {
+            b.insert(
+              libraryMeta,
+              LibraryMetaCompanion.insert(key: _ownerKey(id), value: owner),
+            );
+          }
+          b.insertAll(occurrenceReceipts, removal.receipts);
+          for (final receiptId in removal.lateReceipts.keys) {
+            b.insert(
+              occurrenceReceipts,
+              OccurrenceReceiptsCompanion.insert(
+                courseId: id,
+                receiptId: receiptId,
+              ),
+            );
+          }
+          b.insertAll(occurrenceCompletions, removal.checks.where(survives));
           b.insertAll(
             sessionContexts,
             removal.origins.values,
             mode: InsertMode.insertOrIgnore,
           );
         });
+        for (final receipt in removal.lateReceipts.values) {
+          if (receipt != null &&
+              receipt.owner == await _rowOwner(receipt.row, removal.owner) &&
+              await containsPlaylistRows([receipt.row])) {
+            await setOccurrenceCompleted(receipt.row, completed: true);
+          }
+        }
         return true;
       });
       // Consume Undo only after a successful commit.
       removal.superseded = true;
       return restored;
-    };
+    });
   }
 
   // A direct start explicitly clears the origin. Checking for a conflicting
@@ -602,12 +745,35 @@ class LibraryDatabase extends _$LibraryDatabase {
     playbackPositions,
   )..where((p) => p.trackId.equals(trackId))).getSingleOrNull();
 
-  /// Every saved place, most recently moved first.
+  /// Resume still has one position per recording. Its opened row tells
+  /// Continue which copy to offer, even when the first is already checked.
   Future<List<PlaybackPositionRow>> recentPositions({int? limit}) {
     final query = select(playbackPositions)
       ..orderBy([(p) => OrderingTerm.desc(p.updatedAt)]);
     if (limit != null) query.limit(limit);
     return query.get();
+  }
+
+  Future<PlaylistOccurrence?> positionOrigin(
+    PlaybackPositionRow position,
+  ) async {
+    // Rows saved before the snapshot existed can still use a personal
+    // course's context. New writes use an empty string for a direct start.
+    final previous = position.originCourse == null
+        ? await sessionContextOf(position.trackId)
+        : null;
+    final course = position.originCourse ?? previous?.courseId;
+    if (course == null || course.isEmpty) return null;
+    if (course.startsWith('yt-playlist-') &&
+        (position.originOwner == null ||
+            await metaValue(_ownerKey(course)) != position.originOwner)) {
+      return null;
+    }
+    return (
+      courseId: course,
+      trackId: position.trackId,
+      ordinal: previous?.ordinal ?? position.originOrdinal,
+    );
   }
 
   Future<List<PlaybackPositionRow>> positionsOf(Iterable<String> trackIds) =>
@@ -618,15 +784,38 @@ class LibraryDatabase extends _$LibraryDatabase {
     int positionMs,
     int durationMs, {
     String fileId = '',
-  }) => into(playbackPositions).insertOnConflictUpdate(
-    PlaybackPositionsCompanion.insert(
-      trackId: trackId,
-      fileId: Value(fileId),
-      positionMs: positionMs,
-      durationMs: Value(durationMs),
-      updatedAt: DateTime.now(),
-    ),
-  );
+    String? completionTarget,
+  }) => transaction(() async {
+    // The native player knows which row is actually playing. An unscoped
+    // video sends an empty target, even if a stale details page is open.
+    final receipt = PlaylistReceipt.decode(completionTarget);
+    final captured = receipt?.row.trackId == trackId ? receipt : null;
+    final current = captured == null ? await sessionContextOf(trackId) : null;
+    // A video in a personal course has no YouTube playlist receipt. Keep
+    // that course, but never infer a repeat from unrelated navigation.
+    final origin =
+        completionTarget != null &&
+            current?.courseId.startsWith('yt-playlist-') == true
+        ? null
+        : current;
+    final course = captured?.row.courseId ?? origin?.courseId;
+    final ordinal = captured?.row.ordinal ?? origin?.ordinal ?? 0;
+    final owner = captured != null
+        ? captured.courseOwner
+        : (course != null ? await playlistOwner(course) : null);
+    await into(playbackPositions).insertOnConflictUpdate(
+      PlaybackPositionsCompanion.insert(
+        trackId: trackId,
+        fileId: Value(fileId),
+        positionMs: positionMs,
+        durationMs: Value(durationMs),
+        updatedAt: DateTime.now(),
+        originCourse: Value(course ?? ''),
+        originOrdinal: Value(ordinal),
+        originOwner: Value(owner),
+      ),
+    );
+  });
 
   Future<void> clearPosition(String trackId) =>
       (delete(playbackPositions)..where((p) => p.trackId.equals(trackId))).go();
@@ -701,6 +890,341 @@ class LibraryDatabase extends _$LibraryDatabase {
 
   // --------------------------------------------------- playlist repeats
 
+  // Mark all touches two stores. Commit the intended repeats first as a
+  // private journal, then include its token in the shared stats write.
+  // Deleting the journal commits with the repeats. After an interruption
+  // only a matching stats token authorizes finishing that transaction.
+  static const _batchKey = 'pending-playlist-checks';
+  Future<void> _batchTail = Future<void>.value();
+
+  Future<void> _clearBatch() =>
+      (delete(libraryMeta)..where((m) => m.key.equals(_batchKey))).go();
+
+  // A stats write can succeed while the matching SQLite receipt fails.
+  // On a manual clear, consume those exact credits too. A later replay
+  // must not check the row again. Never guess ordering from the clock.
+  Future<List<String>> _pendingCredits(
+    String course,
+    String owner,
+    Set<PlaylistOccurrence> rows,
+  ) async {
+    final credits = await _readReceipts?.call();
+    if (credits == null || credits.isEmpty) return [];
+    final pending = <String>{};
+    for (final id in credits) {
+      if (!id.contains('@playlist-v1:')) continue;
+      try {
+        if (jsonDecode(id) case ['completion', String target, int _]) {
+          final receipt = PlaylistReceipt.decode(target);
+          if (receipt != null &&
+              receipt.courseOwner == owner &&
+              rows.contains(receipt.row)) {
+            pending.add(id);
+          }
+        }
+      } on FormatException {
+        // Legacy receipt IDs may be opaque.
+      }
+    }
+    if (pending.isNotEmpty) {
+      final saved = await (select(
+        occurrenceReceipts,
+      )..where((r) => r.courseId.equals(course))).get();
+      pending.removeAll(saved.map((r) => r.receiptId));
+    }
+    return pending.toList();
+  }
+
+  Future<void> _consumeCredits(String course, Iterable<String> pending) async {
+    for (final id in pending) {
+      await into(occurrenceReceipts).insert(
+        OccurrenceReceiptsCompanion.insert(courseId: course, receiptId: id),
+        mode: InsertMode.insertOrIgnore,
+      );
+    }
+  }
+
+  Future<bool> _recoverBatch() => transaction(() async {
+    final raw = await metaValue(_batchKey);
+    if (raw == null) return false;
+    final [
+      String token,
+      String course,
+      String owner,
+      bool checked,
+      List rows,
+      ...pending,
+    ] = jsonDecode(raw) as List;
+    final saved =
+        token == await _readBatchToken?.call() &&
+        owner == await metaValue(_ownerKey(course));
+    if (saved) {
+      await _consumeCredits(course, pending.cast<String>());
+      for (final row in rows) {
+        final [String track, int ordinal] = row as List;
+        await setOccurrenceCompleted((
+          courseId: course,
+          trackId: track,
+          ordinal: ordinal,
+        ), completed: checked);
+      }
+    }
+    await _clearBatch();
+    return saved;
+  });
+
+  // Preserve submission order across the gap between journal and commit.
+  // A later clear, receipt or removal must see a settled Mark all.
+  Future<T> _playlistEdit<T>(Future<T> Function() edit) {
+    final operation = _batchTail.then((_) async {
+      await _recoverBatch();
+      return edit();
+    });
+    _batchTail = operation.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return operation;
+  }
+
+  // Settle a pending Mark all before a source write can reuse an ordinal.
+  Future<void> playlistTransaction(Future<void> Function() write) =>
+      _playlistEdit(() => transaction(write));
+
+  Future<bool> markPlaylistBatch(
+    List<PlaylistOccurrence> rows,
+    bool completed,
+    Future<void> Function(String? token)? saveShared,
+  ) => _playlistEdit(() async {
+    final course = rows.first.courseId;
+    final repeats = rows.where((row) => row.ordinal > 0).toList();
+    final shared = repeats.length != rows.length;
+    if (shared && saveShared == null) return false;
+    final mixed = repeats.isNotEmpty && shared;
+    String? owner;
+    String? token;
+    var pending = <String>[];
+    if (mixed || (!completed && repeats.isNotEmpty)) {
+      owner = await playlistOwner(course);
+      if (owner == null || !await containsPlaylistRows(rows)) return false;
+      if (!completed) {
+        pending = await _pendingCredits(course, owner, repeats.toSet());
+      }
+    }
+    if (mixed) {
+      token = await _newToken();
+      await setMeta(
+        _batchKey,
+        jsonEncode([
+          token,
+          course,
+          owner,
+          completed,
+          [
+            for (final row in repeats) [row.trackId, row.ordinal],
+          ],
+          ...pending,
+        ]),
+      );
+    }
+    try {
+      return await transaction(() async {
+        if ((owner != null && owner != await metaValue(_ownerKey(course))) ||
+            (repeats.isNotEmpty &&
+                (await entryById(course))?.kind != 'course') ||
+            !await containsPlaylistRows(rows)) {
+          if (mixed) await _clearBatch();
+          return false;
+        }
+        await _consumeCredits(course, pending);
+        for (final key in repeats) {
+          await setOccurrenceCompleted(key, completed: completed);
+        }
+        await saveShared?.call(token);
+        if (mixed) await _clearBatch();
+        return true;
+      });
+    } catch (_) {
+      if (mixed && await _recoverBatch()) return true;
+      rethrow;
+    }
+  });
+
+  Future<String> _newToken() async {
+    final row = await customSelect(
+      'SELECT hex(randomblob(16)) AS owner',
+    ).getSingle();
+    return row.read<String>('owner');
+  }
+
+  String _ownerKey(String courseId) => 'playlist-owner:$courseId';
+
+  /// One identity per saved incarnation. A same-ID remove and re-add in
+  /// the same second cannot be distinguished by the added-at timestamp.
+  Future<String?> playlistOwner(String courseId) => transaction(() async {
+    if (!courseId.startsWith('yt-playlist-') ||
+        (await entryById(courseId))?.kind != 'course') {
+      return null;
+    }
+    final key = _ownerKey(courseId);
+    final existing = await metaValue(key);
+    if (existing != null) return existing;
+    final owner = await _newToken();
+    await setMeta(key, owner);
+    return owner;
+  });
+
+  /// Use the persisted source order, even if TrackView or the cue scope
+  /// still sees the old playlist. A/B has the same parent for A as A/B/A.
+  Future<bool> containsPlaylistRows(List<PlaylistOccurrence> rows) async {
+    if (rows.isEmpty) return true;
+    final course = rows.first.courseId;
+    if (!course.startsWith('yt-playlist-')) return false;
+    final playlist = await youtubePlaylist(
+      course.substring('yt-playlist-'.length),
+    );
+    if (playlist == null) return false;
+    final counts = _videoCounts(playlist.videoIds);
+    return rows.every(
+      (key) =>
+          key.courseId == course &&
+          key.ordinal >= 0 &&
+          key.ordinal < (counts[key.trackId] ?? 0),
+    );
+  }
+
+  Map<String, int> _videoCounts(String source) {
+    final counts = <String, int>{};
+    try {
+      final ids = jsonDecode(source);
+      if (ids is! List) return {};
+      for (final id in ids) {
+        if (id is! String) return {};
+        counts.update('yt-video-$id', (n) => n + 1, ifAbsent: () => 1);
+      }
+    } on FormatException {
+      return {};
+    }
+    return counts;
+  }
+
+  // These tokens describe the cached source list, independent of a save or
+  // Undo. Keep only repeated rows still in that list, never past receipts.
+  String _copyKey(PlaylistOccurrence row) => '${row.trackId}:${row.ordinal}';
+
+  Future<Map<String, String>> _copyVersions(String course) async {
+    final raw = await metaValue('playlist-copies:$course');
+    return raw == null ? {} : (jsonDecode(raw) as Map).cast<String, String>();
+  }
+
+  /// Run inside the source refresh transaction. A receipt can still be in
+  /// the native queue before either stats or its SQLite ACK was saved. A new
+  /// copy must not accept that receipt, even when its ordinal is reused.
+  Future<void> preparePlaylistRefresh(String id, List<String> videoIds) async {
+    final before = await youtubePlaylist(id);
+    if (before == null || before.videoIds == jsonEncode(videoIds)) return;
+    final course = 'yt-playlist-$id';
+    final counts = _videoCounts(before.videoIds);
+    final versions = await _copyVersions(course);
+    final next = <String, String>{};
+    final rows = playlistOccurrences(
+      course,
+      videoIds.map((id) => 'yt-video-$id'),
+    );
+    // Keep earned listening time and receipt tombstones. Only the check
+    // belongs to the vanished ordinal. The caller commits the list with it.
+    final missing = await completedOccurrences(course);
+    String? token;
+    for (final row in rows) {
+      if (row.ordinal == 0) continue;
+      final key = _copyKey(row);
+      if (row.ordinal >= (counts[row.trackId] ?? 0)) {
+        next[key] = token ??= await _newToken();
+      } else {
+        missing.remove(row);
+        if (versions[key] case final existing?) next[key] = existing;
+      }
+    }
+    for (final row in missing) {
+      await setOccurrenceCompleted(row, completed: false);
+    }
+    if (token != null || next.length != versions.length) {
+      await setMeta('playlist-copies:$course', jsonEncode(next));
+    }
+  }
+
+  Future<String?> _rowOwner(PlaylistOccurrence row, String? owner) async {
+    if (owner == null || row.ordinal == 0) return owner;
+    final version = (await _copyVersions(row.courseId))[_copyKey(row)];
+    return version == null ? owner : '$owner:$version';
+  }
+
+  Future<String> capturePlaylistTarget(
+    PlaylistOccurrence key, {
+    required String kind,
+  }) => transaction(() async {
+    if (key.ordinal > 0 && !await containsPlaylistRows([key])) {
+      return PlaylistReceipt.creditOnly(key.trackId);
+    }
+    final owner = await _rowOwner(key, await playlistOwner(key.courseId));
+    return PlaylistReceipt(key, owner, kind: kind).encode();
+  });
+
+  /// Called after the durable stats write, even on a stats replay. If this
+  /// transaction fails the sender retains the receipt for another attempt.
+  Future<void> applyOccurrenceReceipt(
+    PlaylistOccurrence key,
+    String owner,
+    String receiptId,
+  ) => _playlistEdit(() => _applyReceipt(key, owner, receiptId));
+
+  Future<void> _applyReceipt(
+    PlaylistOccurrence key,
+    String owner,
+    String receiptId,
+  ) => transaction(() async {
+    final current = await metaValue(_ownerKey(key.courseId));
+    if (current == null) {
+      for (final ref in _removals) {
+        final removal = ref.target;
+        if (removal == null ||
+            removal.superseded ||
+            removal.entry.sourceId != key.courseId ||
+            await _rowOwner(key, removal.owner) != owner) {
+          continue;
+        }
+        if (!removal.lateReceipts.containsKey(receiptId) &&
+            !removal.receipts.any((r) => r.receiptId == receiptId)) {
+          removal.lateReceipts[receiptId] = await containsPlaylistRows([key])
+              ? PlaylistReceipt(key, owner)
+              : null;
+        }
+        break;
+      }
+      return;
+    }
+    if (await _rowOwner(key, current) != owner) return;
+    final previous =
+        await (select(occurrenceReceipts)..where(
+              (r) =>
+                  r.courseId.equals(key.courseId) &
+                  r.receiptId.equals(receiptId),
+            ))
+            .getSingleOrNull();
+    if (previous != null) return;
+    // A refresh may have removed just this copy during playback. Consume
+    // the receipt even then, so a replay cannot tick a later addition.
+    if (await containsPlaylistRows([key])) {
+      await setOccurrenceCompleted(key, completed: true);
+    }
+    await into(occurrenceReceipts).insert(
+      OccurrenceReceiptsCompanion.insert(
+        courseId: key.courseId,
+        receiptId: receiptId,
+      ),
+    );
+  });
+
   Future<Set<PlaylistOccurrence>> completedOccurrences(String courseId) async {
     final rows = await (select(
       occurrenceCompletions,
@@ -710,6 +1234,20 @@ class LibraryDatabase extends _$LibraryDatabase {
         (courseId: row.courseId, trackId: row.trackId, ordinal: row.ordinal),
     };
   }
+
+  /// One live set for every reader, including changes from playback,
+  /// removal and Undo. Only later copies have rows here.
+  Stream<Set<PlaylistOccurrence>> watchCompletedOccurrences() =>
+      select(occurrenceCompletions).watch().map(
+        (rows) => {
+          for (final row in rows)
+            (
+              courseId: row.courseId,
+              trackId: row.trackId,
+              ordinal: row.ordinal,
+            ),
+        },
+      );
 
   /// A late write must not recreate progress after the playlist was removed.
   /// Reject writes while the playlist is absent. A later re-add needs a

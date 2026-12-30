@@ -342,7 +342,7 @@ class YoutubeSource
         ? preview.durationMs
         : single.durationSeconds * 1000;
     final detected = youtubeGroup(title);
-    await db.transaction(() async {
+    Future<void> save() async {
       // Only the video the link named was resolved in full; one picked from
       // the list carries the list's summary.
       if (single != null) {
@@ -350,7 +350,7 @@ class YoutubeSource
       }
       if (asCourse && video != null) await storeVideo(video, resolved: true);
       if (asCourse) {
-        await storePlaylist(
+        await _writePlaylist(
           id.substring('yt-playlist-'.length),
           playlist ??
               YoutubePlaylist(
@@ -374,7 +374,13 @@ class YoutubeSource
         );
       }
       // LibraryStore notifications occur once these rows are committed below.
-    });
+    }
+
+    if (asCourse) {
+      await db.playlistTransaction(save);
+    } else {
+      await db.transaction(save);
+    }
     final added = await library.add(
       LibraryDraft(
         sourceId: id,
@@ -509,55 +515,57 @@ class YoutubeSource
   }
 
   Future<void> storePlaylist(String id, YoutubePlaylist playlist) =>
-      db.transaction(() async {
-        final owner = await _noteChannel(
-          playlist.channelUrl,
-          playlist.uploader,
-          playlist.channelAvatar,
+      db.playlistTransaction(() => _writePlaylist(id, playlist));
+
+  Future<void> _writePlaylist(String id, YoutubePlaylist playlist) async {
+    final owner = await _noteChannel(
+      playlist.channelUrl,
+      playlist.uploader,
+      playlist.channelAvatar,
+    );
+    for (final item in playlist.items) {
+      // Playlist summaries must not erase a description already resolved.
+      final previous = await db.youtubeVideo(item.videoId);
+      await storeVideo(
+        YoutubeVideo(
+          videoId: item.videoId,
+          title: item.title,
+          uploader: _uploaderOf(item, previous, playlist),
+          durationSeconds: item.durationSeconds,
+          thumbnail: item.thumbnail,
+          description: previous?.description ?? '',
+          channelUrl: item.channelUrl,
+        ),
+        // A row with no channel link of its own is the owner's when it
+        // names no one else, unless an earlier answer said otherwise.
+        channelKey:
+            (item.uploader.isEmpty || item.uploader == playlist.uploader) &&
+                (previous == null || previous.channelId.isEmpty)
+            ? owner
+            : null,
+      );
+    }
+    final description = playlist.description ?? '';
+    final ids = playlist.items.map((i) => i.videoId).toList();
+    await db.preparePlaylistRefresh(id, ids);
+    await db
+        .into(db.youtubePlaylists)
+        .insertOnConflictUpdate(
+          YoutubePlaylistsCompanion.insert(
+            playlistId: id,
+            title: playlist.title,
+            uploader: playlist.uploader,
+            thumbnail: playlist.thumbnail,
+            videoIds: jsonEncode(ids),
+            lastCheckedAt: _clock(),
+            // A failed read of the description is not a deleted one.
+            description: description.isEmpty
+                ? const Value.absent()
+                : Value(description),
+            channelId: owner == null ? const Value.absent() : Value(owner),
+          ),
         );
-        for (final item in playlist.items) {
-          // Playlist summaries must not erase a description already resolved.
-          final previous = await db.youtubeVideo(item.videoId);
-          await storeVideo(
-            YoutubeVideo(
-              videoId: item.videoId,
-              title: item.title,
-              uploader: _uploaderOf(item, previous, playlist),
-              durationSeconds: item.durationSeconds,
-              thumbnail: item.thumbnail,
-              description: previous?.description ?? '',
-              channelUrl: item.channelUrl,
-            ),
-            // A row with no channel link of its own is the owner's when it
-            // names no one else, unless an earlier answer said otherwise.
-            channelKey:
-                (item.uploader.isEmpty || item.uploader == playlist.uploader) &&
-                    (previous == null || previous.channelId.isEmpty)
-                ? owner
-                : null,
-          );
-        }
-        final description = playlist.description ?? '';
-        await db
-            .into(db.youtubePlaylists)
-            .insertOnConflictUpdate(
-              YoutubePlaylistsCompanion.insert(
-                playlistId: id,
-                title: playlist.title,
-                uploader: playlist.uploader,
-                thumbnail: playlist.thumbnail,
-                videoIds: jsonEncode(
-                  playlist.items.map((i) => i.videoId).toList(),
-                ),
-                lastCheckedAt: _clock(),
-                // A failed read of the description is not a deleted one.
-                description: description.isEmpty
-                    ? const Value.absent()
-                    : Value(description),
-                channelId: owner == null ? const Value.absent() : Value(owner),
-              ),
-            );
-      });
+  }
 
   /// Fills in what a playlist's rows leave out: each video's own description
   /// and each channel's picture and About text. One lookup at a time, with

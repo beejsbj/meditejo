@@ -75,6 +75,7 @@ Future<void> startContinueItem(
     trackId: item.trackId,
     path: item.path,
     courseId: item.courseId,
+    occurrenceOrdinal: item.occurrenceOrdinal,
     fromStart: fromStart,
   );
 }

@@ -16,8 +16,9 @@ import 'package:medito/utils/logger.dart';
 Future<void> noteSessionOrigin(
   LibraryStore store,
   String trackId,
-  String? courseId,
-) async {
+  String? courseId, {
+  int occurrenceOrdinal = 0,
+}) async {
   void failed(Object e, StackTrace st) => AppLogger.e(
     'LIBRARY',
     'Could not note where a session was opened from',
@@ -31,7 +32,7 @@ Future<void> noteSessionOrigin(
       await store.startPlaylistOccurrence((
         courseId: courseId,
         trackId: trackId,
-        ordinal: 0,
+        ordinal: occurrenceOrdinal,
       ));
       return;
     }

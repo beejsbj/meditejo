@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
 
@@ -6,6 +7,12 @@ import 'package:medito/services/library/library_store.dart';
 /// store call fails loudly.
 class MemorySessionStore implements LibraryStore {
   final contexts = <String, String>{};
+
+  @override
+  final revision = ValueNotifier<int>(0);
+
+  @override
+  final positionsRevision = ValueNotifier<int>(0);
 
   /// Sessions left partway, most recently left first.
   final places = <SavedPlace>[];

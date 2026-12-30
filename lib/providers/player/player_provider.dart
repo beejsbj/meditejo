@@ -5,6 +5,7 @@ import 'package:medito/services/audio/native_cue_controller.dart';
 import 'package:medito/models/pauses/pause_hold.dart';
 import 'package:medito/services/pauses/pause_map_service.dart';
 import 'package:medito/services/stats/session_label.dart';
+import 'package:medito/services/library/playlist_receipt.dart';
 import 'package:medito/providers/library/library_providers.dart';
 
 import 'dart:async';
@@ -223,12 +224,32 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
         ? app_repeat.RepeatMode.none
         : ref.read(repeatStateProvider);
 
+    final course = request.occurrenceCourseId;
+    String? target;
+    if (course != null &&
+        PlaylistReceipt.matchesSelection(
+          request.trackId,
+          course,
+          scope.courseId,
+        )) {
+      target = await ref.read(libraryStoreProvider).db.capturePlaylistTarget((
+        courseId: course,
+        trackId: request.trackId,
+        ordinal: request.occurrenceOrdinal,
+      ), kind: scope.kind.name);
+      if (generation != _generation) return;
+    } else if (request.occurrenceOrdinal > 0 &&
+        request.trackId.startsWith('yt-video-')) {
+      target = PlaylistReceipt.creditOnly(request.trackId);
+    }
+
     final trackData = pigeon.Track(
       id: request.trackId,
       title: request.title,
       fileId: request.fileId,
       artist: request.guideName ?? '',
       artistUrl: request.artist?.path,
+      completionTarget: target,
       description: request.description,
       imageUrl: request.coverUrl,
     );

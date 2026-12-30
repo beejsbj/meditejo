@@ -12,6 +12,7 @@ import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/providers/pack/pack_provider.dart';
 import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
 import 'package:medito/scaffold_messenger_key.dart';
+import 'package:medito/services/library/library_models.dart';
 import 'package:medito/views/pack/widgets/pack_path_button.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -47,6 +48,7 @@ void main() {
   late AppLocalizations l10n;
   late List<String> started;
   late List<String?> courses;
+  late List<int> ordinals;
   late MemorySessionStore store;
 
   final sleep = _pack('sleep', 'Sleep', tracks: 7, done: 3);
@@ -57,6 +59,7 @@ void main() {
     l10n = await AppLocalizations.delegate.load(const Locale('en'));
     started = [];
     courses = [];
+    ordinals = [];
     store = MemorySessionStore();
   });
 
@@ -66,9 +69,11 @@ void main() {
     required String trackId,
     required String path,
     String? courseId,
+    int occurrenceOrdinal = 0,
   }) async {
     started.add(trackId);
     courses.add(courseId);
+    ordinals.add(occurrenceOrdinal);
   }
 
   Future<void> pump(
@@ -170,10 +175,35 @@ void main() {
     expect(courses, ['done']);
   });
 
+  testWidgets(
+    'Play starts the unchecked repeat and replay starts the first copy',
+    (tester) async {
+      final course = _pack('yt-playlist-one', 'Repeated', tracks: 2, done: 2);
+      final first = course.items.first;
+      final repeat = first.copyWith(occurrenceOrdinal: 1, isCompleted: false);
+      await pump(tester, course.copyWith(items: [...course.items, repeat]));
+      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
+      await tester.pumpAndSettle();
+      expect(started.single, first.id);
+      expect(courses.single, course.id);
+      expect(ordinals.single, 1);
+      await pump(
+        tester,
+        course.copyWith(
+          items: [...course.items, repeat.copyWith(isCompleted: true)],
+        ),
+      );
+      await tester.tap(find.byIcon(Icons.replay_rounded));
+      await tester.pumpAndSettle();
+      expect(started, [first.id, first.id]);
+      expect(ordinals, [1, 0]);
+    },
+  );
+
   testWidgets('names no session until the places are read', (tester) async {
     // Sleep has 3 of 7 done: without its places it could say "Resume:
     // Session 3" and then turn to the session left partway. It waits.
-    final places = Completer<Map<String, DateTime>>();
+    final places = Completer<Map<String, SavedPlace>>();
     await pump(
       tester,
       sleep,
@@ -188,7 +218,13 @@ void main() {
     await tester.pump();
     expect(started, isEmpty);
 
-    places.complete({'sleep-5': DateTime(2026, 10, 25)});
+    places.complete({
+      'sleep-5': SavedPlace(
+        trackId: 'sleep-5',
+        point: const ResumePoint(positionMs: 50000, durationMs: 300000),
+        updatedAt: DateTime(2026, 10, 25),
+      ),
+    });
     await tester.pumpAndSettle();
     expect(find.byTooltip('${l10n.packContinue}: Session 5'), findsOneWidget);
     expect(find.text('Session 5'), findsOneWidget);

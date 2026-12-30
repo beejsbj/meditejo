@@ -12,6 +12,7 @@ class ContinueItem {
     required this.group,
     required this.lastPlayed,
     this.courseId,
+    this.occurrenceOrdinal = 0,
     this.courseTitle = '',
     this.coverUrl = '',
     this.resume,
@@ -29,6 +30,7 @@ class ContinueItem {
   /// When the user last played it (or its course).
   final DateTime lastPlayed;
   final String? courseId;
+  final int occurrenceOrdinal;
   final String courseTitle;
   final String coverUrl;
 

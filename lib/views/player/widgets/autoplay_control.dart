@@ -190,8 +190,11 @@ class AutoplaySheet extends ConsumerWidget {
     required bool playlist,
   }) {
     final courseId = scope.courseId;
-    final playing = ref.watch(playerProvider.select((r) => r?.trackId));
-    final id = playing ?? trackId;
+    final playing = ref.watch(playerProvider);
+    final id = playing?.trackId ?? trackId;
+    final ordinal = playing != null && playing.occurrenceCourseId == courseId
+        ? playing.occurrenceOrdinal
+        : 0;
     if (courseId == null || id == null) return null;
     final pack = packForDisplay(
       courseId,
@@ -199,7 +202,9 @@ class AutoplaySheet extends ConsumerWidget {
     ).value;
     if (pack == null) return null;
     final items = pack.playableTracks;
-    final index = items.indexWhere((item) => item.id == id);
+    final index = items.indexWhere(
+      (item) => item.id == id && item.occurrenceOrdinal == ordinal,
+    );
     if (index < 0) return null;
     return index + 1 < items.length
         ? l10n.playerAutoplayUpNext(items[index + 1].title)

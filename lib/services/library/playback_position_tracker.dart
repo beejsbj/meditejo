@@ -42,6 +42,7 @@ class PlaybackPositionTracker {
     required bool isPlaying,
     required bool isCompleted,
     String fileId = '',
+    String? completionTarget,
   }) {
     final turn = _queue.then(
       (_) => _handle(
@@ -51,6 +52,7 @@ class PlaybackPositionTracker {
         isPlaying: isPlaying,
         isCompleted: isCompleted,
         fileId: fileId,
+        completionTarget: completionTarget,
       ),
     );
     // A failed save must not stop the ones after it.
@@ -67,6 +69,7 @@ class PlaybackPositionTracker {
     required bool isPlaying,
     required bool isCompleted,
     required String fileId,
+    required String? completionTarget,
   }) async {
     if (trackId.isEmpty || ignore(trackId)) {
       _trackId = null;
@@ -95,7 +98,13 @@ class PlaybackPositionTracker {
 
     if (paused) {
       _lastSavedMs = positionMs;
-      await store.savePosition(trackId, positionMs, durationMs, fileId: fileId);
+      await store.savePosition(
+        trackId,
+        positionMs,
+        durationMs,
+        fileId: fileId,
+        completionTarget: completionTarget ?? '',
+      );
     } else if (isPlaying &&
         (positionMs - _lastSavedMs).abs() >= interval.inMilliseconds) {
       _lastSavedMs = positionMs;
@@ -105,6 +114,7 @@ class PlaybackPositionTracker {
         durationMs,
         fileId: fileId,
         notify: false,
+        completionTarget: completionTarget ?? '',
       );
     }
   }

@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
 
 /// What a library entry is.
 enum LibraryKind {
@@ -134,9 +135,17 @@ class SavedPlace {
     required this.trackId,
     required this.point,
     required this.updatedAt,
+    this.openedFrom,
   });
 
   final String trackId;
   final ResumePoint point;
   final DateTime updatedAt;
+  final PlaylistOccurrence? openedFrom;
+
+  /// First appearances share a track's place. A repeat is offered only
+  /// for the row that was opened, never for every copy of the video.
+  bool belongsTo(PlaylistOccurrence row) => (openedFrom?.ordinal ?? 0) > 0
+      ? row == openedFrom
+      : row.trackId == trackId && row.ordinal == 0;
 }

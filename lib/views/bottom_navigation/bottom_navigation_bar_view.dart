@@ -70,6 +70,7 @@ class _BottomNavigationBarViewState
       tracker.onState(
         trackId: state.track.id,
         fileId: state.track.fileId,
+        completionTarget: state.track.completionTarget,
         positionMs: state.position,
         durationMs: state.duration,
         isPlaying: state.isPlaying,

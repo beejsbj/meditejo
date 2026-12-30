@@ -199,6 +199,8 @@ class StatsManager {
     String? kind,
     String? courseId,
     String? courseTitle,
+    bool checkTrack = true,
+    bool matchLegacyHistory = true,
   }) => _mutate(() async {
     // The history keeps how long each session ran, and what it was (Practice
     // or Talks, and which course), for the stats page. Recorded from here on.
@@ -228,11 +230,14 @@ class StatsManager {
       if (_allStats!.completionReceipts.contains(completionId)) return;
       // Upgrade a replay from before receipts existed without counting it
       // twice. Match the attributed history timestamp, including midnight.
-      final alreadyRecorded = (_allStats!.audioCompleted ?? []).any(
-        (entry) =>
-            entry.id == audioCompleted.id &&
-            entry.timestamp == audioCompleted.timestamp,
-      );
+      final alreadyRecorded =
+          matchLegacyHistory &&
+          (_allStats!.audioCompleted ?? []).any(
+            (entry) =>
+                entry.id == audioCompleted.id &&
+                entry.playlistTarget == null &&
+                entry.timestamp == audioCompleted.timestamp,
+          );
       _allStats = _allStats!.copyWith(
         completionReceipts: [..._allStats!.completionReceipts, completionId],
       );
@@ -247,6 +252,7 @@ class StatsManager {
       stats: _allStats,
       audioCompleted: audioCompleted,
       duration: duration,
+      checkTrack: checkTrack,
     );
 
     // Calculate streak and consistency score, then save stats
@@ -303,6 +309,7 @@ class StatsManager {
     int? realDuration,
     String? completionId,
     String? trackId,
+    String? playlistTarget,
   }) => _mutate(() async {
     if (completionId != null) {
       if (_allStats!.completionReceipts.contains(completionId)) return;
@@ -318,6 +325,7 @@ class StatsManager {
           ? _timerRealMs(duration, realDuration)
           : realDuration,
       trackId: trackId,
+      playlistTarget: playlistTarget,
     );
     await _saveLocalAllStatsToSharedPrefs();
 
@@ -331,16 +339,17 @@ class StatsManager {
         if (_allStats == null) return;
 
         final currentList = _allStats!.audioCompleted ?? [];
-        final updatedList = currentList
-            .where(
-              (a) => !(a.id == session.id && a.timestamp == session.timestamp),
-            )
-            .toList();
-
-        if (updatedList.length == currentList.length) {
-          // Nothing matched — don't write an update
-          return;
-        }
+        // A/B/A can have distinct receipts for A at the same timestamp.
+        // Even an ambiguous legacy pair removes only one recorded sit.
+        final index = currentList.indexWhere(
+          (a) =>
+              a.id == session.id &&
+              a.timestamp == session.timestamp &&
+              a.playlistTarget == session.playlistTarget,
+        );
+        if (index < 0) return;
+        final updatedList = [...currentList];
+        final removed = updatedList.removeAt(index);
 
         final newTotalTracks = (_allStats!.totalTracksCompleted - 1).clamp(
           0,
@@ -349,9 +358,6 @@ class StatsManager {
 
         // Take back the minutes the entry recorded (an older entry recorded
         // none, and its minutes stay in the total as they always did).
-        final removed = currentList.firstWhere(
-          (a) => a.id == session.id && a.timestamp == session.timestamp,
-        );
         final newTotalTime =
             (_allStats!.totalTimeListened - (removed.durationMs ?? 0)).clamp(
               0,
@@ -394,34 +400,38 @@ class StatsManager {
 
   /// Bulk variant of [addTrackChecked]/[removeTrackChecked] used by the
   /// pack screen's "mark all" action. Applies every change in a single local save.
-  Future<void> setTracksChecked(List<String> ids, {required bool checked}) =>
-      _mutate(() async {
-        var updatedTracksChecked = _allStats?.tracksChecked ?? [];
-        var changed = false;
-        if (checked) {
-          for (final id in ids) {
-            if (!updatedTracksChecked.contains(id)) {
-              updatedTracksChecked.add(id);
-              changed = true;
-            }
-          }
-        } else {
-          for (final id in ids) {
-            if (updatedTracksChecked.remove(id)) {
-              changed = true;
-            }
-          }
+  Future<void> setTracksChecked(
+    List<String> ids, {
+    required bool checked,
+    String? playlistBatchToken,
+  }) => _mutate(() async {
+    var updatedTracksChecked = _allStats?.tracksChecked ?? [];
+    var changed = false;
+    if (checked) {
+      for (final id in ids) {
+        if (!updatedTracksChecked.contains(id)) {
+          updatedTracksChecked.add(id);
+          changed = true;
         }
-
-        if (changed) {
-          _allStats = _allStats?.copyWith(
-            tracksChecked: updatedTracksChecked,
-            updated: _getCurrentDate().millisecondsSinceEpoch,
-          );
-
-          await _saveLocalAllStatsToSharedPrefs();
+      }
+    } else {
+      for (final id in ids) {
+        if (updatedTracksChecked.remove(id)) {
+          changed = true;
         }
-      });
+      }
+    }
+
+    if (changed || playlistBatchToken != null) {
+      _allStats = _allStats?.copyWith(
+        tracksChecked: updatedTracksChecked,
+        playlistBatchToken: playlistBatchToken,
+        updated: _getCurrentDate().millisecondsSinceEpoch,
+      );
+
+      await _saveLocalAllStatsToSharedPrefs();
+    }
+  });
 
   Future<void> removeTrackChecked(String trackId) => _mutate(() async {
     var updatedTracksChecked = _allStats?.tracksChecked ?? [];

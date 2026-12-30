@@ -316,6 +316,7 @@ class LibraryStore {
           trackId: row.trackId,
           point: _resume(row),
           updatedAt: row.updatedAt,
+          openedFrom: await db.positionOrigin(row),
         ),
     ];
   }
@@ -337,6 +338,7 @@ class LibraryStore {
     int durationMs, {
     String fileId = '',
     bool notify = true,
+    String? completionTarget,
   }) async {
     await _ready();
     final nearEnd =
@@ -345,7 +347,13 @@ class LibraryStore {
     if (positionMs < minimumResume.inMilliseconds || nearEnd) {
       await db.clearPosition(trackId);
     } else {
-      await db.savePosition(trackId, positionMs, durationMs, fileId: fileId);
+      await db.savePosition(
+        trackId,
+        positionMs,
+        durationMs,
+        fileId: fileId,
+        completionTarget: completionTarget,
+      );
     }
     if (notify) positionsRevision.value++;
   }
@@ -354,6 +362,28 @@ class LibraryStore {
     await _ready();
     await db.clearPosition(trackId);
     positionsRevision.value++;
+  }
+
+  /// A single course's repeat checks for Play outside a live course page.
+  Future<Set<PlaylistOccurrence>> completedOccurrences(String courseId) async {
+    await _ready();
+    return db.completedOccurrences(courseId);
+  }
+
+  /// Persist a row toggle or all the repeats of a course in one transaction.
+  /// A stale page must roll its optimistic toggle back after removal.
+  /// Include first copies in the validation snapshot. Only the callback
+  /// writes these shared checks, so a refreshed playlist cannot cause an
+  /// open menu to mark an absent video across every course. If that
+  /// fails, Drift discards the repeats without notifying the readers.
+  Future<bool> setOccurrencesCompleted(
+    List<PlaylistOccurrence> rows, {
+    required bool completed,
+    Future<void> Function(String? token)? beforeCommit,
+  }) async {
+    if (rows.isEmpty) return true;
+    await _ready();
+    return db.markPlaylistBatch(rows, completed, beforeCommit);
   }
 
   // ------------------------------------------------------- session context

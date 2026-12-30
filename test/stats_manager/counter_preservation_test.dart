@@ -43,6 +43,29 @@ void main() {
 
   tearDown(manager.resetForTesting);
 
+  test(
+    'an unchanged shared check still commits the mixed batch token',
+    () async {
+      await boot(historyStats());
+      await manager.setTracksChecked(
+        ['existing-track'],
+        checked: true,
+        playlistBatchToken: 'batch',
+      );
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(SharedPreferenceConstants.localAllStatsKey)!;
+      expect(
+        LocalAllStats.fromJson(jsonDecode(raw)).playlistBatchToken,
+        'batch',
+      );
+      await manager.sync(force: true);
+      final saved = await restart();
+      expect(saved.playlistBatchToken, 'batch');
+      expect(saved.tracksChecked, ['existing-track']);
+      expect(saved.totalTracksCompleted, 1353);
+    },
+  );
+
   test('first completion preserves lifetime counters and history', () async {
     final history = historyStats();
     await boot(history);

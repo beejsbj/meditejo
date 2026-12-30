@@ -14,6 +14,7 @@ import 'package:medito/providers/meditation/track_provider.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/routes/routes.dart';
 import 'package:medito/providers/library/library_providers.dart';
+import 'package:medito/providers/library/session_origin.dart';
 import 'package:medito/services/dharma_seed/dharma_seed_ids.dart';
 import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/library/library_models.dart';
@@ -49,11 +50,18 @@ class TrackView extends ConsumerStatefulWidget {
   const TrackView({
     super.key,
     required this.trackId,
+    this.occurrenceCourseId,
+    this.occurrenceOrdinal = 0,
     this.fromStart = false,
     this.openedOver,
   });
 
   final String trackId;
+
+  /// Keep the row that opened this page even when another page later opens
+  /// the same recording and updates the library's last-opened context.
+  final String? occurrenceCourseId;
+  final int occurrenceOrdinal;
 
   /// Opened to restart: Play begins at 0:00 instead of resuming.
   final bool fromStart;
@@ -226,11 +234,19 @@ class _TrackViewState extends ConsumerState<TrackView>
   ) {
     final theme = Theme.of(context);
     final muted = theme.colorScheme.onSurface.withValues(alpha: 0.7);
-    final courseId = ref.watch(episodeCourseIdProvider(track.id)).value;
+    final courseId = widget.occurrenceOrdinal > 0
+        ? widget.occurrenceCourseId
+        : ref.watch(episodeCourseIdProvider(track.id)).value;
     final listed = courseId == null
         ? null
         : ref.watch(packProvider(packId: courseId)).value;
-    final item = listed?.items.where((i) => i.id == track.id).firstOrNull;
+    final item = listed?.items
+        .where(
+          (i) =>
+              i.id == track.id &&
+              i.occurrenceOrdinal == widget.occurrenceOrdinal,
+        )
+        .firstOrNull;
     // A course that no longer lists the session (taken out of a playlist
     // just now) is not its course.
     final course = item == null ? null : listed;
@@ -299,6 +315,7 @@ class _TrackViewState extends ConsumerState<TrackView>
         _actions(
           track,
           courseId: course?.id,
+          item: item,
           courseSaved: courseSaved,
           teacherId: teacher?.id,
         ),
@@ -454,6 +471,7 @@ class _TrackViewState extends ConsumerState<TrackView>
   Widget _actions(
     Track track, {
     required String? courseId,
+    required PackItemsModel? item,
     required bool courseSaved,
     required String? teacherId,
   }) {
@@ -501,8 +519,25 @@ class _TrackViewState extends ConsumerState<TrackView>
             title: track.title,
             fallback: MyItemDraft.fromTrack(track),
             inCourse: courseId,
+            occurrenceOrdinal: widget.occurrenceOrdinal,
             teacherId: teacherId,
-            hide: {...TrackView.shownAsButtons, if (showSave) ItemAction.save},
+            isComplete: widget.occurrenceOrdinal > 0 ? item?.isCompleted : null,
+            onSetComplete: widget.occurrenceOrdinal > 0 && courseId != null
+                ? (complete) => ref
+                      .read(packProvider(packId: courseId).notifier)
+                      .setIsComplete(
+                        trackId: track.id,
+                        occurrenceOrdinal: widget.occurrenceOrdinal,
+                        complete: complete,
+                      )
+                : null,
+            hide: {
+              ...TrackView.shownAsButtons,
+              if (showSave) ItemAction.save,
+              // A removed repeat must never mark the first copy instead.
+              if (widget.occurrenceOrdinal > 0 && item == null)
+                ItemAction.markPlayed,
+            },
           ),
         ),
       ),
@@ -631,12 +666,30 @@ class _TrackViewState extends ConsumerState<TrackView>
     fromStart = fromStart || widget.fromStart;
     setState(() => _isStarting = true);
 
+    // The same video can have been opened from another course while this
+    // page was on the stack. Resume joins positions with the current origin.
+    if (track.id.startsWith('yt-video-')) {
+      await noteSessionOrigin(
+        ref.read(libraryStoreProvider),
+        track.id,
+        widget.occurrenceCourseId,
+        occurrenceOrdinal: widget.occurrenceOrdinal,
+      );
+      if (!mounted) return;
+    }
+
     // Prepare the request (sets player state synchronously) then open the
     // player immediately. PlayerView starts playback and shows its own loading
     // state, so there's no wait on this screen and no double-tap window.
     // Where the user left off is read first (a quick local read); "from the
     // beginning" forgets it.
-    var request = PlaybackRequest.fromTrack(track, voice, file);
+    var request = PlaybackRequest.fromTrack(
+      track,
+      voice,
+      file,
+      occurrenceCourseId: widget.occurrenceCourseId,
+      occurrenceOrdinal: widget.occurrenceOrdinal,
+    );
     if (fromStart) {
       await ref.read(libraryStoreProvider).clearPosition(track.id);
     } else {

@@ -18,6 +18,7 @@ typedef StartSessionFn =
       required String trackId,
       required String path,
       String? courseId,
+      int occurrenceOrdinal,
     });
 
 /// The course's one Play: the page's bottom bar ([PlayBar]). It plays the
@@ -132,6 +133,7 @@ class _PackPlayButtonState extends ConsumerState<PackPlayButton> {
         trackId: next.id,
         path: next.path,
         courseId: pack.id,
+        occurrenceOrdinal: next.occurrenceOrdinal,
       );
     } finally {
       if (mounted) setState(() => _starting = false);

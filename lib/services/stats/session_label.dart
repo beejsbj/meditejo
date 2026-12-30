@@ -64,9 +64,22 @@ Future<SessionLabel> Function(String trackId)? sessionLabelOverride;
 
 /// The label for the session [trackId] that just finished. Never throws:
 /// stats must record the session even when the library cannot answer.
-Future<SessionLabel> labelSessionCompletion(String trackId) async {
+Future<SessionLabel> labelSessionCompletion(
+  String trackId, {
+  String? capturedCourse,
+  String? capturedKind,
+}) async {
   final override = sessionLabelOverride;
   if (override != null) return override(trackId);
+  final recent = SessionLabelRegistry.recall(trackId);
+  final remembered = capturedCourse == null
+      ? recent
+      : capturedKind != null
+      ? SessionLabel(courseId: capturedCourse, kind: capturedKind)
+      : recent?.courseId == capturedCourse
+      ? recent
+      : null;
+  final fallback = remembered ?? SessionLabel(courseId: capturedCourse);
   // A timer is practice by definition; a manual entry is practice sat
   // outside the app. Neither has a course.
   if (isTimerSessionId(trackId)) {
@@ -75,20 +88,21 @@ Future<SessionLabel> labelSessionCompletion(String trackId) async {
   try {
     final context = navigatorKey.currentContext;
     if (context == null) {
-      return SessionLabelRegistry.recall(trackId) ?? SessionLabel.unknown;
+      return fallback;
     }
     final container = ProviderScope.containerOf(context);
     final store = container.read(libraryStoreProvider);
     final router = container.read(contentRouterProvider);
 
-    final remembered = SessionLabelRegistry.recall(trackId);
     var kind = remembered?.kind;
     var courseId = remembered?.courseId;
     if (remembered == null) {
-      courseId = await router.courseOfSession(
-        trackId,
-        openedFrom: await store.sessionContext(trackId),
-      );
+      courseId =
+          capturedCourse ??
+          await router.courseOfSession(
+            trackId,
+            openedFrom: await store.sessionContext(trackId),
+          );
       final group =
           (courseId == null ? null : await store.groupOf(courseId)) ??
           await store.groupOf(trackId);
@@ -102,7 +116,7 @@ Future<SessionLabel> labelSessionCompletion(String trackId) async {
     String? title;
     if (courseId != null) {
       title = (await store.entry(courseId))?.displayTitle;
-      if (title == null || title.isEmpty) {
+      if (capturedCourse == null && (title == null || title.isEmpty)) {
         // A course the library does not hold (a retreat played from Explore)
         // may need a network fetch for its title. Recording the session must
         // not wait on it: a short wait, then the session is saved untitled.
@@ -116,6 +130,6 @@ Future<SessionLabel> labelSessionCompletion(String trackId) async {
     return SessionLabel(kind: kind, courseId: courseId, courseTitle: title);
   } catch (e) {
     AppLogger.w('STATS', 'Could not label session $trackId: $e');
-    return SessionLabelRegistry.recall(trackId) ?? SessionLabel.unknown;
+    return fallback;
   }
 }

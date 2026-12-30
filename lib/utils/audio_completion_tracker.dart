@@ -30,10 +30,11 @@ class AudioCompletionTracker {
     required LocalAllStats? stats,
     required LocalAudioCompleted audioCompleted,
     required int duration,
+    bool checkTrack = true,
   }) {
     // tracksChecked marks catalogue tracks as done. Timer ids carry their
     // length, so each one would be a new, meaningless entry.
-    final checksTrack = !isTimerSessionId(audioCompleted.id);
+    final checksTrack = checkTrack && !isTimerSessionId(audioCompleted.id);
     if (stats == null) {
       return LocalAllStats.empty().copyWith(
         audioCompleted: [audioCompleted],
@@ -82,6 +83,7 @@ class AudioCompletionTracker {
     required int duration,
     int? realDuration,
     String? trackId,
+    String? playlistTarget,
   }) {
     final base = stats ?? LocalAllStats.empty();
     var entries = base.audioCompleted;
@@ -90,6 +92,7 @@ class AudioCompletionTracker {
       for (var i = 0; i < entries.length; i++) {
         final entry = entries[i];
         if (entry.id == trackId &&
+            entry.playlistTarget == playlistTarget &&
             entry.durationMs != null &&
             (latest < 0 || entry.timestamp >= entries[latest].timestamp)) {
           latest = i;

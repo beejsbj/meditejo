@@ -12,6 +12,7 @@ import 'package:medito/providers/dharma_seed/dharma_seed_providers.dart';
 import 'package:medito/providers/dhammatalks/dhammatalks_providers.dart';
 import 'package:medito/providers/guided/guided_providers.dart';
 import 'package:medito/providers/pack/pack_provider.dart';
+import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/services/guided/guided_source.dart';
 import 'package:medito/services/library/feed_refresher.dart';
 import 'package:medito/services/library/import_http.dart';
@@ -21,6 +22,7 @@ import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_migration.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
 import 'package:medito/services/library/playback_position_tracker.dart';
 import 'package:medito/services/my_courses/my_course_source.dart';
 import 'package:medito/services/content/content_source.dart';
@@ -30,7 +32,12 @@ import 'package:path_provider/path_provider.dart';
 
 /// The user's library file, on the device only.
 final libraryDatabaseProvider = Provider<LibraryDatabase>((ref) {
-  final db = LibraryDatabase.open();
+  final manager = ref.read(statsManagerProvider);
+  final db = LibraryDatabase.open(
+    readReceipts: () async => (await manager.localAllStats).completionReceipts,
+    readBatchToken: () async =>
+        (await manager.localAllStats).playlistBatchToken,
+  );
   ref.onDispose(db.close);
   return db;
 });
@@ -319,16 +326,19 @@ final resumePointProvider = FutureProvider.autoDispose
       return ref.watch(libraryStoreProvider).resumePoint(trackId);
     });
 
-/// When each session the user left partway was last left, by session id. The
-/// course page and Home's Continue both choose a course's next session from
-/// this (see `nextSessionFor`).
-final partialPlacesProvider = FutureProvider.autoDispose<Map<String, DateTime>>(
-  (ref) async {
-    ref.watch(playbackPositionsRevisionProvider);
-    final places = await ref.watch(libraryStoreProvider).savedPlaces();
-    return {for (final p in places) p.trackId: p.updatedAt};
-  },
+/// Only later playlist appearances are kept outside the shared stats.
+final completedOccurrencesProvider = StreamProvider<Set<PlaylistOccurrence>>(
+  (ref) => ref.watch(libraryStoreProvider).db.watchCompletedOccurrences(),
 );
+
+/// The course page and its menu use the same places as Home's Continue.
+final partialPlacesProvider =
+    FutureProvider.autoDispose<Map<String, SavedPlace>>((ref) async {
+      ref.watch(playbackPositionsRevisionProvider);
+      ref.watch(libraryRevisionProvider);
+      final places = await ref.watch(libraryStoreProvider).savedPlaces();
+      return {for (final p in places) p.trackId: p};
+    });
 
 /// Resume points for several sessions at once (a course page's rows).
 final resumePointsProvider = FutureProvider.autoDispose

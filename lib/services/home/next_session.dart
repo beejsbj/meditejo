@@ -1,4 +1,6 @@
 import 'package:medito/models/pack/pack_model.dart';
+import 'package:medito/services/library/library_models.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
 
 /// The session a course offers next, and whether offering it is a resume.
 class NextSession {
@@ -30,34 +32,45 @@ class NextSession {
 /// several); otherwise it is the first session not yet finished. Null when
 /// every playable session is finished (or there are none).
 ///
-/// [partial] maps a session id to when the user last left it partway.
-/// [completedIds] overrides each item's own `isCompleted` flag, for callers
-/// that hold the finished set separately (Home reads it from stats).
-/// Finished sessions are never offered, even with a stale partial mark.
+/// [partial] holds one place per recording, with its opened row.
+/// [completedIds] and [completedRepeats] override the item's own flag for
+/// first appearances and later copies respectively. Finished rows are
+/// never offered, even with a stale partial mark.
 NextSession? nextSessionFor(
   PackModel pack, {
-  Map<String, DateTime> partial = const {},
+  Map<String, SavedPlace> partial = const {},
   Set<String>? completedIds,
+  Set<PlaylistOccurrence>? completedRepeats,
 }) {
   bool isDone(PackItemsModel item) =>
-      completedIds?.contains(item.id) ?? item.isCompleted == true;
+      (item.occurrenceOrdinal == 0
+          ? completedIds?.contains(item.id)
+          : completedRepeats?.contains(item.occurrenceIn(pack.id))) ??
+      item.isCompleted == true;
 
-  final tracks = pack.playableTracks;
-  final completedCount = tracks.where(isDone).length;
-
+  PackItemsModel? first;
   PackItemsModel? partway;
-  for (final item in tracks) {
-    if (isDone(item)) continue;
-    final left = partial[item.id];
-    if (left == null) continue;
+  DateTime? latest;
+  var completedCount = 0;
+  for (final item in pack.playableTracks) {
+    if (isDone(item)) {
+      completedCount++;
+      continue;
+    }
+    first ??= item;
+    final place = partial[item.id];
+    if (place == null || !place.belongsTo(item.occurrenceIn(pack.id))) continue;
     // Strictly newer wins; a tie keeps the earlier session in course order.
-    if (partway == null || left.isAfter(partial[partway.id]!)) partway = item;
+    if (latest == null || place.updatedAt.isAfter(latest)) {
+      partway = item;
+      latest = place.updatedAt;
+    }
   }
-  final item = partway ?? tracks.where((i) => !isDone(i)).firstOrNull;
+  final item = partway ?? first;
   if (item == null) return null;
   return NextSession(
     item: item,
     completedCount: completedCount,
-    leftPartwayAt: partial[item.id],
+    leftPartwayAt: latest,
   );
 }

@@ -18,6 +18,7 @@ import 'package:medito/providers/meditation/track_provider.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/routes/routes.dart';
 import 'package:medito/services/library/library_models.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
 import 'package:medito/services/my_courses/my_course_models.dart';
 import 'package:medito/utils/logger.dart';
 import 'package:medito/utils/track_variant_selector.dart';
@@ -62,6 +63,7 @@ class ItemActionsSpec {
     this.title = '',
     this.fallback,
     this.inCourse,
+    this.occurrenceOrdinal = 0,
     this.entry,
     this.entryKinds,
     this.teacherId,
@@ -80,8 +82,9 @@ class ItemActionsSpec {
   /// Describes a session in case its source cannot be read when adding it.
   final MyItemDraft? fallback;
 
-  /// The personal course this row is listed in, if any.
+  /// The course and row selected for Play.
   final String? inCourse;
+  final int occurrenceOrdinal;
 
   /// The library entry, when opened from the Library. Adds the actions that
   /// only apply to what is already there (move, rename, labels, remove).
@@ -96,7 +99,7 @@ class ItemActionsSpec {
   final String? teacherId;
 
   /// A session row's played state and the way to change it, from inside a
-  /// course. Without [onSetComplete] "Mark as played" is hidden.
+  /// course. Outside a course the shared checked-track state applies.
   final bool? isComplete;
   final Future<bool> Function(bool complete)? onSetComplete;
 
@@ -445,15 +448,21 @@ Future<void> _run(
 PackItemsModel? nextSessionIn(
   PackModel pack,
   Set<String> played, {
-  Map<String, DateTime> partial = const {},
+  Map<String, SavedPlace> partial = const {},
+  Set<PlaylistOccurrence>? completedRepeats,
 }) {
   if (pack.isShelf) return null;
   final done = {
     ...played,
     for (final i in pack.items)
-      if (i.isCompleted == true) i.id,
+      if (i.occurrenceOrdinal == 0 && i.isCompleted == true) i.id,
   };
-  return nextSessionFor(pack, partial: partial, completedIds: done)?.item ??
+  return nextSessionFor(
+        pack,
+        partial: partial,
+        completedIds: done,
+        completedRepeats: completedRepeats,
+      )?.item ??
       pack.playableTracks.firstOrNull;
 }
 
@@ -472,19 +481,31 @@ Future<void> _play(
       trackId: id,
       path: '/tracks/$id',
       courseId: spec.inCourse,
+      occurrenceOrdinal: spec.occurrenceOrdinal,
     );
   }
   try {
-    // Read the raw pack first so the derived one (with completion) is ready.
+    // A cold course menu can open before the page has loaded its checks.
     final raw = await ref.read(packDataProvider(packId: id).future);
-    final PackModel pack = ref.read(packProvider(packId: id)).value ?? raw;
-    final partial = await ref.read(partialPlacesProvider.future);
-    final next = nextSessionIn(
-      pack,
-      ref.read(playedTrackIdsProvider),
-      partial: partial,
-    );
     if (!context.mounted) return;
+    final partial = await ref.read(partialPlacesProvider.future);
+    if (!context.mounted) return;
+    final played = raw.hasRepeats
+        ? {...?(await ref.read(statsProvider.future)).tracksChecked}
+        : ref.read(playedTrackIdsProvider);
+    if (!context.mounted) return;
+    // A menu can be the only reader. Riverpod pauses an unobserved
+    // stream, so read the playlist once instead of waiting for its stream.
+    final repeats = raw.hasRepeats
+        ? await ref.read(libraryStoreProvider).completedOccurrences(id)
+        : null;
+    if (!context.mounted) return;
+    final next = nextSessionIn(
+      raw.hasRepeats ? raw : ref.read(packProvider(packId: id)).value ?? raw,
+      played,
+      partial: partial,
+      completedRepeats: repeats,
+    );
     if (next == null) {
       await openCourse(context, ref, id);
       return;
@@ -495,6 +516,7 @@ Future<void> _play(
       trackId: next.id,
       path: next.path,
       courseId: id,
+      occurrenceOrdinal: next.occurrenceOrdinal,
     );
   } catch (e, st) {
     AppLogger.e('ACTIONS', 'Could not play $id', e, st);

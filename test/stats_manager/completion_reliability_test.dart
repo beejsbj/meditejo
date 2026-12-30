@@ -1,7 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:medito/services/library/library_database.dart';
+import 'package:medito/services/library/library_models.dart';
+import 'package:medito/services/library/library_store.dart';
+import 'package:medito/services/library/playlist_receipt.dart';
+import 'package:medito/services/stats/session_label.dart';
+import '../helpers/dharma_seed_fake_api.dart';
 import 'package:medito/constants/strings/shared_preference_constants.dart';
 import 'package:medito/constants/types/type_constants.dart';
 import 'package:medito/models/local_all_stats.dart';
@@ -14,6 +22,7 @@ import '../helpers/stats_preferences_store.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(useSystemSqlite);
   final manager = StatsManager();
   final now = DateTime(2026, 10, 15, 12);
   const statsKey = SharedPreferenceConstants.localAllStatsKey;
@@ -47,6 +56,236 @@ void main() {
   tearDown(() {
     healthSyncOverride = null;
     manager.resetForTesting();
+  });
+
+  test('A fails to check, B finishes, both replay once after restart', () async {
+    const course = 'yt-playlist-one';
+    const a = (courseId: course, trackId: 'yt-video-a', ordinal: 1);
+    const b = (courseId: course, trackId: 'yt-video-b', ordinal: 1);
+    final dir = await Directory.systemTemp.createTemp('occurrence-replay');
+    LibraryDatabase open() =>
+        LibraryDatabase(NativeDatabase(File('${dir.path}/library.sqlite')));
+    var db = open();
+    addTearDown(() async {
+      await db.close();
+      await dir.delete(recursive: true);
+    });
+    final library = LibraryStore(db);
+    await library.add(
+      LibraryDraft(sourceId: course, kind: LibraryKind.course, title: course),
+    );
+    library.dispose();
+    await db
+        .into(db.youtubePlaylists)
+        .insert(
+          YoutubePlaylistsCompanion.insert(
+            playlistId: 'one',
+            title: 'Playlist',
+            uploader: '',
+            thumbnail: '',
+            videoIds: '["a","b","a","b"]',
+            lastCheckedAt: now,
+          ),
+        );
+    final owner = (await db.playlistOwner(course))!;
+    final first = payload(id: PlaylistReceipt(a, owner).encode());
+    final second = payload(
+      id: PlaylistReceipt(b, owner).encode(),
+      end: now.add(const Duration(minutes: 10)).millisecondsSinceEpoch,
+    );
+    await db.customStatement(
+      "CREATE TRIGGER fail_a BEFORE INSERT ON occurrence_receipts BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    );
+    expect(await handleStats(first, library: db), isFalse);
+    expect(await db.completedOccurrences(course), isEmpty);
+    expect((await manager.localAllStats).totalTimeListened, 600000);
+    await db.customStatement('DROP TRIGGER fail_a');
+    expect(await handleStats(second, library: db), isTrue);
+    expect(await db.completedOccurrences(course), {b});
+
+    // B's reply can be lost too. Redeliver each event across two cold opens.
+    for (var i = 0; i < 2; i++) {
+      await db.close();
+      await restart();
+      db = open();
+      expect(await handleStats(first, library: db), isTrue);
+      expect(await handleStats(second, library: db), isTrue);
+      expect(await db.completedOccurrences(course), {a, b});
+      expect(await db.select(db.occurrenceReceipts).get(), hasLength(2));
+      final stats = await manager.localAllStats;
+      expect(stats.totalTimeListened, 1200000);
+      expect(stats.totalTracksCompleted, 2);
+      expect(
+        stats.audioCompleted!.map((r) => r.id),
+        unorderedEquals([a.trackId, b.trackId]),
+      );
+      expect(stats.completionReceipts, hasLength(2));
+      expect(stats.tracksChecked ?? [], isEmpty);
+    }
+  });
+
+  test(
+    'A/B/A delayed receipt, failed row write and cold retry stay independent',
+    () async {
+      const course = 'yt-playlist-one';
+      const a = 'yt-video-a';
+      const repeat = (courseId: course, trackId: a, ordinal: 1);
+      final db = LibraryDatabase(NativeDatabase.memory());
+      final library = LibraryStore(db);
+      addTearDown(() async {
+        SessionLabelRegistry.clear();
+        library.dispose();
+        await db.close();
+      });
+      await library.add(
+        LibraryDraft(sourceId: course, kind: LibraryKind.course, title: course),
+      );
+      await db
+          .into(db.youtubePlaylists)
+          .insertOnConflictUpdate(
+            YoutubePlaylistsCompanion.insert(
+              playlistId: 'one',
+              title: 'Playlist',
+              uploader: '',
+              thumbnail: '',
+              videoIds: '["a","b","a"]',
+              lastCheckedAt: DateTime.utc(2026),
+            ),
+          );
+      final owner = (await db.playlistOwner(course))!;
+      final delayed = payload(
+        id: PlaylistReceipt(repeat, owner, kind: 'talks').encode(),
+      );
+      SessionLabelRegistry.remember(a, courseId: 'yt-playlist-later');
+      await db.customStatement(
+        "CREATE TRIGGER fail_ack BEFORE INSERT ON occurrence_receipts BEGIN SELECT RAISE(ABORT, 'injected'); END",
+      );
+      expect(await handleStats(delayed, library: db), isFalse);
+      expect(await db.completedOccurrences(course), isEmpty);
+      await restart();
+      await db.customStatement('DROP TRIGGER fail_ack');
+      expect(await handleStats(delayed, library: db), isTrue);
+      final after = await manager.localAllStats;
+      expect(after.totalTimeListened, 600000);
+      expect(after.audioCompleted!.single.id, a);
+      expect(after.audioCompleted!.single.courseId, course);
+      expect(after.audioCompleted!.single.kind, 'talks');
+      expect(after.tracksChecked ?? [], isEmpty);
+      expect(await db.completedOccurrences(course), {repeat});
+
+      await db.setOccurrenceCompleted(repeat, completed: false);
+      expect(await handleStats(delayed, library: db), isTrue);
+      expect(await db.completedOccurrences(course), isEmpty);
+
+      // Even the same source and timestamp cannot alias the first and last row.
+      for (final track in [a, 'yt-video-b']) {
+        final target = PlaylistReceipt((
+          courseId: course,
+          trackId: track,
+          ordinal: 0,
+        ), null);
+        expect(
+          await handleStats(payload(id: target.encode()), library: db),
+          isTrue,
+        );
+      }
+      final finished = await manager.localAllStats;
+      expect(finished.totalTracksCompleted, 3);
+      expect(finished.tracksChecked, unorderedEquals([a, 'yt-video-b']));
+      expect(await handleRepeatPlaythrough(delayed), isTrue);
+      await restart();
+      await manager.initialize();
+      final sessions = (await manager.localAllStats).audioCompleted!;
+      final replayed = sessions.singleWhere(
+        (entry) => entry.playlistTarget == delayed[TypeConstants.trackIdKey],
+      );
+      expect(replayed.durationMs, 1200000);
+      final first = sessions.singleWhere(
+        (entry) =>
+            entry.id == a && entry.playlistTarget != replayed.playlistTarget,
+      );
+      expect(first.durationMs, 600000);
+      await manager.removeAudioCompleted(first);
+      await restart();
+      expect(await handleStats(delayed, library: db), isTrue);
+      final retained = await manager.localAllStats;
+      expect(retained.totalTracksCompleted, 2);
+      expect(retained.totalTimeListened, 1800000);
+      expect(retained.audioCompleted!, hasLength(2));
+      expect(
+        retained.audioCompleted!
+            .singleWhere((entry) => entry.id == a)
+            .playlistTarget,
+        replayed.playlistTarget,
+      );
+      expect(await db.completedOccurrences(course), isEmpty);
+    },
+  );
+
+  test(
+    'captured kind survives a removed playlist and a later same-video start',
+    () async {
+      const id = 'yt-video-a';
+      const course = 'yt-playlist-one';
+      addTearDown(SessionLabelRegistry.clear);
+      SessionLabelRegistry.remember(id, courseId: course, kind: 'talks');
+      expect(
+        (await labelSessionCompletion(id, capturedCourse: course)).kind,
+        'talks',
+      );
+      SessionLabelRegistry.remember(
+        id,
+        courseId: 'yt-playlist-two',
+        kind: 'practice',
+      );
+      expect(
+        (await labelSessionCompletion(id, capturedCourse: course)).kind,
+        isNull,
+      );
+      SessionLabelRegistry.clear();
+      expect(
+        (await labelSessionCompletion(
+          id,
+          capturedCourse: course,
+          capturedKind: 'talks',
+        )).kind,
+        'talks',
+      );
+    },
+  );
+
+  test(
+    'a removed repeat credits time without checking the first copy',
+    () async {
+      const id = 'yt-video-a';
+      final event = payload(id: PlaylistReceipt.creditOnly(id));
+      expect(await handleStats(event), isTrue);
+      expect(await handleRepeatPlaythrough(event), isTrue);
+      await restart();
+      expect(await handleStats(event), isTrue);
+      final stats = await manager.localAllStats;
+      expect(stats.totalTracksCompleted, 1);
+      expect(stats.tracksChecked ?? [], isEmpty);
+      expect(stats.audioCompleted!.single.id, id);
+      expect(stats.audioCompleted!.single.durationMs, 1200000);
+    },
+  );
+
+  test('a legacy history collision removes only one entry', () async {
+    final entry = LocalAudioCompleted(
+      id: 'legacy',
+      timestamp: now.millisecondsSinceEpoch,
+    );
+    await manager.initialize();
+    await manager.addAudioCompleted(entry, 100000);
+    await manager.addAudioCompleted(entry, 100000);
+    await manager.removeAudioCompleted(entry);
+    await restart();
+    await manager.initialize();
+    final retained = await manager.localAllStats;
+    expect(retained.audioCompleted!, hasLength(1));
+    expect(retained.totalTracksCompleted, 1);
+    expect(retained.totalTimeListened, 100000);
   });
 
   test(

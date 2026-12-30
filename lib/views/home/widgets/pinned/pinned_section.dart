@@ -276,6 +276,7 @@ class PinnedCourseTile extends ConsumerWidget {
               trackId: next.id,
               path: next.path,
               courseId: id,
+              occurrenceOrdinal: next.occurrenceOrdinal,
             ),
       below: gone && title != l10n.pinnedUnavailable
           ? _Unavailable(l10n.pinnedUnavailable)

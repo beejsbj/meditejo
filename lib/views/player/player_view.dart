@@ -8,6 +8,7 @@ import 'package:medito/views/timer/start_timer.dart' show timerCueScope;
 import 'package:medito/providers/meditation/track_provider.dart';
 import 'package:medito/models/pack/pack_model.dart';
 import 'package:medito/providers/library/library_providers.dart';
+import 'package:medito/providers/library/session_origin.dart';
 // ignore_for_file: use_build_context_synchronously
 
 import 'package:medito/models/soundscape/sound_mix.dart';
@@ -678,7 +679,13 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       if (!mounted || _cancelAutoplay || _isClosing) return;
       // A session its source no longer has is skipped, as on the course page.
       final items = pack.playableTracks;
-      final index = items.indexWhere((item) => item.id == request.trackId);
+      final ordinal = request.occurrenceCourseId == courseId
+          ? request.occurrenceOrdinal
+          : 0;
+      final index = items.indexWhere(
+        (item) =>
+            item.id == request.trackId && item.occurrenceOrdinal == ordinal,
+      );
       if (index < 0 || index + 1 >= items.length) {
         _releaseInterlude();
         _openEndScreen();
@@ -700,19 +707,21 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       if (!mounted || _cancelAutoplay || _isClosing) return;
       // The next session belongs to this course too, for its cue scope and
       // for Continue.
-      try {
-        await ref
-            .read(libraryStoreProvider)
-            .noteSessionContext(track.id, courseId);
-      } catch (e, st) {
-        AppLogger.e('CUES', 'Could not note the next session\'s course', e, st);
-      }
+      final nextOrdinal = items[index + 1].occurrenceOrdinal;
+      await noteSessionOrigin(
+        ref.read(libraryStoreProvider),
+        track.id,
+        courseId,
+        occurrenceOrdinal: nextOrdinal,
+      );
       if (!mounted || _cancelAutoplay || _isClosing) return;
       final voice = track.voices.first;
       final next = PlaybackRequest.fromTrack(
         track,
         voice,
         voice.audioFiles.first,
+        occurrenceCourseId: courseId,
+        occurrenceOrdinal: nextOrdinal,
       );
       // Start it now rather than from a new route's first frame: with the
       // screen locked none is built until the user returns, and the native

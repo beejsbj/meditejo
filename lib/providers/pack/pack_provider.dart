@@ -1,3 +1,4 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart' show Provider;
 import 'package:medito/constants/constants.dart';
 import 'package:medito/providers/dharma_seed/dharma_seed_providers.dart';
 import 'package:medito/providers/library/library_providers.dart';
@@ -9,6 +10,7 @@ import 'package:medito/repositories/repositories.dart';
 import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/local_catalogue.dart';
 import 'package:medito/services/my_courses/my_course_models.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'pack_provider.g.dart';
@@ -37,21 +39,44 @@ Future<Map<String, List<String>>> packTrackIds(Ref ref) async {
   }
 }
 
-/// Ids of packs whose tracks are all completed. Completion is per track, so a
-/// track shared by several packs counts towards each of them.
-@Riverpod(keepAlive: true)
-Set<String> completedPackIds(Ref ref) {
-  final packTracks = ref.watch(packTrackIdsProvider).value ?? const {};
-  final checked = ref.watch(statsProvider).value?.tracksChecked;
-  if (packTracks.isEmpty || checked == null || checked.isEmpty) return const {};
+/// How many of a course's sessions are done.
+typedef CourseProgress = ({int done, int total});
 
-  final completed = checked.toSet();
-  return {
-    for (final entry in packTracks.entries)
-      if (entry.value.isNotEmpty && entry.value.every(completed.contains))
-        entry.key,
-  };
-}
+/// Course ticks, Library cards and sorting all count the same rows. The
+/// track index retains source order, including repeated YouTube videos.
+final libraryProgressProvider =
+    Provider.autoDispose<Map<String, CourseProgress>>((ref) {
+      final trackIds = ref.watch(packTrackIdsProvider).value ?? const {};
+      final checked = {...?ref.watch(statsProvider).value?.tracksChecked};
+      final repeats = trackIds.keys.any((id) => id.startsWith('yt-playlist-'))
+          ? ref.watch(completedOccurrencesProvider).value ??
+                const <PlaylistOccurrence>{}
+          : const <PlaylistOccurrence>{};
+
+      int doneIn(String id, List<String> tracks) {
+        if (!id.startsWith('yt-playlist-')) {
+          return tracks.where(checked.contains).length;
+        }
+        return playlistOccurrences(
+          id,
+          tracks,
+        ).where((row) => row.isChecked(checked, repeats)).length;
+      }
+
+      return {
+        for (final MapEntry(:key, :value) in trackIds.entries)
+          if (value.isNotEmpty)
+            key: (done: doneIn(key, value), total: value.length),
+      };
+    });
+
+/// IDs of nonempty packs whose sessions are all completed.
+@Riverpod(keepAlive: true)
+Set<String> completedPackIds(Ref ref) => {
+  for (final MapEntry(:key, :value)
+      in ref.watch(libraryProgressProvider).entries)
+    if (value.done == value.total) key,
+};
 
 // A removed import cannot return until an explicit reimport invalidates
 // its cache. Preserve the normal backoff for transient source failures.
@@ -116,16 +141,28 @@ class Pack extends _$Pack {
       ref.watch(packDataProvider(packId: packId)),
     );
     final stats = ref.watch(statsProvider);
-    final completed = stats.value?.tracksChecked ?? const <String>[];
     final completedPacks = ref.watch(completedPackIdsProvider);
 
+    final repeats = rawPack.value?.hasRepeats == true
+        ? ref.watch(completedOccurrencesProvider)
+        : null;
+    // The repeat stream can be ready before the shared checks. Neither
+    // read alone can tell the Play button which copy to offer.
+    if (repeats != null) {
+      if (!stats.hasValue) return stats.whenData((_) => rawPack.requireValue);
+      if (!repeats.hasValue) {
+        return repeats.whenData((_) => rawPack.requireValue);
+      }
+    }
+    final checked = {...?stats.value?.tracksChecked};
+    final later = repeats?.value ?? const <PlaylistOccurrence>{};
     PackModel withCompletion(PackModel pack) => pack.copyWith(
       items: pack.items
           .map(
             (item) => item.copyWith(
               isCompleted: item.type == TypeConstants.pack
                   ? completedPacks.contains(item.id)
-                  : completed.contains(item.id),
+                  : item.occurrenceIn(pack.id).isChecked(checked, later),
             ),
           )
           .toList(),
@@ -140,9 +177,8 @@ class Pack extends _$Pack {
     return rawPack.whenData(withCompletion);
   }
 
-  /// Sets a track's completion to an absolute value in local stats, then asks
-  /// the stats provider to refresh from local. The refresh propagates here
-  /// automatically via the [statsProvider] watch above.
+  /// Sets a row to an absolute value. Later copies write only their own
+  /// completion. The first copy keeps the shared checked-track behaviour.
   ///
   /// Returns `true` when the change was persisted, `false` on failure — the
   /// caller (the row's optimistic toggle) uses this to revert its UI.
@@ -151,16 +187,34 @@ class Pack extends _$Pack {
   Future<bool> setIsComplete({
     required String trackId,
     required bool complete,
+    int occurrenceOrdinal = 0,
   }) async {
     try {
+      if (occurrenceOrdinal > 0) {
+        final courseId = state.value?.id;
+        if (courseId == null) return false;
+        return await ref.read(libraryStoreProvider).setOccurrencesCompleted([
+          (courseId: courseId, trackId: trackId, ordinal: occurrenceOrdinal),
+        ], completed: complete);
+      }
       final statsManager = ref.read(statsManagerProvider);
       await statsManager.initialize();
       if (!ref.mounted) return false;
 
-      if (complete) {
-        await statsManager.addTrackChecked(trackId);
+      Future<void> saveShared() => complete
+          ? statsManager.addTrackChecked(trackId)
+          : statsManager.removeTrackChecked(trackId);
+      if (packId.startsWith('yt-playlist-')) {
+        final saved = await ref
+            .read(libraryStoreProvider)
+            .setOccurrencesCompleted(
+              [(courseId: packId, trackId: trackId, ordinal: 0)],
+              completed: complete,
+              beforeCommit: (_) => saveShared(),
+            );
+        if (!saved) return false;
       } else {
-        await statsManager.removeTrackChecked(trackId);
+        await saveShared();
       }
       if (!ref.mounted) return true;
 
@@ -169,29 +223,47 @@ class Pack extends _$Pack {
       } catch (_) {
         // Best-effort: even if stats refresh fails, the local change stuck.
       }
-      // upNextProvider rebuilds reactively via packProvider <- statsProvider,
-      // so no explicit refresh is needed here.
       return true;
     } catch (_) {
       return false;
     }
   }
 
-  /// Marks every track in the pack complete (or clears them all) in one
-  /// stats write. Backs the "mark all complete/incomplete" button.
+  /// Mark all playable rows with one stats write and one repeat transaction.
   Future<void> markAll({required bool complete}) async {
     final pack = state.value;
     if (pack == null) return;
 
-    final trackIds = [for (final item in pack.playableTracks) item.id];
-    if (trackIds.isEmpty) return;
-
+    final tracks = pack.playableTracks;
+    if (tracks.isEmpty) return;
+    final trackIds = [
+      for (final item in tracks)
+        if (item.occurrenceOrdinal == 0) item.id,
+    ];
     final statsManager = ref.read(statsManagerProvider);
     await statsManager.initialize();
     if (!ref.mounted) return;
 
-    await statsManager.setTracksChecked(trackIds, checked: complete);
-    if (!ref.mounted) return;
+    Future<void> saveShared([String? token]) => statsManager.setTracksChecked(
+      trackIds,
+      checked: complete,
+      playlistBatchToken: token,
+    );
+    if (!pack.id.startsWith('yt-playlist-')) {
+      await saveShared();
+    } else {
+      // Run the shared write after the repeat statements but before their
+      // commit. A failed stats write must roll back the whole repeat batch.
+      final saved = await ref
+          .read(libraryStoreProvider)
+          .setOccurrencesCompleted(
+            [for (final item in tracks) item.occurrenceIn(pack.id)],
+            completed: complete,
+            beforeCommit: trackIds.isEmpty ? null : saveShared,
+          );
+      if (!saved) throw StateError('Playlist changed before marking all');
+    }
+    if (!ref.mounted || trackIds.isEmpty) return;
 
     try {
       await ref.read(statsProvider.notifier).refreshFromLocal();

@@ -8,11 +8,13 @@ import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/providers/meditation/downloaded_track_ids_provider.dart';
 import 'package:medito/providers/pack/pack_provider.dart';
 import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
-import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/services/dharma_seed/dharma_seed_ids.dart';
 import 'package:medito/services/categories/entry_labels.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/my_courses/my_course_models.dart';
+
+export 'package:medito/providers/pack/pack_provider.dart'
+    show CourseProgress, libraryProgressProvider;
 
 /// What the Library tab shows: everything, Practice, Talks, saved teachers
 /// (decision 18), or what is downloaded. Practice and Talks go by what a
@@ -144,24 +146,6 @@ class LibraryViewOptionsNotifier extends Notifier<LibraryViewOptions> {
         .setString(SharedPreferenceConstants.libraryLayout, layout.name);
   }
 }
-
-/// How many of a course's sessions are done.
-typedef CourseProgress = ({int done, int total});
-
-/// Progress of every course the app knows the sessions of, by ID.
-final libraryProgressProvider =
-    Provider.autoDispose<Map<String, CourseProgress>>((ref) {
-      final trackIds = ref.watch(packTrackIdsProvider).value ?? const {};
-      final checked = {...?ref.watch(statsProvider).value?.tracksChecked};
-      return {
-        for (final MapEntry(:key, :value) in trackIds.entries)
-          if (value.isNotEmpty)
-            key: (
-              done: value.where(checked.contains).length,
-              total: value.length,
-            ),
-      };
-    });
 
 /// IDs of the library's entries with something downloaded: a single that is,
 /// or a course with at least one downloaded session.

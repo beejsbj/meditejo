@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/constants/types/type_constants.dart';
 import 'package:medito/models/pack/pack_model.dart';
 import 'package:medito/services/home/next_session.dart';
+import 'package:medito/services/library/library_models.dart';
 
 PackModel _pack(
   int sessions, {
@@ -25,6 +26,15 @@ PackModel _pack(
 
 DateTime _day(int d) => DateTime(2026, 10, d);
 
+Map<String, SavedPlace> _places(Map<String, DateTime> dates) => {
+  for (final entry in dates.entries)
+    entry.key: SavedPlace(
+      trackId: entry.key,
+      point: const ResumePoint(positionMs: 10000, durationMs: 60000),
+      updatedAt: entry.value,
+    ),
+};
+
 void main() {
   group('nextSessionFor', () {
     test('a fresh course offers its first session, as a start', () {
@@ -40,7 +50,10 @@ void main() {
     });
 
     test('a session left partway wins over the first incomplete one', () {
-      final next = nextSessionFor(_pack(4), partial: {'t2': _day(18)})!;
+      final next = nextSessionFor(
+        _pack(4),
+        partial: _places({'t2': _day(18)}),
+      )!;
       expect(next.item.id, 't2');
       expect(next.isPartway, isTrue);
       expect(next.isResume, isTrue);
@@ -48,7 +61,10 @@ void main() {
     });
 
     test('a partway session in an otherwise untouched course resumes', () {
-      final next = nextSessionFor(_pack(18), partial: {'t2': _day(18)})!;
+      final next = nextSessionFor(
+        _pack(18),
+        partial: _places({'t2': _day(18)}),
+      )!;
       expect(next.item.id, 't2');
       expect(next.completedCount, 0);
       expect(next.isResume, isTrue);
@@ -57,7 +73,7 @@ void main() {
     test('the most recently left of several partway sessions wins', () {
       final next = nextSessionFor(
         _pack(5),
-        partial: {'t2': _day(10), 't4': _day(20), 't3': _day(15)},
+        partial: _places({'t2': _day(10), 't4': _day(20), 't3': _day(15)}),
       )!;
       expect(next.item.id, 't4');
     });
@@ -65,7 +81,7 @@ void main() {
     test('a tie on time keeps the earlier session', () {
       final next = nextSessionFor(
         _pack(4),
-        partial: {'t3': _day(10), 't2': _day(10)},
+        partial: _places({'t3': _day(10), 't2': _day(10)}),
       )!;
       expect(next.item.id, 't2');
     });
@@ -81,7 +97,7 @@ void main() {
     test('mixed finished and partway: the partway one wins, even later', () {
       final next = nextSessionFor(
         _pack(6, done: {1, 2}),
-        partial: {'t5': _day(12)},
+        partial: _places({'t5': _day(12)}),
       )!;
       expect(next.item.id, 't5');
       expect(next.completedCount, 2);
@@ -90,7 +106,7 @@ void main() {
     test('a finished session is never offered, even with a stale mark', () {
       final next = nextSessionFor(
         _pack(4, done: {2}),
-        partial: {'t2': _day(20), 't3': _day(10)},
+        partial: _places({'t2': _day(20), 't3': _day(10)}),
       )!;
       expect(next.item.id, 't3');
     });
@@ -100,7 +116,7 @@ void main() {
       () {
         final next = nextSessionFor(
           _pack(3, done: {1}),
-          partial: {'t1': _day(20)},
+          partial: _places({'t1': _day(20)}),
         )!;
         expect(next.item.id, 't2');
         expect(next.isPartway, isFalse);
@@ -108,14 +124,20 @@ void main() {
     );
 
     test('marks for sessions outside the course are ignored', () {
-      final next = nextSessionFor(_pack(3), partial: {'elsewhere': _day(20)})!;
+      final next = nextSessionFor(
+        _pack(3),
+        partial: _places({'elsewhere': _day(20)}),
+      )!;
       expect(next.item.id, 't1');
     });
 
     test('a finished course has no next session', () {
       expect(nextSessionFor(_pack(3, done: {1, 2, 3})), isNull);
       expect(
-        nextSessionFor(_pack(3, done: {1, 2, 3}), partial: {'t2': _day(1)}),
+        nextSessionFor(
+          _pack(3, done: {1, 2, 3}),
+          partial: _places({'t2': _day(1)}),
+        ),
         isNull,
       );
     });
@@ -127,6 +149,64 @@ void main() {
       expect(next.item.id, 't3');
       expect(next.completedCount, 2);
       expect(nextSessionFor(pack, completedIds: const {})!.item.id, 't1');
+    });
+
+    test('a paused repeat belongs only to the opened row', () {
+      final base = _pack(2);
+      final pack = base.copyWith(
+        items: [...base.items, base.items.first.copyWith(occurrenceOrdinal: 1)],
+      );
+      const repeat = (courseId: 'course', trackId: 't1', ordinal: 1);
+      final places = {
+        't1': SavedPlace(
+          trackId: 't1',
+          point: const ResumePoint(positionMs: 10000, durationMs: 60000),
+          updatedAt: _day(20),
+          openedFrom: repeat,
+        ),
+      };
+      final next = nextSessionFor(pack, partial: places, completedIds: {'t1'})!;
+      expect(next.item.occurrenceOrdinal, 1);
+      expect(next.completedCount, 1);
+      expect(next.leftPartwayAt, _day(20));
+
+      // A different course cannot claim the repeat's place.
+      final other = nextSessionFor(
+        pack.copyWith(id: 'other'),
+        partial: places,
+      )!;
+      expect(other.item.occurrenceOrdinal, 0);
+      expect(other.isPartway, isFalse);
+
+      final checked = nextSessionFor(
+        pack,
+        partial: places,
+        completedRepeats: {repeat},
+      )!;
+      expect(checked.item, pack.items.first);
+      expect(checked.completedCount, 1);
+      expect(checked.isPartway, isFalse);
+    });
+
+    test('a stale first-copy place does not skip the middle session', () {
+      final pack = _pack(2);
+      final repeated = pack.copyWith(
+        items: [...pack.items, pack.items.first.copyWith(occurrenceOrdinal: 1)],
+      );
+      final next = nextSessionFor(
+        repeated,
+        partial: _places({'t1': _day(20)}),
+        completedIds: {'t1'},
+      )!;
+      expect(next.item.id, 't2');
+      expect(next.isPartway, isFalse);
+      final last = nextSessionFor(
+        repeated,
+        partial: _places({'t1': _day(20)}),
+        completedIds: {'t1', 't2'},
+      )!;
+      expect(last.item.occurrenceOrdinal, 1);
+      expect(last.isPartway, isFalse);
     });
 
     test('sub-packs and links are not sessions', () {
@@ -142,7 +222,10 @@ void main() {
           ),
         ],
       );
-      expect(nextSessionFor(pack, partial: {'child': _day(1)}), isNull);
+      expect(
+        nextSessionFor(pack, partial: _places({'child': _day(1)})),
+        isNull,
+      );
     });
   });
 }

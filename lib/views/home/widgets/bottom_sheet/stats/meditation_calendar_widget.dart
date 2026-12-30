@@ -905,7 +905,7 @@ class _MeditationCalendarWidgetState
         return Padding(
           padding: EdgeInsets.only(bottom: isLast ? 0 : 12),
           child: _SessionItemWidget(
-            key: ValueKey(session.id + session.timestamp.toString()),
+            key: ValueKey((session.id, session.timestamp, session.playlistTarget)),
             session: session,
             onLongPress: () => _confirmDeleteSession(session),
           ),

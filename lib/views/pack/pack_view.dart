@@ -751,7 +751,7 @@ class _PackViewState extends ConsumerState<PackView>
                 context,
                 AppLocalizations.of(context)!.myCourseUnavailableSnack,
               )
-            : _onListItemTap(item.id, item.type, context),
+            : _onListItemTap(item, context),
         splashColor: ColorConstants.charcoal,
         child: PackItemWidget(
           item: item,
@@ -768,6 +768,10 @@ class _PackViewState extends ConsumerState<PackView>
       ),
     );
     return Column(
+      // Keep an in-flight toggle on its own row if a refresh inserts items.
+      key: widget.id.startsWith('yt-playlist-')
+          ? ValueKey(item.occurrenceIn(widget.id))
+          : null,
       children: [
         // Rows open a session, pack or link; without the role they read as
         // plain text. A session row's menu adds it to a personal course.
@@ -808,6 +812,7 @@ class _PackViewState extends ConsumerState<PackView>
     title: item.title,
     fallback: MyItemDraft.fromPackItem(item),
     inCourse: widget.id,
+    occurrenceOrdinal: item.occurrenceOrdinal,
     teacherId: item.teacherId,
     isComplete: item.isCompleted ?? false,
     onSetComplete: (complete) => _setComplete(item, complete),
@@ -817,7 +822,11 @@ class _PackViewState extends ConsumerState<PackView>
   Future<bool> _setComplete(PackItemsModel item, bool complete) {
     return ref
         .read(packProvider(packId: widget.id).notifier)
-        .setIsComplete(trackId: item.id, complete: complete);
+        .setIsComplete(
+          trackId: item.id,
+          occurrenceOrdinal: item.occurrenceOrdinal,
+          complete: complete,
+        );
   }
 
   Future<void> _markAll(bool complete) async {
@@ -827,6 +836,13 @@ class _PackViewState extends ConsumerState<PackView>
       await ref
           .read(packProvider(packId: widget.id).notifier)
           .markAll(complete: complete);
+    } catch (_) {
+      if (mounted) {
+        showSnackBar(
+          context,
+          AppLocalizations.of(context)!.itemMarkPlayedFailed,
+        );
+      }
     } finally {
       if (mounted) setState(() => _markingAll = false);
     }
@@ -872,20 +888,17 @@ class _PackViewState extends ConsumerState<PackView>
     );
   }
 
-  Future<void> _onListItemTap(
-    String id,
-    String type,
-    BuildContext context,
-  ) async {
+  Future<void> _onListItemTap(PackItemsModel item, BuildContext context) async {
     // A session several courses list counts towards the one it was opened
     // from: handleNavigation writes it first, as the player reads it for its
     // cue scope.
     await handleNavigation(
-      type,
-      [id],
+      item.type,
+      [item.id],
       context,
       ref: ref,
-      courseId: type == TypeConstants.track ? widget.id : null,
+      courseId: item.type == TypeConstants.track ? widget.id : null,
+      occurrenceOrdinal: item.occurrenceOrdinal,
     );
   }
 

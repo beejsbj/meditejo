@@ -201,12 +201,31 @@ void main() {
       // pack knows nothing about completion.
       expect(nextSessionIn(pack, {'t1', 't2', 't3', 't4', 't5'})!.id, 't6');
       expect(nextSessionIn(pack, const {})!.id, 't1');
+      final first = pack.items.first;
+      final repeat = first.copyWith(occurrenceOrdinal: 1);
+      final repeated = pack.copyWith(items: [first, pack.items[1], repeat]);
+      expect(nextSessionIn(repeated, {'t1', 't2'}), repeat);
+      expect(
+        nextSessionIn(
+          repeated.copyWith(
+            items: [first, pack.items[1], repeat.copyWith(isCompleted: true)],
+          ),
+          {'t2'},
+        ),
+        first,
+      );
       // A session left partway wins, as on the course page and Home.
       expect(
         nextSessionIn(
           pack,
           {'t1', 't2'},
-          partial: {'t5': DateTime(2026, 10, 1)},
+          partial: {
+            't5': SavedPlace(
+              trackId: 't5',
+              point: const ResumePoint(positionMs: 15000, durationMs: 60000),
+              updatedAt: DateTime(2026, 10, 1),
+            ),
+          },
         )!.id,
         't5',
       );

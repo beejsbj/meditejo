@@ -6,6 +6,8 @@ import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/services/youtube/youtube_ids.dart';
 import 'package:medito/services/youtube/youtube_source.dart';
 import 'package:medito/views/pack/pack_view.dart';
+import 'package:medito/views/pack/widgets/pack_item_widget.dart';
+import 'package:medito/views/track/track_view.dart';
 import 'package:medito/views/teacher/youtube_channel_view.dart';
 
 import '../../helpers/dharma_seed_app.dart';
@@ -97,6 +99,54 @@ void main() {
     await DharmaSeedTestApp.settle(tester);
     expect(find.byType(YoutubeChannelView), findsOneWidget);
   });
+
+  testWidgets(
+    'the last A opens its own row and its menu marks only that copy',
+    (tester) async {
+      final (app, source, _) = await setUp(tester);
+      final course = ytPlaylistId(playlistOne);
+      final track = ytVideoId(videoA);
+      final repeat = (courseId: course, trackId: track, ordinal: 1);
+      await tester.runAsync(() async {
+        await source.storePlaylist(
+          playlistOne,
+          playlist([item(videoA), item(videoB), item(videoA)]),
+        );
+        await source.setSaved(course, saved: true);
+      });
+      await app.pump(
+        tester,
+        PackView(id: course),
+        played: [track, ytVideoId(videoB)],
+        overrides: overrides(source),
+      );
+      final row = find.descendant(
+        of: find.byKey(ValueKey(repeat)),
+        matching: find.byType(PackItemWidget),
+      );
+      await tester.ensureVisible(row);
+      expect(tester.widget<PackItemWidget>(row).item.isCompleted, isFalse);
+      await tester.tap(row);
+      await DharmaSeedTestApp.settle(tester);
+      final detail = tester.widget<TrackView>(find.byType(TrackView));
+      expect(detail.occurrenceCourseId, course);
+      expect(detail.occurrenceOrdinal, 1);
+      expect(
+        await tester.runAsync(() => app.library.sessionOccurrence(track)),
+        repeat,
+      );
+      await tester.tap(find.byKey(const ValueKey('track_actions')));
+      await DharmaSeedTestApp.settle(tester);
+      final mark = find.byKey(const ValueKey('item_action_markPlayed'));
+      await tester.ensureVisible(mark);
+      await tester.tap(mark);
+      await DharmaSeedTestApp.settle(tester);
+      expect(
+        await tester.runAsync(() => app.libraryDb.completedOccurrences(course)),
+        {repeat},
+      );
+    },
+  );
 
   testWidgets('choosing Summary on a one-video course reads its video', (
     tester,
