@@ -344,6 +344,9 @@ void main() {
         'Live Weekly 09:30 EST',
         'Livestream Sundays 9 HST',
         'Livestream Sundays 9 AKST',
+        'Live Mon, Weds & Fri at 7pm',
+        for (final zone in ['SGT', 'ICT', 'WIT', 'BRT', 'ART', 'WET', 'PKT'])
+          'Livestream Sundays 9 $zone',
       ]) {
         expect(
           withoutSchedule('Morning sit | $end'),
@@ -372,6 +375,8 @@ void main() {
         'Retreat - Live Month 2 AM',
         'Retreat - Live Week 27 AM',
         'Retreat - Live Monday 3 AMA',
+        'Retreat - Live Monday 1 Rest',
+        'Retreat - Live Monday 2 Rest',
         'Retreat - Live Week 1 AMA',
         'Retreat - Live Week 2 AMA',
         'Study - Stream Weekends 12',

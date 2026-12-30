@@ -21,8 +21,18 @@ String withoutSchedule(String title) {
 /// A zone abbreviation can identify a time, even without minutes. A bare number
 /// in "Live Week 2" or "Live Monday 3" can identify the episode.
 const _weekday =
-    r'(?:mon(?:days?)?|tue(?:s(?:days?)?)?|wed(?:nesdays?)?|'
+    r'(?:mon(?:days?)?|tue(?:s(?:days?)?)?|wed(?:s|nesdays?)?|'
     r'thu(?:r(?:s(?:days?)?)?)?|fri(?:days?)?|sat(?:urdays?)?|sun(?:days?)?)\.?';
+
+// Bare hours need a recognized zone so "Monday 1 Rest" stays intact.
+// Alphabetic tzdata abbreviations (January and July 2026), plus common
+// broadcast labels for regions whose local clocks use numeric offsets.
+const _zone =
+    'ACDT|ACST|ADT|AEDT|AEST|AKDT|AKST|AST|AWST|BST|CAT|CDT|CEST|CET|CST|'
+    'ChST|EAT|EDT|EEST|EET|EST|GMT|HDT|HKT|HST|IDT|IST|JST|KST|MDT|MSK|'
+    'MST|NDT|NST|NZDT|NZST|PDT|PKT|PST|SAST|SST|UTC|WAT|WEST|WET|WIB|'
+    'WIT|WITA|ET|CT|MT|PT|AT|NT|SGT|ICT|BRT|BRST|ART|MYT|PHT|GST|'
+    'EAST|AET|ACT|AWT|CCT|FJT|NPT|BDT|TRT|UYT|CLT|CLST|PET|COT|VET';
 
 final _schedule = RegExp(
   r'\s*(?:[-–—|｜:·•]\s*)?\b(?:live\s*-?\s*stream(?:ed|ing|s)?|live|streams?)'
@@ -33,7 +43,9 @@ final _schedule = RegExp(
   '$_weekday)*'
   r'\s*(?:at\s+|@\s*|(?=\d{1,2}[:.]\d{2})'
   r'|(?=(?:0?[1-9]|1[0-2])\s*[ap]\.?m\.?(?:\s*[a-z]{2,4})?\s*$)'
-  r'|(?=\d{1,2}\s*(?:[a-z]{1,2}[sd]t|[ecmp]t|[ecw]et|[ewc]at|gmt|utc|msk|wib|wita|hkt)\s*$))'
+  r'|(?=\d{1,2}\s*'
+  '(?:$_zone)'
+  r'\s*$))'
   r'\d{1,2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?'
   r'(?:\s*[a-z]{2,4})?\s*$',
   caseSensitive: false,
