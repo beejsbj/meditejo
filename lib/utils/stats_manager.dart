@@ -363,7 +363,9 @@ class StatsManager {
               a.timestamp == session.timestamp &&
               a.creditTimeMs == session.creditTimeMs,
         );
-        if (index < 0) return;
+        // A replay may have repaired the raw time while confirmation was
+        // open. Refresh the selection instead of guessing by display time.
+        if (index < 0) throw StateError('Session changed before deletion');
         final updatedList = [...currentList];
         final removed = updatedList.removeAt(index);
 

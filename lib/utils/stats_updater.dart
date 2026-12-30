@@ -156,7 +156,7 @@ String _completionId(String kind, Map<String, dynamic> payload) => jsonEncode([
 // A retained repeat depends on its first stats write, not on reminder or
 // Health callbacks. Keep a failed result until native replay retries that
 // exact normal receipt. After restart Android resends normal receipts first.
-final _sessionWrites = <String, Future<bool>>{};
+final _sessionWrites = <String, ({Future<bool> done, int started})>{};
 
 // Native replay dispatches ordinary sessions before their repeats, but
 // platform messages do not wait for a slow course lookup or stats write.
@@ -165,17 +165,26 @@ Future<bool> _sessionReady(
   StatsManager manager,
 ) async {
   Future<bool>? pending;
+  final overlapping = <Future<bool>>[];
   int? latest;
   final end = repeat[TypeConstants.timestampIdKey] as int;
   for (final entry in _sessionWrites.entries) {
     final session = _normalReceipt(entry.key);
-    if (session != null &&
-        session.track == repeat[TypeConstants.trackIdKey] &&
-        session.end <= end &&
-        (latest == null || session.end > latest)) {
-      latest = session.end;
-      pending = entry.value;
+    if (session == null || session.track != repeat[TypeConstants.trackIdKey]) {
+      continue;
     }
+    // A later midnight play can appear earlier than this repeat until
+    // replay restores its raw time. A prior loop may have lengthened the
+    // row, so the original timestamp cannot be inferred from its length.
+    if (session.end > end) {
+      if (entry.value.started <= end) overlapping.add(entry.value.done);
+    } else if (latest == null || session.end > latest) {
+      latest = session.end;
+      pending = entry.value.done;
+    }
+  }
+  for (final repair in overlapping) {
+    if (!await repair) return false;
   }
   if (pending == null) return true;
   // An older failed write must not block a later successful play.
@@ -251,8 +260,14 @@ Future<bool> _handleStats(
   StatsManager? statsManager,
 ) async {
   final write = Completer<bool>();
-  _sessionWrites[completionId] = write.future;
   try {
+    final end = payload[TypeConstants.timestampIdKey] as int;
+    final length = payload[TypeConstants.durationIdKey] as int;
+    final elapsed = _elapsedOf(payload);
+    _sessionWrites[completionId] = (
+      done: write.future,
+      started: end - (elapsed > length ? elapsed : length),
+    );
     statsManager ??= StatsManager();
     await statsManager.initialize();
 
@@ -593,6 +608,7 @@ Future<bool> deleteSession({
     return true;
   } catch (e) {
     AppLogger.e('STATS', 'Failed to delete session', e);
+    await _refreshStatsAndUpNext();
     return false;
   }
 }

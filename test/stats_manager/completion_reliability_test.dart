@@ -335,6 +335,55 @@ void main() {
     },
   );
 
+  for (final parallel in [false, true]) {
+    test(
+      'repeat waits for a later midnight repair (parallel: $parallel)',
+      () async {
+        final midnight = DateTime(2026, 10, 15).millisecondsSinceEpoch;
+        final first = midnight - 900000;
+        final last = midnight + 511000;
+        final legacy = LocalAllStats.empty().copyWith(
+          totalTracksCompleted: 2,
+          totalTimeListened: 1800000,
+          audioCompleted: [
+            LocalAudioCompleted(
+              id: 'new',
+              timestamp: first,
+              durationMs: 600000,
+            ),
+            LocalAudioCompleted(
+              id: 'new',
+              timestamp: last - 600000,
+              durationMs: 1200000,
+            ),
+          ],
+          completionReceipts: [
+            for (final end in [first, last])
+              jsonEncode(['completion', 'new', end]),
+            jsonEncode(['repeat', 'new', last + 600000]),
+          ],
+        );
+        await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
+        final stale = (await manager.localAllStats).audioCompleted!.last;
+        expect(stale.creditTimeMs, isNull);
+        final normal = handleStats(payload(end: last));
+        if (!parallel) expect(await normal, isTrue);
+        final repeat = handleRepeatPlaythrough(
+          payload(end: midnight - 30000),
+          retainedUntilAcknowledged: true,
+        );
+        expect(await Future.wait([normal, repeat]), [true, true]);
+        expect(await deleteSession(session: stale), isFalse);
+        await restart();
+        final rows = (await manager.localAllStats).audioCompleted!;
+        expect(rows.map((e) => e.durationMs), [1200000, 1200000]);
+        expect(rows.last.creditTimeMs, last);
+        expect(await deleteSession(session: rows.last), isTrue);
+        expect((await manager.localAllStats).totalTimeListened, 1200000);
+      },
+    );
+  }
+
   test('legacy repeat minutes do not move the replay reminder', () async {
     final end = DateTime(2026, 10, 15, 0, 5).millisecondsSinceEpoch;
     final legacy = LocalAllStats.empty().copyWith(
