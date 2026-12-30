@@ -192,43 +192,39 @@ Future<bool> _sessionReady(
   return pending;
 }
 
-// Keep cancel + schedule pairs together. Recheck persisted receipts inside
-// the queue, including after process recreation or a lost acknowledgement.
+// Keep cancel + schedule pairs together. Never make durable completion
+// acknowledgements or the iOS timer tail depend on a notification callback.
 Future<void> _reminderTail = Future<void>.value();
 
-Future<void> _scheduleLatestCompletion(
-  StatsManager manager,
-  Map<String, dynamic> payload,
-) {
-  final end = payload[TypeConstants.timestampIdKey] as int;
-  final result = _reminderTail.then((_) async {
-    final stats = await manager.localAllStats;
-    var latest = (track: payload[TypeConstants.trackIdKey] as String, end: end);
-    for (final id in stats.completionReceipts.reversed) {
-      final session = _normalReceipt(id);
-      if (session != null && session.end > latest.end) latest = session;
-    }
-    if (latest.end == end) {
-      await _rescheduleReminders(endMs: end, durationMs: _elapsedOf(payload));
-      return;
-    }
-    // An older credit may change the streak. Refresh the text from the
-    // latest session, unless it has since been deleted or has no duration.
-    for (final row in stats.audioCompleted ?? <LocalAudioCompleted>[]) {
-      if (row.id == latest.track &&
-          (row.creditTimeMs ?? row.timestamp) == latest.end) {
-        final elapsed = row.initialElapsedMs ?? row.realOrDurationMs;
-        if (elapsed != null) {
-          await _rescheduleReminders(endMs: latest.end, durationMs: elapsed);
+@visibleForTesting
+Future<void> get pendingCompletionReminders => _reminderTail;
+
+void _scheduleLatestCompletion(StatsManager manager) {
+  _reminderTail = _reminderTail
+      .then((_) async {
+        final stats = await manager.localAllStats;
+        final receipts = stats.completionReceipts.toSet();
+        // Receipt tombstones prevent replay after deletion. Only a surviving
+        // session can anchor the streak and score shown in the reminder.
+        int? latest;
+        int? duration;
+        for (final row in stats.audioCompleted ?? <LocalAudioCompleted>[]) {
+          final end = row.creditTimeMs ?? row.timestamp;
+          final elapsed = row.initialElapsedMs ?? row.realOrDurationMs;
+          if (elapsed != null &&
+              (latest == null || end > latest) &&
+              receipts.contains(jsonEncode(['completion', row.id, end]))) {
+            latest = end;
+            duration = elapsed;
+          }
         }
-        return;
-      }
-    }
-  });
-  _reminderTail = result.catchError((Object error) {
-    AppLogger.e('STATS', 'Could not check reminder anchor', error);
-  });
-  return _reminderTail;
+        if (latest != null) {
+          await _rescheduleReminders(endMs: latest, durationMs: duration!);
+        }
+      })
+      .catchError((Object error) {
+        AppLogger.e('STATS', 'Could not check reminder anchor', error);
+      });
 }
 
 Future<bool> _joinCompletion(String id, Future<bool> Function() operation) {
@@ -315,7 +311,7 @@ Future<bool> _handleStats(
       );
     }
 
-    await _scheduleLatestCompletion(statsManager, payload);
+    _scheduleLatestCompletion(statsManager);
 
     // Optional Health writes follow local recording and never request permission.
     await _syncHealthKit(payload).catchError((e) {

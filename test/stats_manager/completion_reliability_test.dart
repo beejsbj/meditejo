@@ -44,7 +44,8 @@ void main() {
     healthSyncOverride = (_) async {};
   });
 
-  tearDown(() {
+  tearDown(() async {
+    await pendingCompletionReminders;
     healthSyncOverride = null;
     manager.resetForTesting();
   });
@@ -249,6 +250,91 @@ void main() {
     );
   }
 
+  test(
+    'one stalled reminder cannot delay a different normal receipt',
+    () async {
+      await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      final health = <String>[];
+      healthSyncOverride = (event) async {
+        health.add(event[TypeConstants.trackIdKey] as String);
+      };
+      reminderReschedulerOverride =
+          ({required int endMs, required int durationMs}) async {
+            if (!entered.isCompleted) entered.complete();
+            await release.future;
+          };
+      try {
+        final first = handleStats(payload(id: 'first'));
+        await entered.future;
+        expect(
+          await handleStats(
+            payload(id: 'next'),
+          ).timeout(const Duration(seconds: 3)),
+          isTrue,
+        );
+        expect(await first, isTrue);
+        expect(health, contains('next'));
+        expect((await manager.localAllStats).totalTracksCompleted, 2);
+      } finally {
+        release.complete();
+        await pendingCompletionReminders;
+        reminderReschedulerOverride = null;
+      }
+    },
+  );
+
+  test(
+    'legacy midnight credit orders repeats and survives a cold reminder refresh',
+    () async {
+      final midnight = DateTime(2026, 10, 15).millisecondsSinceEpoch;
+      final first = midnight - 900000;
+      final last = midnight + 511000;
+      final legacy = LocalAllStats.empty().copyWith(
+        totalTracksCompleted: 2,
+        totalTimeListened: 1200000,
+        audioCompleted: [
+          LocalAudioCompleted(id: 'new', timestamp: first, durationMs: 600000),
+          LocalAudioCompleted(
+            id: 'new',
+            timestamp: last - 600000,
+            durationMs: 600000,
+          ),
+        ],
+        completionReceipts: [
+          for (final end in [first, last])
+            jsonEncode(['completion', 'new', end]),
+        ],
+      );
+      await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
+      expect(
+        await handleRepeatPlaythrough(
+          payload(end: midnight - 30000),
+          retainedUntilAcknowledged: true,
+        ),
+        isTrue,
+      );
+      await restart();
+      final rows = (await manager.localAllStats).audioCompleted!;
+      expect(rows.map((r) => r.durationMs), [1200000, 600000]);
+      expect(rows.last.creditTimeMs, last);
+      await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+      final anchors = <int>[];
+      reminderReschedulerOverride =
+          ({required int endMs, required int durationMs}) async {
+            anchors.add(endMs);
+          };
+      addTearDown(() => reminderReschedulerOverride = null);
+      expect(await handleStats(payload(end: first)), isTrue);
+      await pendingCompletionReminders;
+      await manager.removeAudioCompleted(rows.last);
+      expect(await handleStats(payload(end: last)), isTrue);
+      await pendingCompletionReminders;
+      expect(anchors, [last, first]);
+    },
+  );
+
   test('older receipt and cold duplicate cannot rewind reminders', () async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
     final anchors = <(int, int)>[];
@@ -263,8 +349,10 @@ void main() {
     expect(await handleStats(payload(id: 'latest')), isTrue);
     expect(await handleRepeatPlaythrough(payload(id: 'latest')), isTrue);
     expect(await handleStats(old), isTrue);
+    await pendingCompletionReminders;
     await restart();
     expect(await handleStats(old), isTrue);
+    await pendingCompletionReminders;
     expect(anchors, List.filled(3, (now.millisecondsSinceEpoch, 600000)));
   });
 
