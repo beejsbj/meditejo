@@ -12,6 +12,7 @@ import 'package:medito/providers/dharma_seed/dharma_seed_providers.dart';
 import 'package:medito/providers/dhammatalks/dhammatalks_providers.dart';
 import 'package:medito/providers/guided/guided_providers.dart';
 import 'package:medito/providers/pack/pack_provider.dart';
+import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/services/guided/guided_source.dart';
 import 'package:medito/services/library/feed_refresher.dart';
 import 'package:medito/services/library/import_http.dart';
@@ -31,7 +32,11 @@ import 'package:path_provider/path_provider.dart';
 
 /// The user's library file, on the device only.
 final libraryDatabaseProvider = Provider<LibraryDatabase>((ref) {
-  final db = LibraryDatabase.open();
+  final manager = ref.read(statsManagerProvider);
+  final db = LibraryDatabase.open(
+    readBatchToken: () async =>
+        (await manager.localAllStats).playlistBatchToken,
+  );
   ref.onDispose(db.close);
   return db;
 });

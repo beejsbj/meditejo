@@ -355,6 +355,9 @@ class _PlaylistRemoval {
   final List<OccurrenceCompletionRow> checks;
   final String? owner;
   final List<OccurrenceReceiptRow> receipts;
+  // An ACK can arrive while Undo is visible. A missing row consumes
+  // the receipt without reserving a check against a later refresh.
+  final lateReceipts = <String, PlaylistOccurrence?>{};
   bool superseded = false;
 }
 
@@ -377,12 +380,18 @@ class _PlaylistRemoval {
   ],
 )
 class LibraryDatabase extends _$LibraryDatabase {
-  LibraryDatabase(super.executor);
+  LibraryDatabase(super.executor, {Future<String?> Function()? readBatchToken})
+    : _readBatchToken = readBatchToken;
+
+  final Future<String?> Function()? _readBatchToken;
 
   /// The app's library file, opened on first query so constructing it touches
   /// no platform channel.
-  factory LibraryDatabase.open() => LibraryDatabase(
+  factory LibraryDatabase.open({
+    required Future<String?> Function() readBatchToken,
+  }) => LibraryDatabase(
     LazyDatabase(() => driftDatabase(name: 'meditejo_library')),
+    readBatchToken: readBatchToken,
   );
 
   @override
@@ -390,6 +399,9 @@ class LibraryDatabase extends _$LibraryDatabase {
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
+    beforeOpen: (_) async {
+      if (_readBatchToken != null) await _recoverBatch();
+    },
     // If the last step fails, an older library must be able to retry all
     // intervening versions too (including the v4 column additions).
     onUpgrade: (m, from, to) => transaction(() async {
@@ -571,7 +583,9 @@ class LibraryDatabase extends _$LibraryDatabase {
 
   Future<int> deleteEntry(String sourceId) async {
     if (!sourceId.startsWith('yt-playlist-')) return _deleteEntry(sourceId);
-    final deleted = await transaction(() => _deletePlaylist(sourceId));
+    final deleted = await _playlistEdit(
+      () => transaction(() => _deletePlaylist(sourceId)),
+    );
     if (deleted > 0) _supersedeRemovals(sourceId);
     return deleted;
   }
@@ -600,7 +614,10 @@ class LibraryDatabase extends _$LibraryDatabase {
 
   /// Capture exactly the rows removed by this transaction. Only the UI's
   /// callback owns them, so dismissing Undo leaves no persistent backup.
-  Future<Future<bool> Function()?> deletePlaylistWithUndo(String id) async {
+  Future<Future<bool> Function()?> deletePlaylistWithUndo(String id) =>
+      _playlistEdit(() => _removePlaylistWithUndo(id));
+
+  Future<Future<bool> Function()?> _removePlaylistWithUndo(String id) async {
     if (!id.startsWith('yt-playlist-')) throw ArgumentError.value(id);
     final removal = await transaction(() async {
       final entry = await entryById(id);
@@ -628,7 +645,7 @@ class LibraryDatabase extends _$LibraryDatabase {
     _supersedeRemovals(id);
     _removals.removeWhere((ref) => ref.target?.superseded ?? true);
     _removals.add(WeakReference(removal));
-    return () async {
+    return () => _playlistEdit(() async {
       final restored = await transaction(() async {
         if (removal.superseded || await entryById(id) != null) return false;
         await into(libraryEntries).insert(removal.entry);
@@ -640,6 +657,15 @@ class LibraryDatabase extends _$LibraryDatabase {
             );
           }
           b.insertAll(occurrenceReceipts, removal.receipts);
+          for (final receiptId in removal.lateReceipts.keys) {
+            b.insert(
+              occurrenceReceipts,
+              OccurrenceReceiptsCompanion.insert(
+                courseId: id,
+                receiptId: receiptId,
+              ),
+            );
+          }
           b.insertAll(occurrenceCompletions, removal.checks);
           b.insertAll(
             sessionContexts,
@@ -647,12 +673,17 @@ class LibraryDatabase extends _$LibraryDatabase {
             mode: InsertMode.insertOrIgnore,
           );
         });
+        for (final row in removal.lateReceipts.values) {
+          if (row != null && await containsPlaylistRows([row])) {
+            await setOccurrenceCompleted(row, completed: true);
+          }
+        }
         return true;
       });
       // Consume Undo only after a successful commit.
       removal.superseded = true;
       return restored;
-    };
+    });
   }
 
   // A direct start explicitly clears the origin. Checking for a conflicting
@@ -832,6 +863,110 @@ class LibraryDatabase extends _$LibraryDatabase {
 
   // --------------------------------------------------- playlist repeats
 
+  // Mark all touches two stores. Commit the intended repeats first as a
+  // private journal, then include its token in the shared stats write.
+  // Deleting the journal commits with the repeats. After an interruption
+  // only a matching stats token authorizes finishing that transaction.
+  static const _batchKey = 'pending-playlist-checks';
+  Future<void> _batchTail = Future<void>.value();
+
+  Future<void> _clearBatch() =>
+      (delete(libraryMeta)..where((m) => m.key.equals(_batchKey))).go();
+
+  Future<bool> _recoverBatch() => transaction(() async {
+    final raw = await metaValue(_batchKey);
+    if (raw == null) return false;
+    final [String token, String course, String owner, bool checked, List rows] =
+        jsonDecode(raw) as List;
+    final saved =
+        token == await _readBatchToken?.call() &&
+        owner == await metaValue(_ownerKey(course));
+    if (saved) {
+      for (final row in rows) {
+        final [String track, int ordinal] = row as List;
+        await setOccurrenceCompleted((
+          courseId: course,
+          trackId: track,
+          ordinal: ordinal,
+        ), completed: checked);
+      }
+    }
+    await _clearBatch();
+    return saved;
+  });
+
+  // Preserve submission order across the gap between journal and commit.
+  // A later clear, receipt or removal must see a settled Mark all.
+  Future<T> _playlistEdit<T>(Future<T> Function() edit) {
+    final operation = _batchTail.then((_) async {
+      await _recoverBatch();
+      return edit();
+    });
+    _batchTail = operation.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return operation;
+  }
+
+  Future<bool> markPlaylistBatch(
+    List<PlaylistOccurrence> rows,
+    bool completed,
+    Future<void> Function(String? token)? saveShared,
+  ) => _playlistEdit(() async {
+    final course = rows.first.courseId;
+    final repeats = rows.where((row) => row.ordinal > 0).toList();
+    final shared = repeats.length != rows.length;
+    if (shared && saveShared == null) return false;
+    final mixed = repeats.isNotEmpty && shared;
+    String? owner;
+    String? token;
+    if (mixed) {
+      owner = await playlistOwner(course);
+      if (owner == null || !await containsPlaylistRows(rows)) return false;
+      token = await _newToken();
+      await setMeta(
+        _batchKey,
+        jsonEncode([
+          token,
+          course,
+          owner,
+          completed,
+          [
+            for (final row in repeats) [row.trackId, row.ordinal],
+          ],
+        ]),
+      );
+    }
+    try {
+      return await transaction(() async {
+        if ((mixed && owner != await metaValue(_ownerKey(course))) ||
+            (repeats.isNotEmpty &&
+                (await entryById(course))?.kind != 'course') ||
+            !await containsPlaylistRows(rows)) {
+          if (mixed) await _clearBatch();
+          return false;
+        }
+        for (final key in repeats) {
+          await setOccurrenceCompleted(key, completed: completed);
+        }
+        await saveShared?.call(token);
+        if (mixed) await _clearBatch();
+        return true;
+      });
+    } catch (_) {
+      if (mixed && await _recoverBatch()) return true;
+      rethrow;
+    }
+  });
+
+  Future<String> _newToken() async {
+    final row = await customSelect(
+      'SELECT hex(randomblob(16)) AS owner',
+    ).getSingle();
+    return row.read<String>('owner');
+  }
+
   String _ownerKey(String courseId) => 'playlist-owner:$courseId';
 
   /// One identity per saved incarnation. A same-ID remove and re-add in
@@ -844,10 +979,7 @@ class LibraryDatabase extends _$LibraryDatabase {
     final key = _ownerKey(courseId);
     final existing = await metaValue(key);
     if (existing != null) return existing;
-    final row = await customSelect(
-      'SELECT hex(randomblob(16)) AS owner',
-    ).getSingle();
-    final owner = row.read<String>('owner');
+    final owner = await _newToken();
     await setMeta(key, owner);
     return owner;
   });
@@ -899,8 +1031,34 @@ class LibraryDatabase extends _$LibraryDatabase {
     PlaylistOccurrence key,
     String owner,
     String receiptId,
+  ) => _playlistEdit(() => _applyReceipt(key, owner, receiptId));
+
+  Future<void> _applyReceipt(
+    PlaylistOccurrence key,
+    String owner,
+    String receiptId,
   ) => transaction(() async {
-    if (await metaValue(_ownerKey(key.courseId)) != owner) return;
+    final current = await metaValue(_ownerKey(key.courseId));
+    if (current != owner) {
+      if (current != null) return;
+      for (final ref in _removals) {
+        final removal = ref.target;
+        if (removal == null ||
+            removal.superseded ||
+            removal.entry.sourceId != key.courseId ||
+            removal.owner != owner) {
+          continue;
+        }
+        if (!removal.lateReceipts.containsKey(receiptId) &&
+            !removal.receipts.any((r) => r.receiptId == receiptId)) {
+          removal.lateReceipts[receiptId] = await containsPlaylistRows([key])
+              ? key
+              : null;
+        }
+        break;
+      }
+      return;
+    }
     final previous =
         await (select(occurrenceReceipts)..where(
               (r) =>

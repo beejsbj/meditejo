@@ -31,6 +31,11 @@ class LocalAllStats {
   @JsonKey(defaultValue: [])
   final List<String> completionReceipts;
 
+  /// Written with shared checks so a pending SQLite repeat batch can
+  /// determine whether the corresponding Mark all edit was saved.
+  @JsonKey(includeIfNull: false)
+  final String? playlistBatchToken;
+
   LocalAllStats({
     required this.streakCurrent,
     required this.streakLongest,
@@ -44,6 +49,7 @@ class LocalAllStats {
     required this.freezeUsageDates,
     this.consistencyScore = 0,
     this.completionReceipts = const [],
+    this.playlistBatchToken,
   });
 
   factory LocalAllStats.empty() {
@@ -80,6 +86,7 @@ class LocalAllStats {
     List<int>? freezeUsageDates,
     double? consistencyScore,
     List<String>? completionReceipts,
+    String? playlistBatchToken,
   }) {
     return LocalAllStats(
       streakCurrent: streakCurrent ?? this.streakCurrent,
@@ -94,6 +101,7 @@ class LocalAllStats {
       freezeUsageDates: freezeUsageDates ?? this.freezeUsageDates,
       consistencyScore: consistencyScore ?? this.consistencyScore,
       completionReceipts: completionReceipts ?? this.completionReceipts,
+      playlistBatchToken: playlistBatchToken ?? this.playlistBatchToken,
     );
   }
 }

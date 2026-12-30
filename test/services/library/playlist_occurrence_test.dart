@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:drift/native.dart';
@@ -57,6 +58,7 @@ void main() {
   group('playlist storage', () {
     late LibraryDatabase db;
     late LibraryStore store;
+    String? savedBatch;
 
     Future<void> refresh(String ids) async {
       await db
@@ -74,7 +76,11 @@ void main() {
     }
 
     setUp(() async {
-      db = LibraryDatabase(NativeDatabase.memory());
+      savedBatch = null;
+      db = LibraryDatabase(
+        NativeDatabase.memory(),
+        readBatchToken: () async => savedBatch,
+      );
       await refresh('["a","b","a"]');
       store = LibraryStore(db);
       await store.add(_course(_one));
@@ -154,6 +160,45 @@ void main() {
     );
 
     test(
+      'Undo includes a receipt delivered during removal exactly once',
+      () async {
+        final owner = (await db.playlistOwner(_one))!;
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        await db.applyOccurrenceReceipt(_repeat, owner, 'during');
+        expect(await db.completedOccurrences(_one), isEmpty);
+        await db.customStatement(
+          "CREATE TRIGGER fail_ack BEFORE INSERT ON occurrence_receipts BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        );
+        await expectLater(undo(), throwsA(isA<SqliteException>()));
+        expect(await store.contains(_one), isFalse);
+        await db.customStatement('DROP TRIGGER fail_ack');
+        await undo();
+        expect(await db.completedOccurrences(_one), {_repeat});
+        await db.setOccurrenceCompleted(_repeat, completed: false);
+        await db.applyOccurrenceReceipt(_repeat, owner, 'during');
+        expect(await db.completedOccurrences(_one), isEmpty);
+      },
+    );
+
+    test(
+      'Undo does not revive a cleared or absent row from late delivery',
+      () async {
+        final owner = (await db.playlistOwner(_one))!;
+        await db.applyOccurrenceReceipt(_repeat, owner, 'old');
+        await db.setOccurrenceCompleted(_repeat, completed: false);
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        await db.applyOccurrenceReceipt(_repeat, owner, 'old');
+        await refresh('["a","b"]');
+        await db.applyOccurrenceReceipt(_repeat, owner, 'late');
+        await refresh('["a","b","a"]');
+        await db.applyOccurrenceReceipt(_repeat, owner, 'late');
+        await undo();
+        await db.applyOccurrenceReceipt(_repeat, owner, 'late');
+        expect(await db.completedOccurrences(_one), isEmpty);
+      },
+    );
+
+    test(
       'a stale manual batch changes neither repeats nor shared checks',
       () async {
         const third = (courseId: _one, trackId: _a, ordinal: 2);
@@ -162,7 +207,7 @@ void main() {
           final saved = await store.setOccurrencesCompleted(
             [_repeat, third],
             completed: complete,
-            beforeCommit: () async {
+            beforeCommit: (_) async {
               sharedWrites++;
             },
           );
@@ -178,6 +223,83 @@ void main() {
         expect(await db.completedOccurrences(_one), {third});
       },
     );
+
+    test('a later individual clear wins over a mixed Mark all', () async {
+      final batch = store.setOccurrencesCompleted(
+        [(courseId: _one, trackId: _a, ordinal: 0), _repeat],
+        completed: true,
+        beforeCommit: (token) async {
+          savedBatch = token;
+        },
+      );
+      final clear = store.setOccurrencesCompleted([_repeat], completed: false);
+      expect(await Future.wait([batch, clear]), [true, true]);
+      expect(await db.completedOccurrences(_one), isEmpty);
+    });
+
+    test('a mixed edit recovers only after the shared save', () async {
+      Future<bool> edit(bool saved) => store.setOccurrencesCompleted(
+        [(courseId: _one, trackId: _a, ordinal: 0), _repeat],
+        completed: true,
+        beforeCommit: (token) async {
+          if (saved) savedBatch = token;
+          throw StateError('interrupted');
+        },
+      );
+      await expectLater(edit(false), throwsStateError);
+      expect(await db.completedOccurrences(_one), isEmpty);
+      expect(await db.metaValue('pending-playlist-checks'), isNull);
+      expect(await edit(true), isTrue);
+      expect(await db.completedOccurrences(_one), {_repeat});
+      expect(await db.metaValue('pending-playlist-checks'), isNull);
+      await db.setOccurrenceCompleted(_repeat, completed: false);
+      await expectLater(edit(false), throwsStateError);
+      expect(await db.completedOccurrences(_one), isEmpty);
+    });
+
+    test('cold recovery requires the saved token and the same owner', () async {
+      final dir = await Directory.systemTemp.createTemp('batch');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/library.sqlite');
+      LibraryDatabase open() => LibraryDatabase(
+        NativeDatabase(file),
+        readBatchToken: () async => savedBatch,
+      );
+      final first = open();
+      await LibraryStore(first).add(_course(_one));
+      final owner = (await first.playlistOwner(_one))!;
+      await first.close();
+      for (final keep in [false, true]) {
+        for (final saved in [false, true]) {
+          final journal = open();
+          await journal.setMeta(
+            'pending-playlist-checks',
+            jsonEncode([
+              'batch',
+              _one,
+              keep ? owner : 'replaced',
+              true,
+              [
+                [_a, 1],
+              ],
+            ]),
+          );
+          await journal.close();
+          savedBatch = saved ? 'batch' : 'older';
+          final next = open();
+          expect(
+            await next.completedOccurrences(_one),
+            keep && saved ? {_repeat} : isEmpty,
+          );
+          expect(await next.metaValue('pending-playlist-checks'), isNull);
+          await next.setOccurrenceCompleted(_repeat, completed: false);
+          await next.close();
+        }
+      }
+      final last = open();
+      expect(await last.completedOccurrences(_one), isEmpty);
+      await last.close();
+    });
 
     test('failed receipt rolls back the check and retry commits both', () async {
       final owner = (await db.playlistOwner(_one))!;

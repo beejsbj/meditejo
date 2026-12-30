@@ -210,7 +210,7 @@ class Pack extends _$Pack {
             .setOccurrencesCompleted(
               [(courseId: packId, trackId: trackId, ordinal: 0)],
               completed: complete,
-              beforeCommit: saveShared,
+              beforeCommit: (_) => saveShared(),
             );
         if (!saved) return false;
       } else {
@@ -244,8 +244,11 @@ class Pack extends _$Pack {
     await statsManager.initialize();
     if (!ref.mounted) return;
 
-    Future<void> saveShared() =>
-        statsManager.setTracksChecked(trackIds, checked: complete);
+    Future<void> saveShared([String? token]) => statsManager.setTracksChecked(
+      trackIds,
+      checked: complete,
+      playlistBatchToken: token,
+    );
     if (!pack.id.startsWith('yt-playlist-')) {
       await saveShared();
     } else {

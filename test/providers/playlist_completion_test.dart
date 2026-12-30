@@ -54,6 +54,7 @@ class _Checks implements StatsManager {
   Future<void> setTracksChecked(
     List<String> ids, {
     required bool checked,
+    String? playlistBatchToken,
   }) async {
     batches.add(ids);
     if (failBatch) throw StateError('Failed to save checks');

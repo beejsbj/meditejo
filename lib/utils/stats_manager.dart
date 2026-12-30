@@ -400,34 +400,38 @@ class StatsManager {
 
   /// Bulk variant of [addTrackChecked]/[removeTrackChecked] used by the
   /// pack screen's "mark all" action. Applies every change in a single local save.
-  Future<void> setTracksChecked(List<String> ids, {required bool checked}) =>
-      _mutate(() async {
-        var updatedTracksChecked = _allStats?.tracksChecked ?? [];
-        var changed = false;
-        if (checked) {
-          for (final id in ids) {
-            if (!updatedTracksChecked.contains(id)) {
-              updatedTracksChecked.add(id);
-              changed = true;
-            }
-          }
-        } else {
-          for (final id in ids) {
-            if (updatedTracksChecked.remove(id)) {
-              changed = true;
-            }
-          }
+  Future<void> setTracksChecked(
+    List<String> ids, {
+    required bool checked,
+    String? playlistBatchToken,
+  }) => _mutate(() async {
+    var updatedTracksChecked = _allStats?.tracksChecked ?? [];
+    var changed = false;
+    if (checked) {
+      for (final id in ids) {
+        if (!updatedTracksChecked.contains(id)) {
+          updatedTracksChecked.add(id);
+          changed = true;
         }
-
-        if (changed) {
-          _allStats = _allStats?.copyWith(
-            tracksChecked: updatedTracksChecked,
-            updated: _getCurrentDate().millisecondsSinceEpoch,
-          );
-
-          await _saveLocalAllStatsToSharedPrefs();
+      }
+    } else {
+      for (final id in ids) {
+        if (updatedTracksChecked.remove(id)) {
+          changed = true;
         }
-      });
+      }
+    }
+
+    if (changed || playlistBatchToken != null) {
+      _allStats = _allStats?.copyWith(
+        tracksChecked: updatedTracksChecked,
+        playlistBatchToken: playlistBatchToken,
+        updated: _getCurrentDate().millisecondsSinceEpoch,
+      );
+
+      await _saveLocalAllStatsToSharedPrefs();
+    }
+  });
 
   Future<void> removeTrackChecked(String trackId) => _mutate(() async {
     var updatedTracksChecked = _allStats?.tracksChecked ?? [];

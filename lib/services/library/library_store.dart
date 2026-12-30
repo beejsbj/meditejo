@@ -379,25 +379,11 @@ class LibraryStore {
   Future<bool> setOccurrencesCompleted(
     List<PlaylistOccurrence> rows, {
     required bool completed,
-    Future<void> Function()? beforeCommit,
+    Future<void> Function(String? token)? beforeCommit,
   }) async {
     if (rows.isEmpty) return true;
     await _ready();
-    return db.transaction(() async {
-      final courseId = rows.first.courseId;
-      final repeats = rows.where((row) => row.ordinal > 0).toList();
-      if (repeats.isNotEmpty &&
-          (await db.entryById(courseId))?.kind != LibraryKind.course.name) {
-        return false;
-      }
-      if (rows.length != repeats.length && beforeCommit == null) return false;
-      if (!await db.containsPlaylistRows(rows)) return false;
-      for (final row in repeats) {
-        await db.setOccurrenceCompleted(row, completed: completed);
-      }
-      await beforeCommit?.call();
-      return true;
-    });
+    return db.markPlaylistBatch(rows, completed, beforeCommit);
   }
 
   // ------------------------------------------------------- session context
