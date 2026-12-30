@@ -14,7 +14,8 @@ import 'package:timezone/timezone.dart' as tz;
 class _Reminders implements ReminderProvider {
   List<ScheduledReminder> items = [];
   final issued = <int>[];
-  int cancellations = 0;
+  final cancelled = <int>[];
+  int? failOnce;
   int schedules = 0;
   Completer<void>? entered;
   Completer<void>? resume;
@@ -23,18 +24,24 @@ class _Reminders implements ReminderProvider {
   Future<void> cancelDailyNotification() async {}
 
   @override
-  Future<void> cancelReminderSeries() async {
-    cancellations++;
-    items = [];
+  Future<void> cancelReminder(int id) async {
+    cancelled.add(id);
+    items.removeWhere((old) => old.id == id);
   }
 
   @override
   Future<void> scheduleReminder(ScheduledReminder item) async {
     issued.add(item.id);
+    if (failOnce == item.id) {
+      failOnce = null;
+      throw StateError('one failed replacement');
+    }
     if (item.id == reminderSeriesBaseId) {
       schedules++;
-      entered?.complete();
-      await resume?.future;
+      if (entered != null && !entered!.isCompleted) {
+        entered!.complete();
+        await resume?.future;
+      }
     }
     items.removeWhere((old) => old.id == item.id);
     items.add(item);
@@ -112,7 +119,7 @@ void main() {
           endMs: now.subtract(Duration(days: days)).millisecondsSinceEpoch,
           durationMs: 600000,
         );
-        expect(reminders.cancellations, 0);
+        expect(reminders.cancelled, isEmpty);
         expect(reminders.schedules, 1);
         expect(reminders.items, active);
         expect(
@@ -148,7 +155,10 @@ void main() {
             isFalse,
           );
           expect(reminders.items, isEmpty);
-          expect(reminders.cancellations, 2);
+          expect(
+            reminders.cancelled,
+            List.generate(16, (i) => reminderSeriesBaseId + i),
+          );
           expect(available, isTrue);
         } finally {
           reminders.resume!.complete();
@@ -156,10 +166,62 @@ void main() {
         await Future.wait([refresh, off]);
         await Future<void>.delayed(Duration.zero);
         expect(reminders.items, isEmpty);
-        expect(reminders.cancellations, 3);
+        expect(reminders.cancelled, [
+          ...List.generate(16, (i) => reminderSeriesBaseId + i),
+          reminderSeriesBaseId,
+        ]);
         expect(reminders.issued, [reminderSeriesBaseId]);
       },
     );
+
+    for (final disable in [false, true]) {
+      test(
+        'new time wins before and after a lost reply (disable: $disable)',
+        () async {
+          await service.enable();
+          reminders.entered = Completer<void>();
+          reminders.resume = Completer<void>();
+          final held = scheduler.rescheduleAfterSession(
+            endMs: service.clock().millisecondsSinceEpoch,
+            durationMs: 0,
+          );
+          await reminders.entered!.future;
+          try {
+            if (disable) await service.disable();
+            reminders.failOnce = reminderSeriesBaseId + 1;
+            final today = await service
+                .enableAt(const TimeOfDay(hour: 19, minute: 0))
+                .timeout(const Duration(seconds: 3));
+            expect(today, DateTime(2026, 3, 7, 19));
+            expect(reminders.items, hasLength(16));
+            expect(
+              reminders.items.map((item) => item.scheduledDate).toSet(),
+              hasLength(16),
+            );
+          } finally {
+            reminders.resume!.complete();
+          }
+          await held;
+          await scheduler.rescheduleAfterSession(
+            endMs: service.clock().millisecondsSinceEpoch - 60000,
+            durationMs: 0,
+          );
+          expect(reminders.items, hasLength(16));
+          for (final item in reminders.items) {
+            final i = item.id - reminderSeriesBaseId;
+            expect(
+              item.scheduledDate.millisecondsSinceEpoch,
+              DateTime(
+                2026,
+                3,
+                7 + (i == 15 ? 29 : i),
+                19,
+              ).millisecondsSinceEpoch,
+            );
+          }
+        },
+      );
+    }
 
     test('first enable uses the current clock time tomorrow', () async {
       expect(await service.enable(), const TimeOfDay(hour: 7, minute: 30));

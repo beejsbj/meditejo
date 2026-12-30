@@ -84,9 +84,11 @@ reminderReschedulerOverride;
 Future<void> _rescheduleReminders({
   required int endMs,
   required int durationMs,
+  int? revision,
 }) async {
   try {
     final prefs = await SharedPreferences.getInstance();
+    if (revision != null && revision != DailyRemindersService.revision) return;
     final hasSaved =
         prefs.getInt(SharedPreferenceConstants.savedHours) != null &&
         prefs.getInt(SharedPreferenceConstants.savedMinutes) != null;
@@ -234,15 +236,26 @@ Future<bool> _sessionReady(
 // Keep cancel + schedule pairs together. Never make durable completion
 // acknowledgements or the iOS timer tail depend on a notification callback.
 Future<void>? _reminderTail;
+int? _tailRevision;
 
 @visibleForTesting
 Future<void> get pendingCompletionReminders =>
     _reminderTail ?? Future<void>.value();
 
-void _scheduleLatestCompletion(StatsManager manager, String trigger) {
+void _scheduleLatestCompletion(
+  StatsManager manager,
+  String trigger,
+  int revision,
+) {
+  if (revision != DailyRemindersService.revision) return;
+  if (revision != _tailRevision) {
+    _tailRevision = revision;
+    _reminderTail = null;
+  }
   final turn = pendingCompletionReminders
       .then((_) async {
         final stats = await manager.localAllStats;
+        if (revision != DailyRemindersService.revision) return;
         final receipts = stats.completionReceipts.toSet();
         // Receipt tombstones prevent replay after deletion. Only a surviving
         // session can anchor the streak and score shown in the reminder.
@@ -273,14 +286,23 @@ void _scheduleLatestCompletion(StatsManager manager, String trigger) {
         // Deletion deliberately schedules from now. A duplicate of the
         // deleted receipt cannot replace that series with yesterday's.
         if (!survives || latest == null || duration == null) return;
-        if (latest < (stats.lastSessionDeletionMs ?? 0)) return;
+        // A wrong device date can put a deletion in the future.
+        final now = manager.currentDate.millisecondsSinceEpoch;
+        final deleted = stats.lastSessionDeletionMs ?? 0;
+        if (latest < deleted && deleted <= now) return;
         // A surviving older replay can arrive in the same batch as that
         // tombstone. Do not use it to move the anchor backwards either.
         for (final receipt in receipts) {
           final normal = _normalReceipt(receipt);
-          if (normal != null && normal.end > latest) return;
+          if (normal != null && normal.end > latest && normal.end <= now) {
+            return;
+          }
         }
-        await _rescheduleReminders(endMs: latest, durationMs: duration);
+        await _rescheduleReminders(
+          endMs: latest,
+          durationMs: duration,
+          revision: revision,
+        );
       })
       .catchError((Object error) {
         AppLogger.e('STATS', 'Could not check reminder anchor', error);
@@ -316,6 +338,7 @@ Future<bool> _handleStats(
   String completionId,
   StatsManager? statsManager,
 ) async {
+  final revision = DailyRemindersService.revision;
   final write = Completer<bool>();
   try {
     final end = payload[TypeConstants.timestampIdKey] as int;
@@ -393,7 +416,7 @@ Future<bool> _handleStats(
       );
     }
 
-    _scheduleLatestCompletion(statsManager, completionId);
+    _scheduleLatestCompletion(statsManager, completionId, revision);
 
     // Optional Health writes follow local recording and never request permission.
     await _syncHealthKit(payload).catchError((e) {

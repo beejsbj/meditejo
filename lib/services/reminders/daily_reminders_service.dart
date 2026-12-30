@@ -14,26 +14,36 @@ import 'reminder_series.dart';
 
 export 'reminder_series.dart' show anchorPreferringSavedTime;
 
-// Settings and completion refreshes write the same notification IDs.
-// Keep platform operations ordered across service instances.
-// Stop an old loop even if a rapid re-enable restores the same preference.
+// Settings and completion refreshes share 16 fixed notification IDs. A
+// platform reply can be lost. Never make a newer choice wait for that
+// reply. If it does arrive late, restore only its ID to the latest choice.
 int _generation = 0;
-Future<void>? _writes;
-Future<void> _writeReminders(Future<void> Function() action) async {
-  final previous = _writes;
-  final done = Completer<void>();
-  _writes = done.future;
-  try {
-    if (previous != null) await previous;
-    await action();
-  } finally {
-    // Do not keep a completed future (or its zone) between writes.
-    if (identical(_writes, done.future)) _writes = null;
-    done.complete();
-  }
+List<ScheduledReminder>? _desired;
+
+Future<void> _writeSlot(ReminderProvider reminders, int index) async {
+  List<ScheduledReminder>? target;
+  do {
+    target = _desired;
+    final id = reminderSeriesBaseId + index;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        if (target == null) {
+          await reminders.cancelReminder(id);
+        } else {
+          await reminders.scheduleReminder(target[index]);
+        }
+        break;
+      } catch (e, s) {
+        AppLogger.e('REMINDER', 'Failed to update reminder $id', e, s);
+        if (!identical(target, _desired)) break;
+      }
+    }
+  } while (!identical(target, _desired));
 }
 
 class DailyRemindersService {
+  static int get revision => _generation;
+
   final SharedPreferences prefs;
   final ReminderProvider reminders;
   final DateTime Function() clock;
@@ -79,9 +89,18 @@ class DailyRemindersService {
     ReminderSeries series,
     AppLocalizations? l10n,
   ) async {
-    await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
-    await _saveTime(time);
-
+    final generation = ++_generation;
+    _desired = null;
+    await Future.wait<void>([
+      prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true),
+      prefs.setInt(SharedPreferenceConstants.savedHours, time.hour),
+      prefs.setInt(SharedPreferenceConstants.savedMinutes, time.minute),
+      prefs.setInt(
+        SharedPreferenceConstants.reminderChosenAt,
+        clock().millisecondsSinceEpoch,
+      ),
+    ]);
+    if (generation != _generation) return series.onDay(1);
     final scheduler = DailyRemindersScheduler(
       prefs: prefs,
       reminders: reminders,
@@ -92,35 +111,14 @@ class DailyRemindersService {
   }
 
   Future<void> disable() async {
-    _generation++;
+    final generation = ++_generation;
+    _desired = null;
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, false);
-    Future<void> cancel() async {
-      await reminders.cancelReminderSeries();
-      await reminders.cancelDailyNotification();
-    }
-
-    if (_writes == null) return _writeReminders(cancel);
-    // Free Settings as soon as the existing notifications are cancelled.
-    // A stalled refresh can still publish dates later. Reserve its cleanup
-    // now, before any subsequent enable, without blocking the caller.
-    final immediate = cancel();
-    unawaited(
-      _writeReminders(() async {
-        try {
-          await immediate;
-        } finally {
-          await cancel();
-        }
-      }).catchError((Object e, StackTrace stack) {
-        AppLogger.e('REMINDER', 'Could not finish cancellation', e, stack);
-      }),
-    );
-    await immediate;
-  }
-
-  Future<void> _saveTime(TimeOfDay time) async {
-    await prefs.setInt(SharedPreferenceConstants.savedHours, time.hour);
-    await prefs.setInt(SharedPreferenceConstants.savedMinutes, time.minute);
+    if (generation != _generation) return;
+    await Future.wait<void>([
+      reminders.cancelDailyNotification(),
+      for (var i = 0; i <= reminderSeriesCount; i++) _writeSlot(reminders, i),
+    ]);
   }
 }
 
@@ -138,7 +136,6 @@ class DailyRemindersScheduler {
 
   Future<void> _scheduleSeries(
     ReminderSeries series, {
-    bool refresh = false,
     AppLocalizations? l10n,
   }) async {
     final generation = _generation;
@@ -204,17 +201,6 @@ class DailyRemindersScheduler {
       'Scheduling daily reminder series from anchor: ${series.onDay(1)}',
     );
 
-    await _writeReminders(
-      () => _replaceSeries(items, series, refresh, generation),
-    );
-  }
-
-  Future<void> _replaceSeries(
-    List<ScheduledReminder> items,
-    ReminderSeries series,
-    bool refresh,
-    int generation,
-  ) async {
     if (generation != _generation ||
         prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
             false ||
@@ -222,42 +208,17 @@ class DailyRemindersScheduler {
         prefs.getInt(SharedPreferenceConstants.savedMinutes) != series.minute) {
       return;
     }
-    // A completion may have been acknowledged before this runs. Replace
-    // the same 16 IDs in place so process exit cannot erase the series.
-    if (!refresh) {
-      try {
-        await reminders.cancelReminderSeries();
-      } catch (e, s) {
-        AppLogger.e(
-          'REMINDER',
-          'Error cancelling daily reminder series before rescheduling: $e',
-          s,
-        );
-      }
-    }
-    try {
-      await reminders.cancelDailyNotification();
-    } catch (e, s) {
-      AppLogger.e(
-        'REMINDER',
-        'Error cancelling daily notification before rescheduling: $e',
-        s,
-      );
-    }
-
-    // The plugin schedules one ID per call. On disable, return straight
-    // to the queued cancellation after the outstanding call settles.
-    for (final item in items) {
-      if (generation != _generation ||
+    // Replace the IDs in place. An interrupted refresh must not
+    // delete the entire previous schedule before the first write.
+    _desired = items;
+    await reminders.cancelDailyNotification();
+    for (var i = 0; i < items.length; i++) {
+      if (!identical(_desired, items) ||
           prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
               false) {
         return;
       }
-      try {
-        await reminders.scheduleReminder(item);
-      } catch (e, s) {
-        AppLogger.e('REMINDER', 'Error scheduling reminder ${item.id}: $e', s);
-      }
+      await _writeSlot(reminders, i);
     }
   }
 
@@ -266,6 +227,15 @@ class DailyRemindersScheduler {
     required int durationMs,
     AppLocalizations? l10n,
   }) async {
+    final generation = _generation;
+    // A retained receipt may predate an explicit reminder choice, even
+    // across a relaunch. Ignore an obsolete future date after clock repair.
+    final chosen = prefs.getInt(SharedPreferenceConstants.reminderChosenAt);
+    if (chosen != null &&
+        endMs < chosen &&
+        chosen <= clock().millisecondsSinceEpoch) {
+      return;
+    }
     final savedHour = prefs.getInt(SharedPreferenceConstants.savedHours);
     final savedMinute = prefs.getInt(SharedPreferenceConstants.savedMinutes);
     final series = ReminderSeries.afterSession(
@@ -278,10 +248,12 @@ class DailyRemindersScheduler {
     // Even a partially expired series can erase every near-term reminder.
     if (!series.onDay(1).isAfter(clock())) return;
     if (savedHour == null || savedMinute == null) {
-      await prefs.setInt(SharedPreferenceConstants.savedHours, series.hour);
-      await prefs.setInt(SharedPreferenceConstants.savedMinutes, series.minute);
+      await Future.wait<void>([
+        prefs.setInt(SharedPreferenceConstants.savedHours, series.hour),
+        prefs.setInt(SharedPreferenceConstants.savedMinutes, series.minute),
+      ]);
     }
-    await _scheduleSeries(series, refresh: true, l10n: l10n);
+    if (generation == _generation) await _scheduleSeries(series, l10n: l10n);
   }
 
   (String, String) _copyForDay(

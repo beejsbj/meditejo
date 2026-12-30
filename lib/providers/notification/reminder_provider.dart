@@ -80,52 +80,9 @@ class ReminderProvider {
     );
   }
 
-  Future<void> cancelReminderSeries() async {
+  Future<void> cancelReminder(int id) async {
     await _initFuture;
-    try {
-      var cancelledCount = 0;
-      for (var i = 0; i < reminderSeriesCount; i++) {
-        try {
-          await _flutterLocalNotificationsPlugin.cancel(
-            id: reminderSeriesBaseId + i,
-          );
-          cancelledCount++;
-        } catch (e, s) {
-          AppLogger.e(
-            'REMINDER',
-            'Error cancelling daily reminder ${reminderSeriesBaseId + i}: $e',
-            s,
-          );
-        }
-      }
-      try {
-        await _flutterLocalNotificationsPlugin.cancel(
-          id: reminderSeriesBaseId + 15,
-        );
-        cancelledCount++;
-      } catch (e, s) {
-        AppLogger.e(
-          'REMINDER',
-          'Error cancelling day 30 reminder ${reminderSeriesBaseId + 15}: $e',
-          s,
-        );
-      }
-      AppLogger.d(
-        'REMINDER',
-        'Cancelled $cancelledCount daily reminders (including day 30)',
-      );
-    } catch (e, s) {
-      AppLogger.e('REMINDER', 'Error cancelling daily reminder series: $e', s);
-    }
-    try {
-      await clearBadge();
-    } catch (e, s) {
-      AppLogger.e(
-        'REMINDER',
-        'Error clearing badge after cancelling daily reminders: $e',
-        s,
-      );
-    }
+    await _flutterLocalNotificationsPlugin.cancel(id: id);
   }
 
   Future<List<PendingNotificationRequest>> getPendingNotifications() async {

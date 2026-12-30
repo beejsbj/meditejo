@@ -7,6 +7,8 @@ import 'package:medito/constants/types/type_constants.dart';
 import 'package:medito/models/local_all_stats.dart';
 import 'package:medito/models/local_audio_completed.dart';
 import 'package:medito/services/reminders/reminder_series.dart';
+import 'package:medito/services/reminders/daily_reminders_service.dart';
+import 'package:medito/providers/notification/reminder_provider.dart';
 import 'package:medito/utils/stats_manager.dart';
 import 'package:medito/utils/stats_updater.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -511,6 +513,71 @@ void main() {
     },
   );
 
+  test(
+    'a clock repair frees fresh reminders after a future deletion',
+    () async {
+      await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+      final anchors = <int>[];
+      reminderReschedulerOverride =
+          ({required int endMs, required int durationMs}) async {
+            anchors.add(endMs);
+          };
+      addTearDown(() => reminderReschedulerOverride = null);
+      final future = DateTime(2027, 10, 15, 12);
+      manager.setCurrentDateForTesting(future);
+      expect(
+        await handleStats(payload(end: future.millisecondsSinceEpoch)),
+        isTrue,
+      );
+      await pendingCompletionReminders;
+      await manager.removeAudioCompleted(
+        (await manager.localAllStats).audioCompleted!.single,
+      );
+      await restart();
+      anchors.clear();
+      expect(await handleStats(payload()), isTrue);
+      await pendingCompletionReminders;
+      expect(anchors, [now.millisecondsSinceEpoch]);
+    },
+  );
+
+  test('two queued completions cannot survive a reminder toggle', () async {
+    await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    var calls = 0;
+    reminderReschedulerOverride =
+        ({required int endMs, required int durationMs}) async {
+          if (++calls == 1) entered.complete();
+          await release.future;
+        };
+    addTearDown(() => reminderReschedulerOverride = null);
+    try {
+      expect(await handleStats(payload(id: 'a')), isTrue);
+      await entered.future;
+      expect(await handleStats(payload(id: 'b')), isTrue);
+      final service = DailyRemindersService(
+        prefs: prefs,
+        reminders: _Schedule(),
+        clock: () => now,
+      );
+      await service.disable();
+      await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+    } finally {
+      release.complete();
+    }
+    await pendingCompletionReminders;
+    expect(calls, 1);
+    expect(
+      await handleStats(
+        payload(id: 'c', end: now.millisecondsSinceEpoch + 300000),
+      ),
+      isTrue,
+    );
+    await pendingCompletionReminders;
+    expect(calls, 2);
+  });
+
   test('a deleted replay cannot bring tomorrow’s 20:00 forward', () async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
     final yesterday = now.subtract(const Duration(days: 1));
@@ -1014,4 +1081,11 @@ void main() {
     await restart();
     expect((await manager.localAllStats).totalTracksCompleted, 0);
   });
+}
+
+class _Schedule extends Fake implements ReminderProvider {
+  @override
+  Future<void> cancelDailyNotification() async {}
+  @override
+  Future<void> cancelReminder(int id) async {}
 }

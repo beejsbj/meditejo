@@ -5,6 +5,7 @@ class SharedPreferenceConstants {
   static const String bgSoundCatalog = 'bgSoundCatalog';
   static const String downloads = 'downloads';
   static const String currentPlayingTrack = 'currentPlayingTrack';
+  static const String reminderChosenAt = 'reminder_chosen_at_ms';
   static const String savedHours = 'savedHours';
   static const String savedMinutes = 'savedMinutes';
   static const String lastSelectedGuideName = 'lastSelectedGuideName';
