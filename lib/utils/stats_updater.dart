@@ -17,6 +17,8 @@ import 'completed_tracks_storage.dart';
 import 'health_kit_manager.dart';
 import 'stats_manager.dart';
 import '../models/local_audio_completed.dart';
+import '../models/timer/timer_session.dart';
+import 'audio_completion_tracker.dart';
 import 'logger.dart';
 import 'pending_end_screen.dart';
 import '../services/home_widget_service.dart';
@@ -165,7 +167,7 @@ Future<bool> _sessionReady(
   StatsManager manager,
 ) async {
   Future<bool>? pending;
-  final overlapping = <Future<bool>>[];
+  final overlapping = <({Future<bool> done, int started})>[];
   int? latest;
   final end = repeat[TypeConstants.timestampIdKey] as int;
   for (final entry in _sessionWrites.entries) {
@@ -177,14 +179,29 @@ Future<bool> _sessionReady(
     // replay restores its raw time. A prior loop may have lengthened the
     // row, so the original timestamp cannot be inferred from its length.
     if (session.end > end) {
-      if (entry.value.started <= end) overlapping.add(entry.value.done);
+      if (entry.value.started <= end) overlapping.add(entry.value);
     } else if (latest == null || session.end > latest) {
       latest = session.end;
       pending = entry.value.done;
     }
   }
-  for (final repair in overlapping) {
-    if (!await repair) return false;
+  if (overlapping.isNotEmpty) {
+    final stats = await manager.localAllStats;
+    for (final repair in overlapping) {
+      // Only a backdated legacy row could take this earlier repeat.
+      final needsRepair =
+          stats.audioCompleted?.any(
+            (row) =>
+                row.id == repeat[TypeConstants.trackIdKey] &&
+                row.timestamp == repair.started &&
+                row.creditTimeMs == null &&
+                !stats.completionReceipts.contains(
+                  jsonEncode(['completion', row.id, row.timestamp]),
+                ),
+          ) ??
+          false;
+      if (needsRepair && !await repair.done) return false;
+    }
   }
   if (pending == null) return true;
   // An older failed write must not block a later successful play.
@@ -263,10 +280,20 @@ Future<bool> _handleStats(
   try {
     final end = payload[TypeConstants.timestampIdKey] as int;
     final length = payload[TypeConstants.durationIdKey] as int;
-    final elapsed = _elapsedOf(payload);
+    final actual = _elapsedOf(payload);
+    // Match StatsManager's normalized history key. Only a timer has a
+    // minimum duration. A fast recording can take less than its length.
+    final elapsed =
+        actual < length && isTimerSessionId(payload[TypeConstants.trackIdKey])
+        ? length
+        : actual;
+    final shifted = AudioCompletionTracker.checkTrackCrossedMidnight(
+      endTimestamp: end,
+      duration: elapsed,
+    );
     _sessionWrites[completionId] = (
       done: write.future,
-      started: end - (elapsed > length ? elapsed : length),
+      started: shifted ? end - elapsed : end,
     );
     statsManager ??= StatsManager();
     await statsManager.initialize();

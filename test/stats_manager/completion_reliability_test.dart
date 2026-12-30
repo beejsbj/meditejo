@@ -174,6 +174,40 @@ void main() {
     },
   );
 
+  for (final gap in [300000, 400000]) {
+    test(
+      'failed later 2x play cannot hold an earlier repeat ($gap ms)',
+      () async {
+        final end = DateTime(2026, 10, 14, 23, 58).millisecondsSinceEpoch;
+        expect(await handleStats(payload(end: end - 600000)), isTrue);
+        final later = {
+          ...payload(end: end + gap),
+          TypeConstants.realDurationIdKey: 300000,
+        };
+        store.onWrite = (key, value, persist) async {
+          if (key == 'flutter.$statsKey') return false;
+          return persist();
+        };
+        expect(await handleStats(later), isFalse);
+        store.onWrite = null;
+        expect(
+          await handleRepeatPlaythrough(
+            payload(end: end),
+            retainedUntilAcknowledged: true,
+          ),
+          isTrue,
+        );
+        expect(
+          (await manager.localAllStats).audioCompleted!.single.durationMs,
+          1200000,
+        );
+        expect(await handleStats(later), isTrue);
+        await restart();
+        expect((await manager.localAllStats).audioCompleted, hasLength(2));
+      },
+    );
+  }
+
   for (final reversed in [false, true]) {
     test(
       'two first plays can have the same history time (reversed: $reversed)',
@@ -426,6 +460,48 @@ void main() {
     expect(stats.totalTimeListened, 1200000);
     expect(stats.completionReceipts, legacy.completionReceipts);
   });
+
+  for (final hour in [0, 12]) {
+    test(
+      'original replay corrects the anchor after a second loop at $hour:05',
+      () async {
+        final end = DateTime(2026, 10, 15, hour, 5).millisecondsSinceEpoch;
+        final legacy = LocalAllStats.empty().copyWith(
+          totalTracksCompleted: 1,
+          totalTimeListened: 1200000,
+          audioCompleted: [
+            LocalAudioCompleted(
+              id: 'new',
+              timestamp: hour == 0 ? end - 600000 : end,
+              durationMs: 1200000,
+            ),
+          ],
+          completionReceipts: [
+            jsonEncode(['completion', 'new', end]),
+            jsonEncode(['repeat', 'new', end + 600000]),
+          ],
+        );
+        await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
+        expect(
+          await handleRepeatPlaythrough(
+            payload(end: end + 1200000),
+            retainedUntilAcknowledged: true,
+          ),
+          isTrue,
+        );
+        await restart();
+        expect(await handleStats(payload(end: end)), isTrue);
+        await restart();
+        final stats = await manager.localAllStats;
+        final row = stats.audioCompleted!.single;
+        expect(row.creditTimeMs ?? row.timestamp, end);
+        expect(row.initialElapsedMs, 600000);
+        expect(row.durationMs, 1800000);
+        expect(stats.totalTimeListened, 1800000);
+        expect(stats.completionReceipts, hasLength(3));
+      },
+    );
+  }
 
   test('older receipt and cold duplicate cannot rewind reminders', () async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);

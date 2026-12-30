@@ -217,8 +217,8 @@ class DailyRemindersScheduler {
       savedMinute: savedMinute,
     );
     // Replaying a deleted completion can leave only very old history.
-    // Do not replace an active notification series with expired dates.
-    if (!series.onDay(30).isAfter(clock())) return;
+    // Even a partially expired series can erase every near-term reminder.
+    if (!series.onDay(1).isAfter(clock())) return;
     if (savedHour == null || savedMinute == null) {
       await prefs.setInt(SharedPreferenceConstants.savedHours, series.hour);
       await prefs.setInt(SharedPreferenceConstants.savedMinutes, series.minute);

@@ -238,9 +238,11 @@ class StatsManager {
             entry.id == audioCompleted.id &&
             entry.timestamp == audioCompleted.timestamp &&
             entry.creditTimeMs == null &&
-            entry.initialElapsedMs == null &&
+            // A repeat delivered first can only snapshot the previous
+            // aggregate. The matching normal payload has the exact length.
+            (replay || entry.initialElapsedMs == null) &&
             (replay && audioCompleted.creditTimeMs == null
-                ? entry.realOrDurationMs != elapsed
+                ? (entry.initialElapsedMs ?? entry.realOrDurationMs) != elapsed
                 : !receipts.contains(
                     jsonEncode(['completion', entry.id, entry.timestamp]),
                   )),

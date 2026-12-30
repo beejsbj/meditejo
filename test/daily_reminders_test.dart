@@ -86,25 +86,28 @@ void main() {
       expect(service.getSavedTime(), TimeOfDay(hour: hour, minute: minute));
     }
 
-    test(
-      'a deleted completion replay cannot cancel every future date',
-      () async {
-        final now = service.clock();
+    test('a deleted completion replay keeps all 16 future dates', () async {
+      final now = service.clock();
+      await scheduler.rescheduleAfterSession(
+        endMs: now.millisecondsSinceEpoch,
+        durationMs: 0,
+      );
+      final active = [...reminders.items];
+      expect(active, hasLength(16));
+      expect(active.first.scheduledDate.isAfter(now), isTrue);
+      for (final days in [2, 20, 60]) {
         await scheduler.rescheduleAfterSession(
-          endMs: now.millisecondsSinceEpoch,
-          durationMs: 0,
-        );
-        final active = [...reminders.items];
-        expect(active, hasLength(16));
-        expect(active.first.scheduledDate.isAfter(now), isTrue);
-        await scheduler.rescheduleAfterSession(
-          endMs: now.subtract(const Duration(days: 60)).millisecondsSinceEpoch,
+          endMs: now.subtract(Duration(days: days)).millisecondsSinceEpoch,
           durationMs: 600000,
         );
         expect(reminders.cancellations, 1);
         expect(reminders.items, active);
-      },
-    );
+        expect(
+          reminders.items.where((e) => e.scheduledDate.isAfter(now)),
+          hasLength(16),
+        );
+      }
+    });
 
     test('first enable uses the current clock time tomorrow', () async {
       expect(await service.enable(), const TimeOfDay(hour: 7, minute: 30));
