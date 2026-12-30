@@ -145,6 +145,52 @@ void main() {
     },
   );
 
+  test(
+    'a settled failed first write keeps the retained repeat pending',
+    () async {
+      final end = now.millisecondsSinceEpoch;
+      expect(await handleStats(payload(end: end - 86400000)), isTrue);
+      store.onWrite = (key, value, persist) async {
+        if (key == 'flutter.$statsKey') return false;
+        return persist();
+      };
+      expect(await handleStats(payload()), isFalse);
+      store.onWrite = null;
+      final repeat = payload(end: end + 600000);
+      Future<bool> replay() =>
+          handleRepeatPlaythrough(repeat, retainedUntilAcknowledged: true);
+      expect(await replay(), isFalse);
+      expect(await handleStats(payload()), isTrue);
+      expect(await replay(), isTrue);
+      expect(await replay(), isTrue);
+      await restart();
+      final stats = await manager.localAllStats;
+      expect(stats.totalTimeListened, 1800000);
+      expect(
+        stats.audioCompleted!.singleWhere((e) => e.timestamp == end).durationMs,
+        1200000,
+      );
+    },
+  );
+
+  for (final reversed in [false, true]) {
+    test(
+      'two first plays can have the same history time (reversed: $reversed)',
+      () async {
+        final midnight = DateTime(2026, 10, 15).millisecondsSinceEpoch;
+        final ends = [midnight - 300000, midnight + 300000];
+        for (final end in reversed ? ends.reversed : ends) {
+          expect(await handleStats(payload(end: end)), isTrue);
+        }
+        await restart();
+        final stats = await manager.localAllStats;
+        expect(stats.totalTimeListened, 1200000);
+        expect(stats.audioCompleted, hasLength(2));
+        expect(stats.completionReceipts, hasLength(2));
+      },
+    );
+  }
+
   for (final retained in [false, true]) {
     test(
       'first write fails while a repeat arrives (retained: $retained)',

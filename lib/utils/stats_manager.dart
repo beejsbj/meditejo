@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:medito/constants/strings/shared_preference_constants.dart';
@@ -232,7 +233,11 @@ class StatsManager {
       final alreadyRecorded = (_allStats!.audioCompleted ?? []).any(
         (entry) =>
             entry.id == audioCompleted.id &&
-            entry.timestamp == audioCompleted.timestamp,
+            entry.timestamp == audioCompleted.timestamp &&
+            entry.creditTimeMs == null &&
+            !_allStats!.completionReceipts.contains(
+              jsonEncode(['completion', entry.id, entry.timestamp]),
+            ),
       );
       _allStats = _allStats!.copyWith(
         completionReceipts: [..._allStats!.completionReceipts, completionId],

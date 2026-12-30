@@ -131,8 +131,7 @@ Future<void> _rescheduleReminders({
   }
 }
 
-// Only in-flight work lives in memory. Durable receipts in LocalAllStats are
-// the authority after completion, failure, or an engine restart.
+// Join duplicate callbacks until all side effects have settled.
 final Map<String, Future<bool>> _inFlightCompletions = {};
 
 String _completionId(String kind, Map<String, dynamic> payload) => jsonEncode([
@@ -154,13 +153,21 @@ String _completionId(String kind, Map<String, dynamic> payload) => jsonEncode([
   return null;
 }
 
+// A retained repeat depends on its first stats write, not on reminder or
+// Health callbacks. Keep a failed result until native replay retries that
+// exact normal receipt. After restart Android resends normal receipts first.
+final _sessionWrites = <String, Future<bool>>{};
+
 // Native replay dispatches ordinary sessions before their repeats, but
 // platform messages do not wait for a slow course lookup or stats write.
-Future<bool>? _pendingSession(Map<String, dynamic> repeat) {
+Future<bool> _sessionReady(
+  Map<String, dynamic> repeat,
+  StatsManager manager,
+) async {
   Future<bool>? pending;
   int? latest;
   final end = repeat[TypeConstants.timestampIdKey] as int;
-  for (final entry in _inFlightCompletions.entries) {
+  for (final entry in _sessionWrites.entries) {
     final session = _normalReceipt(entry.key);
     if (session != null &&
         session.track == repeat[TypeConstants.trackIdKey] &&
@@ -168,6 +175,18 @@ Future<bool>? _pendingSession(Map<String, dynamic> repeat) {
         (latest == null || session.end > latest)) {
       latest = session.end;
       pending = entry.value;
+    }
+  }
+  if (pending == null) return true;
+  // An older failed write must not block a later successful play.
+  final stats = await manager.localAllStats;
+  for (final id in stats.completionReceipts.reversed) {
+    final saved = _normalReceipt(id);
+    if (saved != null &&
+        saved.track == repeat[TypeConstants.trackIdKey] &&
+        saved.end <= end &&
+        saved.end > latest!) {
+      return true;
     }
   }
   return pending;
@@ -219,6 +238,8 @@ Future<bool> _handleStats(
   String completionId,
   StatsManager? statsManager,
 ) async {
+  final write = Completer<bool>();
+  _sessionWrites[completionId] = write.future;
   try {
     statsManager ??= StatsManager();
     await statsManager.initialize();
@@ -240,6 +261,8 @@ Future<bool> _handleStats(
       courseId: label.courseId,
       courseTitle: label.courseTitle,
     );
+    write.complete(true);
+    _sessionWrites.remove(completionId);
     AppLogger.d(
       'STATS',
       'Stats updated successfully for track ${newAudioCompleted.id}',
@@ -285,6 +308,7 @@ Future<bool> _handleStats(
 
     return true;
   } catch (e) {
+    if (!write.isCompleted) write.complete(false);
     AppLogger.e('STATS', 'Failed to update stats', e);
     return false;
   }
@@ -304,8 +328,14 @@ Future<bool> handleRepeatPlaythrough(
     // Only Android retains this repeat when the normal write fails.
     // A fire-and-forget caller must still record its listening credit.
     if (retainedUntilAcknowledged) {
-      final session = _pendingSession(payload);
-      if (session != null && !await session) return false;
+      try {
+        if (!await _sessionReady(payload, statsManager ?? StatsManager())) {
+          return false;
+        }
+      } catch (e) {
+        AppLogger.e('STATS', 'Could not check first play', e);
+        return false;
+      }
     }
     return _handleRepeatPlaythrough(payload, id, statsManager);
   });
