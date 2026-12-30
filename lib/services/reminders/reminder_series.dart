@@ -12,6 +12,10 @@ class ReminderSeries {
 
   ReminderSeries._(this._wallTime, [this._first]);
 
+  factory ReminderSeries.tomorrow(DateTime now) => ReminderSeries._(
+    DateTime.utc(now.year, now.month, now.day + 1, now.hour, now.minute),
+  );
+
   factory ReminderSeries.next(DateTime now, int hour, int minute) {
     final today = DateTime(now.year, now.month, now.day, hour, minute);
     final wall = DateTime.utc(now.year, now.month, now.day, hour, minute);
@@ -49,7 +53,11 @@ class ReminderSeries {
       start.month,
       start.day + 1,
       start.hour,
-      start.minute - 10,
+      // Only an unsaved time uses the fallback. Subtracting first can
+      // move a saved reminder back to today for a 00:05 start.
+      savedHour == null || savedMinute == null
+          ? start.minute - 10
+          : start.minute,
       start.second,
       start.millisecond,
     );

@@ -37,19 +37,30 @@ class DailyRemindersService {
   /// ever saved does it fall back to "same time tomorrow". Returns the hour
   /// used.
   Future<TimeOfDay> enable({AppLocalizations? l10n}) async {
-    final time = getSavedTime() ?? TimeOfDay.fromDateTime(clock());
-    await enableAt(time, l10n: l10n);
+    final saved = getSavedTime();
+    final now = clock();
+    final time = saved ?? TimeOfDay.fromDateTime(now);
+    final series = saved == null
+        ? ReminderSeries.tomorrow(now)
+        : ReminderSeries.next(now, saved.hour, saved.minute);
+    await _enable(time, series, l10n);
     return time;
   }
 
   /// Turn reminders on at a time the user chose (Settings bottom sheet /
   /// end-screen card), instead of the silent "same time tomorrow" default of
   /// [enable]. The series is anchored to the next occurrence of [time].
-  Future<DateTime> enableAt(TimeOfDay time, {AppLocalizations? l10n}) async {
+  Future<DateTime> enableAt(TimeOfDay time, {AppLocalizations? l10n}) =>
+      _enable(time, ReminderSeries.next(clock(), time.hour, time.minute), l10n);
+
+  Future<DateTime> _enable(
+    TimeOfDay time,
+    ReminderSeries series,
+    AppLocalizations? l10n,
+  ) async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
     await _saveTime(time);
 
-    final series = ReminderSeries.next(clock(), time.hour, time.minute);
     final scheduler = DailyRemindersScheduler(
       prefs: prefs,
       reminders: reminders,

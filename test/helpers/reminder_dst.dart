@@ -47,6 +47,15 @@ void main() {
     }
   }
 
+  final saved = ReminderSeries.afterSession(
+    endMs: DateTime(2026, 3, 8, 0, 25).millisecondsSinceEpoch,
+    durationMs: const Duration(minutes: 20).inMilliseconds,
+    savedHour: 0,
+    savedMinute: 15,
+  );
+  assert(saved.onDay(1) == DateTime(2026, 3, 9, 0, 15));
+  assert(saved.onDay(30) == DateTime(2026, 4, 7, 0, 15));
+
   // 01:30 occurs twice. Start at the earliest copy still ahead, including
   // when the current clock reads 01:55 but will turn back in five minutes.
   DateTime utc(int hour, int minute) => DateTime.utc(2026, 11, 1, hour, minute);
@@ -56,6 +65,10 @@ void main() {
     assert(series.onDay(2) == DateTime(2026, 11, 2, 1, 30));
     assert(series.onDay(30) == DateTime(2026, 11, 30, 1, 30));
   }
+  final firstCopy = utc(5, 30).toLocal();
+  assert(
+    ReminderSeries.tomorrow(firstCopy).onDay(1) == DateTime(2026, 11, 2, 1, 30),
+  );
   final late = ReminderSeries.next(utc(6, 45).toLocal(), 1, 30);
   assert(late.onDay(1) == DateTime(2026, 11, 2, 1, 30));
 
