@@ -152,8 +152,9 @@ void main() {
         final started = Completer<void>();
         final release = Completer<void>();
         store.onWrite = (key, value, persist) async {
-          if (key != 'flutter.$statsKey' || started.isCompleted)
+          if (key != 'flutter.$statsKey' || started.isCompleted) {
             return persist();
+          }
           started.complete();
           await release.future;
           return false;
