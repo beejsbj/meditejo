@@ -337,6 +337,9 @@ void main() {
         'Livestream Mon-Fri 9 EST',
         'Live Monday 9amPDT',
         'Live Sat 11 UTC',
+        'Streams Sundays 7pmJST',
+        'Live Monday 9 JST',
+        'Live Weekdays 9amNZST',
       ]) {
         expect(
           withoutSchedule('Morning sit | $end'),
@@ -359,6 +362,10 @@ void main() {
         'Insight Retreat - Live Week 1',
         'Insight Retreat - Live Week 2',
         'Retreat | Live Monday 3',
+        'Retreat - Live Week 1 AM',
+        'Retreat - Live Week 2 AM',
+        'Retreat - Live Week 27 AM',
+        'Retreat - Live Monday 3 AMA',
         'Retreat - Live Week 1 AMA',
         'Retreat - Live Week 2 AMA',
         'Study - Stream Weekends 12',

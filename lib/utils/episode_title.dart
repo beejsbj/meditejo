@@ -23,10 +23,11 @@ String withoutSchedule(String title) {
 final _schedule = RegExp(
   r'\s*(?:[-–—|｜:·•]\s*)?\b(?:live\s*-?\s*stream(?:ed|ing|s)?|live|streams?)'
   r'\s+(?:on\s+|every\s+)?'
-  r'(?:mon|tue|wed|thu|fri|sat|sun|week)[a-z]*\.?'
+  r'(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*|week(?:day|end)s?)\.?'
   r'(?:\s*(?:[-–/&,]|to|and)\s*(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?)*'
-  r'\s*(?:(?:at\s+|@\s*)|(?=\d{1,2}(?:[:.]\d{2}|\s*[ap]\.?m\.?(?=\s|$)'
-  r'|\s*(?:[ap]\.?m\.?\s*)?(?:[ecmp][sd]?t|gmt|utc|bst|ces?t|ist|ae[ds]t)\s*$)))'
+  r'\s*(?:at\s+|@\s*|(?=\d{1,2}[:.]\d{2})'
+  r'|(?=(?:0?[1-9]|1[0-2])\s*[ap]\.?m\.?(?:\s*[a-z]{2,4})?\s*$)'
+  r'|(?=\d{1,2}\s*(?:[ecmp][sd]?t|gmt|utc|bst|ces?t|ees?t|[ijk]st|ae[ds]t|nz[sd]t)\s*$))'
   r'\d{1,2}(?:[:.]\d{2})?\s*(?:[ap]\.?m\.?)?'
   r'(?:\s*[a-z]{2,4})?\s*$',
   caseSensitive: false,

@@ -1120,7 +1120,7 @@ class YoutubeSource
     final group =
         (parent == null ? null : await library.groupOf(parent)) ??
         await library.groupOf(id) ??
-        youtubeGroup(video.title);
+        youtubeGroup(withoutSchedule(video.title));
     final url = 'https://www.youtube.com/watch?v=$videoId';
     return Track(
       id: id,
@@ -1288,7 +1288,7 @@ class YoutubeSource
           title: withoutSchedule(row.title),
           subtitle: row.uploader,
           coverUrl: row.thumbnail,
-          group: youtubeGroup(row.title),
+          group: youtubeGroup(withoutSchedule(row.title)),
           itemCount: items.length,
           durationMs: items.fold<int>(
             0,
@@ -1307,7 +1307,7 @@ class YoutubeSource
           title: withoutSchedule(row.title),
           subtitle: row.uploader,
           coverUrl: row.thumbnail,
-          group: youtubeGroup(row.title),
+          group: youtubeGroup(withoutSchedule(row.title)),
           durationMs: row.durationSeconds > 0 ? row.durationSeconds * 1000 : 0,
         ),
       );
