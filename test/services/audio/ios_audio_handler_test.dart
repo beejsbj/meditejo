@@ -709,19 +709,62 @@ void main() {
     );
   });
 
+  test('Resume rejects the requested position echoed by Darwin', () async {
+    final calls = _mockSwift({'recordingPosition': 350});
+    final player = _Streams().player();
+    final handler = _NativeHandler(player);
+    const path = '/documents/file.mp3';
+    const target = Duration(seconds: 754);
+    when(() => player.setFilePath(path, tag: any(named: 'tag'))).thenAnswer((
+      call,
+    ) async {
+      (call.namedArguments[#tag] as IosRecordingSource).id = 'voice';
+      return const Duration(hours: 1);
+    });
+    when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
+    when(() => player.seek(target)).thenAnswer((_) async {});
+    when(() => player.position).thenReturn(target);
+    await handler.setUrl(
+      path,
+      _guided.copyWith(startPositionMs: 754000),
+      pigeon.Track(
+        id: _guided.trackId,
+        fileId: _guided.fileId,
+        title: _guided.title,
+        description: '',
+        imageUrl: '',
+      ),
+    );
+    await expectLater(handler.seek(target), throwsStateError);
+    expect(calls.single.method, 'recordingPosition');
+    expect(calls.single.arguments, {'sourceId': 'voice'});
+    when(() => player.position).thenReturn(const Duration(milliseconds: 350));
+    await handler.play();
+    verifyNever(() => player.play());
+  });
+
   for (final countdown in [0, 5]) {
     for (final delivery in [
       'early',
       'late',
       'stop',
       'short',
+      'cancelled',
+      'cancelledStop',
+      'during',
+      'cancelledDuring',
       'rejected',
       'stale',
     ]) {
       test('Restart, ${countdown}s countdown, $delivery receipt', () async {
         final start = {'sourceId': 'voice', 'positionMs': 350};
+        final cancelled = delivery.startsWith('cancelled');
+        final during = delivery.toLowerCase().endsWith('during');
+        final reading = Completer<int>();
+        final actual = cancelled ? 350 : 17510;
         _mockSwift({
           'begin': countdown * 1000,
+          'recordingPosition': during ? reading.future : actual,
           if (delivery != 'rejected')
             'stop': delivery == 'stale' ? {...start, 'sourceId': 'old'} : start,
         });
@@ -763,17 +806,36 @@ void main() {
         }
         if (delivery == 'early') await _fromSwift('recordingStarted', start);
         if (delivery != 'short') {
-          await handler.seek(seek);
           when(() => player.position).thenReturn(seek);
+          final seeking = handler.seek(seek);
+          if (during) {
+            await _settle();
+            await player.pause();
+            await _fromSwift('recordingStarted', start);
+            expect(starts, isEmpty);
+            reading.complete(actual);
+          }
+          await seeking;
+          if (cancelled) {
+            when(
+              () => player.position,
+            ).thenReturn(const Duration(milliseconds: 510));
+          }
           await player.pause();
         }
-        if (delivery == 'late') await _fromSwift('recordingStarted', start);
+        if (delivery == 'late' || delivery == 'cancelled') {
+          await _fromSwift('recordingStarted', start);
+        }
         if (delivery == 'stop') expect(starts, isEmpty);
         await handler.stop();
         await _fromSwift('recordingStarted', start);
         expect(starts, switch (delivery) {
-          'early' || 'short' => [350],
-          'late' || 'stop' => [17500],
+          'early' ||
+          'short' ||
+          'cancelled' ||
+          'cancelledStop' ||
+          'cancelledDuring' => [350],
+          'late' || 'stop' || 'during' => [17510],
           _ => <int>[],
         });
       });

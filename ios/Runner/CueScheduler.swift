@@ -935,6 +935,28 @@ final class CueChannel {
     private var recordingStart: AnyCancellable?
     private var recordingReceipt: RecordingStartReceipt?
 
+    // A paused Resume has no rate change. A time jump identifies the
+    // just_audio item even then. Keep only weak references and read the
+    // actual playhead *after* seek returns, on the same timeline as the
+    // plugin (relative to the seekable range for streams).
+    private var recordingJumps: AnyCancellable?
+    private let recordingItems = NSMapTable<NSString, IndexedPlayerItem>.strongToWeakObjects()
+
+    private func remember(_ item: IndexedPlayerItem) {
+        guard let source = item.audioSource, let id = source.sourceId,
+              source.playerItem === item else { return }
+        recordingItems.setObject(item, forKey: id as NSString)
+    }
+
+    private func recordingPosition(_ id: String) -> Int? {
+        guard let item = recordingItems.object(forKey: id as NSString),
+              let source = item.audioSource, source.sourceId == id,
+              source.playerItem === item, item.status == .readyToPlay else { return nil }
+        let seconds = source.position.seconds
+        guard seconds.isFinite, seconds >= 0 else { return nil }
+        return Int(seconds * 1000)
+    }
+
     // A rate change identifies the player, but it can still be buffering.
     // Observe its current and subsequent states, checking the exact loaded
     // item again after any wait. The ambient player has its own source ID.
@@ -948,7 +970,7 @@ final class CueChannel {
             .compactMap { $0.object as? AVPlayer }
             .filter { ($0.currentItem as? IndexedPlayerItem)?.audioSource?.sourceId == sourceId }
             .map { player in
-                player.publisher(for: \.timeControlStatus).compactMap { status -> Int? in
+                player.publisher(for: \.timeControlStatus).compactMap { status -> IndexedPlayerItem? in
                     guard status == .playing,
                           let item = player.currentItem as? IndexedPlayerItem,
                           item.audioSource?.sourceId == sourceId else { return nil }
@@ -956,13 +978,14 @@ final class CueChannel {
                     guard seconds.isFinite else { return nil }
                     let position = Int(seconds * 1000)
                     receipt.observe(position)
-                    return position
+                    return item
                 }
             }
             .switchToLatest()
             .first()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
+            .sink { [weak self] item in
+                self?.remember(item)
                 self?.channel.invokeMethod("recordingStarted", arguments: receipt.sample)
             }
     }
@@ -1030,6 +1053,10 @@ final class CueChannel {
 
     init(messenger: FlutterBinaryMessenger) {
         channel = FlutterMethodChannel(name: CueChannel.name, binaryMessenger: messenger)
+        recordingJumps = NotificationCenter.default.publisher(for: AVPlayerItem.timeJumpedNotification)
+            .compactMap { $0.object as? IndexedPlayerItem }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] item in self?.remember(item) }
         scheduler.onCountdownFinished = { [weak self] in
             self?.channel.invokeMethod("countdownFinished", arguments: nil)
         }
@@ -1048,6 +1075,17 @@ final class CueChannel {
     private func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
         let args = call.arguments as? [String: Any] ?? [:]
         switch call.method {
+        case "recordingPosition":
+            guard let id = args["sourceId"] as? String else { result(nil); return }
+            if let position = recordingPosition(id) {
+                result(position)
+            } else {
+                // Notification delivery may trail the seek reply. Give it
+                // one bounded chance, then report missing evidence as nil.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    result(self?.recordingPosition(id))
+                }
+            }
         case "configure":
             // A Customize edit after the session ended changes nothing now: it
             // must not cut the autoplay interlude or its hold short.

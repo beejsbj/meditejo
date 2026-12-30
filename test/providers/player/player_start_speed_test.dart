@@ -13,9 +13,13 @@ import 'package:medito/providers/player/ios_audio_handler.dart';
 import 'package:medito/providers/player/playback_speed_provider.dart';
 import 'package:medito/providers/player/player_provider.dart';
 import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
+import 'package:medito/services/library/library_store.dart';
+import 'package:medito/services/library/playback_position_tracker.dart';
 import 'package:medito/src/audio_pigeon.g.dart' as pigeon;
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../helpers/library_fixtures.dart';
 
 class _Player extends Mock implements AudioPlayer {}
 
@@ -278,6 +282,62 @@ void main() {
     expect(c.read(playerProvider)!.restart, isTrue);
     expect(player.positionSession, isNull);
     expect(engine.order, isEmpty);
+  });
+
+  test('a first recording sample can reach Dart after Close', () async {
+    final c = await container({});
+    final player = c.read(playerProvider.notifier);
+    final db = memoryLibraryDb();
+    addTearDown(db.close);
+    final store = LibraryStore(db);
+    final tracker = PlaybackPositionTracker(store, parentsOf: (_) async => []);
+    final restart = _talk.copyWith(restart: true);
+    await store.savePosition(_talk.trackId, 754000, _talk.duration);
+
+    Future<void> sample(int id, int ms, {bool recording = true}) =>
+        player.trackPosition(
+          tracker,
+          c
+              .read(audioStateProvider)
+              .copyWith(
+                track: pigeon.Track(
+                  id: _talk.trackId,
+                  fileId: _talk.fileId,
+                  title: _talk.title,
+                  description: '',
+                  imageUrl: '',
+                  playbackId: id,
+                ),
+                position: ms,
+                duration: _talk.duration,
+                isPlaying: true,
+                isRecordingPlaying: recording,
+              ),
+        );
+    Future<int?> position() async =>
+        (await store.resumePoint(_talk.trackId))?.positionMs;
+
+    await player.play(restart);
+    final old = player.positionSession!;
+    await tracker.onStop(old);
+    player.stop();
+    await sample(old.id, 0, recording: false);
+    expect(await position(), 754000);
+    player.prepareRestart(restart);
+    await sample(old.id, 350);
+    expect(await position(), 754000);
+
+    await player.play(restart);
+    final current = player.positionSession!;
+    await tracker.onStop(current);
+    player.stop();
+    await sample(old.id, 350);
+    expect(await position(), 754000);
+    await sample(current.id, 350);
+    expect(await position(), isNull);
+    await sample(current.id, 17500);
+    expect(await position(), isNull);
+    expect(player.positionSession, isNull);
   });
 
   test(

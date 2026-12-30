@@ -1,11 +1,14 @@
 import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/services/audio/native_cue_controller.dart';
+
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' show max;
+
 import 'package:flutter/foundation.dart' show protected, visibleForTesting;
+
 import '../../services/audio/ios_recording_source.dart';
 import '../../services/audio/ios_session_bells.dart';
+
 import 'package:medito/models/models.dart' show PlaybackRequest;
 import 'package:medito/providers/background_sounds/background_sounds_notifier.dart';
 import 'package:audio_service/audio_service.dart';
@@ -358,6 +361,11 @@ class IosAudioHandler extends BaseAudioHandler {
   bool _voiceRequested = false;
   bool _resumePending = false;
   int? _seekBeforeStart;
+  int _seekSequence = 0;
+  bool _verifyingSeek = false;
+  Map<Object?, Object?>? _pendingStart;
+  bool _checkProgress = false;
+  final _landings = StreamController<Duration>.broadcast();
   void Function(Track track, int positionMs)? _onRestart;
 
   // Either the notification or the stop reply may arrive first. Only a
@@ -370,15 +378,16 @@ class IosAudioHandler extends BaseAudioHandler {
         _startedRecording != null) {
       return;
     }
+    // A pause and the first receipt can both beat the native seek reply.
+    // Hold that receipt until we know the landing, or Stop retires the seek.
+    if (_verifyingSeek) {
+      _pendingStart ??= start;
+      return;
+    }
     final track = trackState;
     _startedRecording = track;
-    final seek = _seekBeforeStart;
-    // A successful seek and pause can already be newer than the receipt.
-    // A stale zero from the transport must not replace either one.
-    final position = seek == null
-        ? start['positionMs'] as int
-        : max(seek, _player.position.inMilliseconds);
-    _onRestart?.call(track, position);
+    // Only a matching native playhead may replace a historical start.
+    _onRestart?.call(track, _seekBeforeStart ?? start['positionMs'] as int);
   }
 
   Track get trackState => _trackStateSubject.value;
@@ -447,7 +456,15 @@ class IosAudioHandler extends BaseAudioHandler {
           (state) => (state: state, owner: _trackStateSubject.valueOrNull),
         ),
         _trackStateStream,
-        _player.positionStream,
+        Rx.merge([
+          _player.positionStream
+              .where((_) => !_verifyingSeek)
+              .asyncMap<Duration?>(
+                (tick) => _checkProgress ? _correctedTick(tick) : tick,
+              )
+              .whereNotNull(),
+          _landings.stream,
+        ]),
         _player.bufferedPositionStream,
         _player.durationStream,
         _sessionCompleted.stream,
@@ -616,20 +633,75 @@ class IosAudioHandler extends BaseAudioHandler {
     await storeTrackCompletion(prefs, payload);
   }
 
+  Future<int?> _recordingPosition() async {
+    final id = _sourceId;
+    if (id == null) return null;
+    return NativeCueController.channel.invokeMethod<int>('recordingPosition', {
+      'sourceId': id,
+    });
+  }
+
+  // Darwin can continue to echo a cancelled target until the next native
+  // transport update. During that interval only publish the actual item.
+  Future<Duration?> _correctedTick(Duration tick) async {
+    final generation = _cueGeneration;
+    final sequence = _seekSequence;
+    final actual = await _recordingPosition();
+    if (generation != _cueGeneration ||
+        sequence != _seekSequence ||
+        actual == null) {
+      return null;
+    }
+    final position = Duration(milliseconds: actual);
+    if ((tick - position).abs() <= const Duration(seconds: 1)) {
+      _checkProgress = false;
+    }
+    return position;
+  }
+
   @override
   Future<void> seek(Duration position) async {
+    if (!_resumePending && (!_voiceRequested || _onRestart == null)) {
+      return _player.seek(position);
+    }
     final generation = _cueGeneration;
-    await _player.seek(position);
-    if (generation != _cueGeneration) return;
-    // just_audio's Darwin bridge also completes a cancelled seek normally.
-    // Fail visibly if the paused player stayed at the opening.
-    if (_resumePending &&
-        (_player.position - position).abs() > const Duration(seconds: 1)) {
-      throw StateError('iOS could not seek to the saved position');
+    final sequence = ++_seekSequence;
+    // just_audio publishes the target before seeking. Its Darwin bridge
+    // discards AVPlayer's finished flag and can echo that target on failure.
+    _verifyingSeek = true;
+    _checkProgress = true;
+    try {
+      await _player.seek(position);
+      if (generation != _cueGeneration) return;
+      final actual = await _recordingPosition();
+      if (generation != _cueGeneration) return;
+      if (sequence != _seekSequence) {
+        if (_resumePending) throw StateError('iOS Resume seek was replaced');
+        return;
+      }
+      final landed =
+          actual != null && (actual - position.inMilliseconds).abs() <= 1000;
+      if (_resumePending && !landed) {
+        throw StateError('iOS could not seek to the saved position');
+      }
+      _checkProgress = !landed;
+      if (actual == null) return;
+      if (_voiceRequested && _startedRecording == null && landed) {
+        _seekBeforeStart = actual;
+      }
+      _landings.add(Duration(milliseconds: actual));
+    } finally {
+      if (generation == _cueGeneration && sequence == _seekSequence) {
+        _finishRecordingSeek();
+      }
     }
-    if (_voiceRequested && _startedRecording == null) {
-      _seekBeforeStart = position.inMilliseconds;
-    }
+  }
+
+  void _finishRecordingSeek() {
+    _verifyingSeek = false;
+    final start = _pendingStart;
+    _pendingStart = null;
+    if (start != null) _recordingStarted(start);
   }
 
   @override
@@ -713,6 +785,7 @@ class IosAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> stop() async {
+    _finishRecordingSeek();
     _cancelPauseDeactivationTimer();
     _nativeTailRelease?.cancel();
     final stopCues = _nativeCues;
@@ -1003,6 +1076,9 @@ class IosAudioHandler extends BaseAudioHandler {
     _startedRecording = null;
     _voiceRequested = false;
     _seekBeforeStart = null;
+    _pendingStart = null;
+    _verifyingSeek = false;
+    _checkProgress = false;
     _onRestart = null;
     _trackStateSubject.add(trackData);
   }

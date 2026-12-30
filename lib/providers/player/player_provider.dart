@@ -347,6 +347,43 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     }
   }
 
+  // Android can send its first recording sample before Stop but Dart may
+  // receive it afterwards. Accept that evidence once without reviving live
+  // progress. Preparing or playing a replacement revokes this permission.
+  Future<void> trackPosition(
+    PlaybackPositionTracker tracker,
+    pigeon.PlaybackState sample,
+  ) {
+    final active = positionSession;
+    final session = active ?? _closingRestart;
+    final track = sample.track;
+    if (active == null) {
+      if (session == null ||
+          !session.restart ||
+          session.id != track.playbackId ||
+          session.trackId != track.id ||
+          session.fileId != track.fileId ||
+          !sample.isPlaying ||
+          sample.isRecordingPlaying != true ||
+          sample.isCompleted) {
+        return Future.value();
+      }
+      _closingRestart = null;
+    }
+    return tracker.onState(
+      session: session,
+      playbackId: track.playbackId,
+      isRecordingPlaying: sample.isRecordingPlaying == true,
+      trackId: track.id,
+      fileId: track.fileId,
+      positionMs: sample.position,
+      durationMs: sample.duration,
+      isPlaying: sample.isPlaying,
+      isCompleted: sample.isCompleted,
+      historicalStart: active == null,
+    );
+  }
+
   // Queue the native sample immediately. By delivery the current transport
   // can already be paused or buffering, or this attempt can have retired.
   void _recordRestart(pigeon.Track track, int positionMs) {
