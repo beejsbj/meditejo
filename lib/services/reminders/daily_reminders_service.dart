@@ -95,7 +95,11 @@ Future<void> _writeSeries(
   final writes = Future.wait<void>([
     reminders.cancelDailyNotification(),
     for (final i in pending)
-      _writeSlot(reminders, i, incomplete).whenComplete(() => pending.remove(i)),
+      _writeSlot(
+        reminders,
+        i,
+        incomplete,
+      ).whenComplete(() => pending.remove(i)),
   ]);
   try {
     await writes.timeout(const Duration(seconds: 2));

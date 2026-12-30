@@ -274,7 +274,8 @@ Future<void> _scheduleLatestCompletion(
   final prefs = await SharedPreferences.getInstance();
   if (revision != DailyRemindersService.revision) return;
   const marker = SharedPreferenceConstants.reminderRefreshPending;
-  final enabled = prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ??
+  final enabled =
+      prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ??
       (prefs.getInt(SharedPreferenceConstants.savedHours) != null &&
           prefs.getInt(SharedPreferenceConstants.savedMinutes) != null);
   if (!enabled) return;
