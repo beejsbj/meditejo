@@ -58,12 +58,66 @@ void main() {
     late LibraryDatabase db;
     late LibraryStore store;
 
+    Future<void> refresh(String ids) async {
+      await db
+          .into(db.youtubePlaylists)
+          .insertOnConflictUpdate(
+            YoutubePlaylistsCompanion.insert(
+              playlistId: 'one',
+              title: 'Playlist',
+              uploader: '',
+              thumbnail: '',
+              videoIds: ids,
+              lastCheckedAt: DateTime.utc(2026),
+            ),
+          );
+    }
+
     setUp(() async {
       db = LibraryDatabase(NativeDatabase.memory());
+      await refresh('["a","b","a"]');
       store = LibraryStore(db);
       await store.add(_course(_one));
       await store.add(_course(_two));
     });
+    test('a stale detail page cannot reserve a future third row', () async {
+      Future<String> capture() =>
+          db.capturePlaylistTarget(_repeat, kind: 'talks');
+      await refresh('["a","b"]');
+      final stale = await capture();
+      expect(PlaylistReceipt.creditTrack(stale), _a);
+      expect(PlaylistReceipt.decode(stale), isNull);
+      final first = await db.capturePlaylistTarget((
+        courseId: _one,
+        trackId: _a,
+        ordinal: 0,
+      ), kind: 'talks');
+      expect(PlaylistReceipt.decode(first)!.row.ordinal, 0);
+      await refresh('["other","a","b","a"]');
+      expect(PlaylistReceipt.decode(await capture())!.row, _repeat);
+      expect(await db.completedOccurrences(_one), isEmpty);
+      await refresh('broken');
+      expect(PlaylistReceipt.creditTrack(await capture()), _a);
+      await db.delete(db.youtubePlaylists).go();
+      expect(PlaylistReceipt.creditTrack(await capture()), _a);
+    });
+
+    test(
+      'a removed row stays unchecked across receipt retry and refresh',
+      () async {
+        final target = await db.capturePlaylistTarget(_repeat, kind: 'talks');
+        final owner = PlaylistReceipt.decode(target)!.owner!;
+        await refresh('["a","b"]');
+        await db.applyOccurrenceReceipt(_repeat, owner, 'old');
+        expect(await db.completedOccurrences(_one), isEmpty);
+        await refresh('["a","b","a"]');
+        await db.applyOccurrenceReceipt(_repeat, owner, 'old');
+        expect(await db.completedOccurrences(_one), isEmpty);
+        await db.applyOccurrenceReceipt(_repeat, owner, 'fresh');
+        expect(await db.completedOccurrences(_one), {_repeat});
+      },
+    );
+
     test(
       'late completion has no effect on a new copy after remove and add',
       () async {

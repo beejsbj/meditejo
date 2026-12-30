@@ -232,17 +232,12 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
           course,
           scope.courseId,
         )) {
-      final ordinal = request.occurrenceOrdinal;
-      final owner = await ref
-          .read(libraryStoreProvider)
-          .db
-          .playlistOwner(course);
+      target = await ref.read(libraryStoreProvider).db.capturePlaylistTarget((
+        courseId: course,
+        trackId: request.trackId,
+        ordinal: request.occurrenceOrdinal,
+      ), kind: scope.kind.name);
       if (generation != _generation) return;
-      target = PlaylistReceipt(
-        (courseId: course, trackId: request.trackId, ordinal: ordinal),
-        owner,
-        kind: scope.kind.name,
-      ).encode();
     } else if (request.occurrenceOrdinal > 0 &&
         request.trackId.startsWith('yt-video-')) {
       target = PlaylistReceipt.creditOnly(request.trackId);

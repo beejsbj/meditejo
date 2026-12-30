@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:medito/services/library/playlist_occurrence.dart';
@@ -819,6 +821,39 @@ class LibraryDatabase extends _$LibraryDatabase {
     return owner;
   });
 
+  /// Use the persisted source order, even if TrackView or the cue scope
+  /// still sees the old playlist. A/B has the same parent for A as A/B/A.
+  Future<bool> _containsRepeat(PlaylistOccurrence key) async {
+    final playlist = await youtubePlaylist(
+      key.courseId.substring('yt-playlist-'.length),
+    );
+    if (playlist == null) return false;
+    final video = key.trackId.substring('yt-video-'.length);
+    try {
+      final ids = jsonDecode(playlist.videoIds);
+      if (ids is! List) return false;
+      var ordinal = 0;
+      for (final id in ids) {
+        if (id == video && ordinal++ == key.ordinal) return true;
+      }
+    } on FormatException {
+      // A damaged cache cannot establish ownership of a repeat.
+      return false;
+    }
+    return false;
+  }
+
+  Future<String> capturePlaylistTarget(
+    PlaylistOccurrence key, {
+    required String kind,
+  }) => transaction(() async {
+    if (key.ordinal > 0 && !await _containsRepeat(key)) {
+      return PlaylistReceipt.creditOnly(key.trackId);
+    }
+    final owner = await playlistOwner(key.courseId);
+    return PlaylistReceipt(key, owner, kind: kind).encode();
+  });
+
   /// Called after the durable stats write, even on a stats replay. If this
   /// transaction fails the sender retains the receipt for another attempt.
   Future<void> applyOccurrenceReceipt(
@@ -835,7 +870,11 @@ class LibraryDatabase extends _$LibraryDatabase {
             ))
             .getSingleOrNull();
     if (previous != null) return;
-    await setOccurrenceCompleted(key, completed: true);
+    // A refresh may have removed just this copy during playback. Consume
+    // the receipt even then, so a replay cannot tick a later addition.
+    if (await _containsRepeat(key)) {
+      await setOccurrenceCompleted(key, completed: true);
+    }
     await into(occurrenceReceipts).insert(
       OccurrenceReceiptsCompanion.insert(
         courseId: key.courseId,

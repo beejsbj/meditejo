@@ -73,6 +73,18 @@ void main() {
       await library.add(
         LibraryDraft(sourceId: course, kind: LibraryKind.course, title: course),
       );
+      await db
+          .into(db.youtubePlaylists)
+          .insertOnConflictUpdate(
+            YoutubePlaylistsCompanion.insert(
+              playlistId: 'one',
+              title: 'Playlist',
+              uploader: '',
+              thumbnail: '',
+              videoIds: '["a","b","a"]',
+              lastCheckedAt: DateTime.utc(2026),
+            ),
+          );
       final owner = (await db.playlistOwner(course))!;
       final delayed = payload(
         id: PlaylistReceipt(repeat, owner, kind: 'talks').encode(),
