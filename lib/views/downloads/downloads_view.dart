@@ -317,8 +317,9 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
       onClosed: () {
         // Another message can dismiss the bar before the entrance animation
         // completes. With no chance to Undo, restore the row instead.
-        if (!mounted || _pendingDelete != pending || pending.timer != null)
+        if (!mounted || _pendingDelete != pending || pending.timer != null) {
           return;
+        }
         setState(() => _pendingDelete = null);
         _reportSaveError();
       },
