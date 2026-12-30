@@ -297,10 +297,8 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
           },
           playAudio: () =>
               _api.playAudio(pigeon.AudioData(url: url, track: trackData)),
-          resumeReady: request.duration <= 0
-              ? () async =>
-                    (await NativeCueController.state())['resumeReady'] == true
-              : null,
+          resumeReady: () async =>
+              (await NativeCueController.state())['resumeReady'] == true,
           resume: request.startPositionMs > 0
               ? () => _api.seekToPosition(request.startPositionMs)
               : null,

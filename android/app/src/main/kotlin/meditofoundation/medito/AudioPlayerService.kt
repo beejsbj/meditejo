@@ -1439,8 +1439,8 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         if (!launch.canResume(position, startPending)) return
         // No transport or samples until we can place the bookmark. An
         // unavailable stream must leave the saved position for Retry.
-        check((cues.config?.durationMs ?: 0L) > 0L || resumeReady()) {
-            "Recording duration unavailable for Resume"
+        check(resumeReady()) {
+            "Recording is not ready for Resume"
         }
         seekSession(position)
         if (!launch.canAccept(SystemClock.elapsedRealtime(), startDeadlineMs)) {
@@ -1793,8 +1793,11 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     private fun resumeReady(): Boolean =
-        ::primaryPlayer.isInitialized && primaryPlayer.playbackState == Player.STATE_READY &&
-            primaryPlayer.duration > 0L && primaryPlayer.isCurrentMediaItemSeekable
+        ::primaryPlayer.isInitialized && launch.resumeReady(
+            primaryPlayer.playbackState == Player.STATE_READY,
+            primaryPlayer.duration,
+            primaryPlayer.isCurrentMediaItemSeekable,
+        )
 
     fun cueState(): Map<String, Any?> = if (::cues.isInitialized) {
         cues.state() + mapOf(

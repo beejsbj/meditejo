@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -7,6 +9,7 @@ import 'package:medito/l10n/app_localizations.dart';
 import 'package:medito/widgets/medito_icon.dart';
 
 import '../../../../models/player/repeat_mode.dart' as medito_repeat;
+import '../../../../providers/player/audio_state_provider.dart';
 import '../../../../providers/player/repeat_state_provider.dart';
 import 'play_pause_button_widget.dart';
 import 'repeat_mode_sheet.dart';
@@ -158,11 +161,14 @@ class _RepeatButton extends ConsumerWidget {
       ),
     };
 
-    // Always full white: the icon opens a sheet, so dimming it for "off"
-    // read as disabled. An active mode gets the same rounded highlight as the
-    // speed and download buttons in the action bar.
+    // Rebuilding the prepared queue before Resume accepts its initial
+    // seek would change the meaning of the saved position. Android sends
+    // the first track sample only after that gate opens.
+    final starting =
+        Platform.isAndroid &&
+        ref.watch(audioStateProvider.select((s) => s.track.id.isEmpty));
     return IconButton(
-      onPressed: () => showRepeatModeSheet(context),
+      onPressed: starting ? null : () => showRepeatModeSheet(context),
       tooltip: tooltip,
       style: IconButton.styleFrom(
         backgroundColor: repeatMode == medito_repeat.RepeatMode.none
@@ -170,7 +176,11 @@ class _RepeatButton extends ConsumerWidget {
             : ColorConstants.graphite.withAlpha(200),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
       ),
-      icon: MeditoIcon(assetName: iconAsset, size: 32, color: Colors.white),
+      icon: MeditoIcon(
+        assetName: iconAsset,
+        size: 32,
+        color: starting ? Colors.white38 : Colors.white,
+      ),
     );
   }
 }

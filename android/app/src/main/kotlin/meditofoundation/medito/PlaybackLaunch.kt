@@ -36,6 +36,11 @@ internal class PlaybackLaunch {
         if (configuring != null && onReady == null) resumeMs = positionMs.coerceAtLeast(0L)
     }
 
+    // Only the current player's length can map a bookmark to the
+    // recording or its tail. A catalog estimate cannot authorize a seek.
+    fun resumeReady(ready: Boolean, durationMs: Long, seekable: Boolean) =
+        registered && onReady != null && resumeMs > 0L && ready && durationMs > 0L && seekable
+
     fun canResume(positionMs: Long, pending: Boolean) =
         !pending && onReady != null && resumeMs > 0L && resumeMs == positionMs
 

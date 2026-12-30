@@ -108,6 +108,21 @@ class PlaybackLaunchTest {
         assertFalse(launch.shouldExpire(owner, false))
     }
 
+    @Test fun resumeRequiresAReadySeekableRecordingWithAKnownLength() {
+        val launch = PlaybackLaunch()
+        launch.register()
+        launch.expectResume(180_000L)
+        launch.beginPlayback { fail("unplaced bookmark") }
+        launch.playerReady(false)
+        assertFalse(launch.resumeReady(false, 300_000L, true))
+        assertFalse(launch.resumeReady(true, 300_000L, false))
+        assertFalse(launch.resumeReady(true, 0L, true))
+        assertFalse(launch.canUseQueue(false))
+        assertTrue(launch.resumeReady(true, 300_000L, true))
+        launch.abort()
+        assertFalse(launch.resumeReady(true, 300_000L, true))
+    }
+
     @Test fun missingSeekExpiresAndCannotReleaseTheNextCountdown() {
         val launch = PlaybackLaunch()
         launch.register()

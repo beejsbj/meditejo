@@ -113,14 +113,24 @@ internal class SessionPlayer(player: Player, private val session: Session) : For
         else super.setPlayWhenReady(playWhenReady)
     }
 
-    override fun seekTo(positionMs: Long) { if (extended) session.seekTo(positionMs) else super.seekTo(positionMs) }
+    override fun seekTo(positionMs: Long) {
+        if (!session.canControl()) return
+        if (extended) session.seekTo(positionMs) else super.seekTo(positionMs)
+    }
 
     override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        if (!session.canControl()) return
         if (extended && mediaItemIndex == currentMediaItemIndex) session.seekTo(positionMs)
         else super.seekTo(mediaItemIndex, positionMs)
     }
 
-    override fun seekBack() { if (extended) session.seekBy(-seekBackIncrement) else super.seekBack() }
+    override fun seekBack() {
+        if (!session.canControl()) return
+        if (extended) session.seekBy(-seekBackIncrement) else super.seekBack()
+    }
 
-    override fun seekForward() { if (extended) session.seekBy(seekForwardIncrement) else super.seekForward() }
+    override fun seekForward() {
+        if (!session.canControl()) return
+        if (extended) session.seekBy(seekForwardIncrement) else super.seekForward()
+    }
 }

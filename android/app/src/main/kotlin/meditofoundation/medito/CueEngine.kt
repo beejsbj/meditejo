@@ -445,12 +445,6 @@ internal class CueEngine(
         if (!extendsTimeline) return false
         if (phase != Phase.PLAYING && phase != Phase.HOLD && phase != Phase.EXTENSION && phase != Phase.COUNTDOWN) return false
         val media = mediaDurationMs()
-        // Feeds may omit duration. Wait for the prepared source before
-        // deciding whether this bookmark belongs to the voice or silence.
-        if (media <= 0 && beforeReady) {
-            pendingSilenceMs = positionMs
-            return true
-        }
         if (media <= 0) return false
         val running = isSessionRunning()
         val speed = primary.playbackParameters.speed.toDouble()

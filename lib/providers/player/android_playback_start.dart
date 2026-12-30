@@ -3,7 +3,8 @@ import 'dart:async';
 import 'package:medito/exceptions/app_error.dart';
 
 /// One Android start, from requesting the service to accepting playback.
-/// Source resolution, buffering and the user's countdown have their own clocks.
+/// Resume needs the prepared player's length and seekability. Other
+/// buffering, source resolution and the countdown have their own clocks.
 class AndroidPlaybackStart {
   static const budget = Duration(seconds: 10);
   static const _pollInterval = Duration(milliseconds: 250);
@@ -65,8 +66,8 @@ class AndroidPlaybackStart {
         }
       }
       if (resume == null) return;
-      // A missing recording length cannot distinguish a voice bookmark
-      // from a hold or the tail. Use the same deadline for that metadata.
+      // A catalog estimate can put a voice bookmark in the tail, and
+      // even an accurate length says nothing about seekability.
       while (active && resumeReady != null) {
         if (await resumeReady()) break;
         if (!active) return;
