@@ -9,6 +9,7 @@ import 'package:medito/services/content/catalogue_source.dart';
 import 'package:medito/services/dhammatalks/dhammatalks_ids.dart';
 import 'package:medito/services/dhammatalks/dhammatalks_source.dart';
 import 'package:medito/services/dharma_seed/dharma_seed_source.dart';
+import 'package:medito/services/library/feed_identity.dart';
 import 'package:medito/services/library/feed_parser.dart';
 import 'package:medito/services/library/import_defaults.dart';
 import 'package:medito/services/library/import_http.dart';
@@ -87,7 +88,8 @@ class ImportService {
             : ytSingleCourseId(preview.youtubeVideo!.videoId);
       case ImportOrigin.feed:
         if (kind == LibraryKind.single && picked != null) {
-          return libEpisodeId(preview.feedUrl!, picked);
+          return preview.episodeIds[picked] ??
+              libEpisodeId(preview.feedUrl!, picked);
         }
         return preview.entryId;
       case ImportOrigin.catalogue:
@@ -386,15 +388,17 @@ class ImportService {
 
   Future<ImportPreview> _feedPreview(String body, FetchResult response) async {
     final ParsedFeed feed;
+    final Map<String, String> ids;
+    final feedUrl = response.finalUri.removeFragment().toString();
     try {
       feed = parseFeed(body, base: response.finalUri);
+      ids = await preservedEpisodeIds(lib.db, feedUrl, feed, response, body);
     } on FeedFormatException catch (e) {
       throw ImportFailure(ImportFailureReason.brokenFeed, e.message);
     }
     if (feed.episodes.isEmpty) {
       throw ImportFailure(ImportFailureReason.noEpisodes, feed.title);
     }
-    final feedUrl = response.finalUri.removeFragment().toString();
     final courseId = libCourseIdFor(feedUrl);
     final host = response.finalUri.host.replaceFirst(RegExp(r'^www\.'), '');
     final siteHost = Uri.tryParse(feed.siteUrl)?.host ?? '';
@@ -433,6 +437,7 @@ class ImportService {
       alreadyInLibrary: await library.contains(courseId),
       skippedItems: feed.skippedItems,
       feed: feed,
+      episodeIds: ids,
       feedUrl: feedUrl,
       etag: response.etag,
       lastModified: response.lastModified,
@@ -668,6 +673,7 @@ class ImportService {
       courseId: preview.entryId,
       feedUrl: preview.feedUrl!,
       feed: preview.feed!,
+      episodeIds: preview.episodeIds,
       episodeOrder: choice.episodeOrder,
       etag: preview.etag,
       lastModified: preview.lastModified,
@@ -707,6 +713,7 @@ class ImportService {
     );
     final id = await lib.storeEpisode(
       episode,
+      preservedId: preview.episodeIds[picked.guid],
       feedUrl: preview.feedUrl!,
       licenseName: feed.licenseName,
       licenseUrl: feed.licenseUrl,

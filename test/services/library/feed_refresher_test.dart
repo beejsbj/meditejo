@@ -1,7 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:medito/services/library/feed_parser.dart';
 import 'package:medito/services/library/feed_refresher.dart';
+import 'package:medito/services/library/import_service.dart';
+import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/library/import_models.dart';
 import 'package:medito/services/library/import_http.dart';
 import 'package:medito/services/library/library_models.dart';
@@ -60,6 +65,72 @@ void main() {
     );
   });
   tearDown(() => h.dispose());
+
+  test(
+    'two refreshes keep a legacy ID and fix the text, even after a UTF-8 switch',
+    () async {
+      final course = (await h.store.entries()).single.sourceId;
+      const oldGuid = 'caf�-1';
+      const url = 'https://cdn.example.org/cafe.mp3';
+      final id = await h.lib.storeEpisode(
+        const ParsedEpisode(
+          guid: oldGuid,
+          title: 'caf�',
+          audioUrl: url,
+          ordinal: 3,
+        ),
+        feedUrl: feedUrl,
+        courseId: course,
+      );
+      const xml =
+          '<?xml version="1.0" encoding="ISO-8859-1"?>'
+          '<rss><channel><title>Sits</title><item><title>Café</title>'
+          '<guid>café-1</guid><enclosure type="audio/mpeg" url="$url"/>'
+          '</item></channel></rss>';
+      for (final utf in [false, false, true]) {
+        final response = utf
+            ? xmlResponse(xml.replaceFirst('ISO-8859-1', 'UTF-8'))
+            : http.Response.bytes(
+                latin1.encode(xml),
+                200,
+                headers: {'content-type': 'application/rss+xml'},
+              );
+        respond = (_) => response;
+        final report = await refresher.refreshAll(force: true);
+        expect(report.failed, 0);
+        expect(report.newEpisodes, 0);
+        final rows = await h.db.tracksOfCourse(course);
+        expect(rows, hasLength(4));
+        final row = rows.singleWhere((r) => r.audioUrl == url);
+        expect(row.id, id);
+        expect(row.title, 'Café');
+        expect(row.guid, 'café-1');
+        expect(row.ordinal, 3);
+        h.web.routes[feedUrl] = response;
+        final preview = await h.service.resolve(feedUrl);
+        expect(ImportService.selectedId(preview, LibraryKind.single), id);
+      }
+    },
+  );
+
+  test('a new Latin-1 episode starts with its correct ID', () async {
+    const text =
+        '<?xml version="1.0" encoding="ISO-8859-1"?>'
+        '<rss><channel><title>Sits</title><item><title>Café</title>'
+        '<guid>café-1</guid><enclosure type="audio/mpeg" url="https://cdn.example.org/new.mp3"/>'
+        '</item></channel></rss>';
+    respond = (_) => http.Response.bytes(
+      latin1.encode(text),
+      200,
+      headers: {'content-type': 'application/rss+xml'},
+    );
+    expect((await refresher.refreshAll(force: true)).newEpisodes, 1);
+    expect(
+      (await h.db.trackById(libEpisodeId(feedUrl, 'café-1')))?.title,
+      'Café',
+    );
+    expect(await h.db.trackById(libEpisodeId(feedUrl, 'caf�-1')), isNull);
+  });
 
   test('a conditional request, and a 304 changes nothing', () async {
     respond = (_) => http.Response('', 304, headers: {'etag': '"v1"'});

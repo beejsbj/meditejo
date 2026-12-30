@@ -8,6 +8,7 @@ import 'package:medito/models/explore/track_search_model.dart';
 import 'package:medito/models/pack/pack_model.dart';
 import 'package:medito/models/track/track.dart';
 import 'package:medito/services/content/content_source.dart';
+import 'package:medito/services/library/feed_identity.dart';
 import 'package:medito/services/library/feed_parser.dart';
 import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/library/library_database.dart';
@@ -362,6 +363,7 @@ class LibSource
     required String courseId,
     required String feedUrl,
     required ParsedFeed feed,
+    Map<String, String> episodeIds = const {},
     bool explicitImport = false,
     String episodeOrder = 'oldest',
     String? etag,
@@ -392,20 +394,18 @@ class LibSource
       ),
     );
     final known = await db.trackIdsOfCourse(courseId);
-    var added = 0;
+    final current = <String, int>{};
     for (final episode in feed.episodes) {
-      final id = libEpisodeId(feedUrl, episode.guid);
-      if (!known.contains(id)) added++;
-      await storeEpisode(
+      final id = await storeEpisode(
         episode,
         feedUrl: feedUrl,
         courseId: courseId,
+        preservedId: episodeIds[episode.guid],
         now: stamp,
       );
+      current[id] = episode.ordinal;
     }
-    await _renumber(courseId, {
-      for (final e in feed.episodes) libEpisodeId(feedUrl, e.guid): e.ordinal,
-    });
+    await _renumber(courseId, current);
     // A feed keeps its ID across deletion and reimport. Wait for all its
     // sessions before clearing a cached "unavailable" result.
     // A failed import can already have written the course row. The next
@@ -413,7 +413,7 @@ class LibSource
     if (explicitImport || existing == null) {
       onCourseAvailabilityChanged?.call(courseId);
     }
-    return added;
+    return current.keys.where((id) => !known.contains(id)).length;
   }
 
   /// Oldest-first ranks 0..N-1 over the whole course. Episodes the feed no
@@ -442,14 +442,16 @@ class LibSource
   Future<String> storeEpisode(
     ParsedEpisode episode, {
     required String feedUrl,
+    String? preservedId,
     String? courseId,
     String? licenseName,
     String? licenseUrl,
     DateTime? now,
   }) async {
-    final id = libEpisodeId(feedUrl, episode.guid);
+    final canonical = libEpisodeId(feedUrl, episode.guid);
+    final id = preservedId ?? canonical;
     final existing = await db.trackById(id);
-    await db.upsertTrack(
+    Future<void> writeEpisode() => db.upsertTrack(
       LibTracksCompanion.insert(
         id: id,
         courseId: Value(courseId ?? existing?.courseId),
@@ -473,6 +475,28 @@ class LibSource
         createdAt: existing?.createdAt ?? now ?? DateTime.now(),
       ),
     );
+    if (preservedId == null) {
+      await writeEpisode();
+    } else {
+      await db.transaction(() async {
+        // Keep only opaque ID pairs, including when the publisher subsequently
+        // switches to UTF-8. Never rewrite a pin, download or history row.
+        final key = '${episodeAliasPrefix(feedUrl)}$canonical';
+        final alias = await db.metaValue(key);
+        if (alias != id) {
+          final live = await db.trackById(id);
+          if (alias != null ||
+              live == null ||
+              live.audioUrl != episode.audioUrl ||
+              libEpisodeId(feedUrl, live.guid) != id ||
+              await db.trackById(canonical) != null) {
+            throw const FeedFormatException('Episode changed since preview');
+          }
+          await db.setMeta(key, id);
+        }
+        await writeEpisode();
+      });
+    }
     return id;
   }
 

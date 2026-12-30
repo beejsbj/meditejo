@@ -158,6 +158,7 @@ class ImportPreview {
     this.youtubePlaylistId,
     this.feed,
     this.feedUrl,
+    this.episodeIds = const {},
     this.etag,
     this.lastModified,
     this.audioUrl,
@@ -211,6 +212,7 @@ class ImportPreview {
   final String? youtubePlaylistId;
   final ParsedFeed? feed;
   final String? feedUrl;
+  final Map<String, String> episodeIds;
   final String? etag;
   final String? lastModified;
   final String? audioUrl;

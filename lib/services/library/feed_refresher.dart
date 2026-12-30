@@ -1,4 +1,5 @@
 import 'package:drift/drift.dart';
+import 'package:medito/services/library/feed_identity.dart';
 import 'package:medito/services/library/feed_parser.dart';
 import 'package:medito/services/library/import_http.dart';
 import 'package:medito/services/library/lib_source.dart';
@@ -108,7 +109,8 @@ class FeedRefresher {
       return 0;
     }
     if (!result.ok) throw StateError('HTTP ${result.status}');
-    final feed = parseFeed(result.text, base: result.finalUri);
+    final body = result.text;
+    final feed = parseFeed(body, base: result.finalUri);
     if (feed.episodes.isEmpty) {
       throw StateError('The feed has no audio episodes');
     }
@@ -120,6 +122,13 @@ class FeedRefresher {
         courseId: course.id,
         feedUrl: course.feedUrl,
         feed: feed,
+        episodeIds: await preservedEpisodeIds(
+          db,
+          course.feedUrl,
+          feed,
+          result,
+          body,
+        ),
         etag: result.etag,
         lastModified: result.lastModified,
         now: _clock(),
