@@ -227,22 +227,30 @@ class StatsManager {
     }
 
     if (completionId != null) {
-      if (_allStats!.completionReceipts.contains(completionId)) return;
-      // Upgrade a replay from before receipts existed without counting it
-      // twice. Match the attributed history timestamp, including midnight.
+      final receipts = _allStats!.completionReceipts;
+      final replay = receipts.contains(completionId);
+      // Upgraded histories can include repeats in the displayed duration.
+      // A replay gives us the original elapsed time even when that history
+      // already has a receipt. Never recreate a deleted row.
       final history = _allStats!.audioCompleted ?? <LocalAudioCompleted>[];
       final legacy = history.indexWhere(
         (entry) =>
             entry.id == audioCompleted.id &&
             entry.timestamp == audioCompleted.timestamp &&
             entry.creditTimeMs == null &&
-            !_allStats!.completionReceipts.contains(
-              jsonEncode(['completion', entry.id, entry.timestamp]),
-            ),
+            entry.initialElapsedMs == null &&
+            (replay && audioCompleted.creditTimeMs == null
+                ? entry.realOrDurationMs != elapsed
+                : !receipts.contains(
+                    jsonEncode(['completion', entry.id, entry.timestamp]),
+                  )),
       );
-      _allStats = _allStats!.copyWith(
-        completionReceipts: [..._allStats!.completionReceipts, completionId],
-      );
+      if (replay && legacy < 0) return;
+      if (!replay) {
+        _allStats = _allStats!.copyWith(
+          completionReceipts: [...receipts, completionId],
+        );
+      }
       if (legacy >= 0) {
         // Preserve the replay's reminder anchor alongside the receipt.
         // A legacy row with unknown minutes must still display as unknown.

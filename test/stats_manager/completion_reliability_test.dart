@@ -335,6 +335,42 @@ void main() {
     },
   );
 
+  test('legacy repeat minutes do not move the replay reminder', () async {
+    final end = DateTime(2026, 10, 15, 0, 5).millisecondsSinceEpoch;
+    final legacy = LocalAllStats.empty().copyWith(
+      totalTracksCompleted: 1,
+      totalTimeListened: 1200000,
+      audioCompleted: [
+        LocalAudioCompleted(
+          id: 'new',
+          timestamp: end - 600000,
+          durationMs: 1200000,
+        ),
+      ],
+      completionReceipts: [
+        jsonEncode(['completion', 'new', end]),
+        jsonEncode(['repeat', 'new', end + 600000]),
+      ],
+    );
+    await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
+    await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+    final anchors = <(int, int)>[];
+    reminderReschedulerOverride =
+        ({required int endMs, required int durationMs}) async {
+          anchors.add((endMs, durationMs));
+        };
+    addTearDown(() => reminderReschedulerOverride = null);
+    expect(await handleStats(payload(end: end)), isTrue);
+    await pendingCompletionReminders;
+    await restart();
+    final stats = await manager.localAllStats;
+    expect(anchors, [(end, 600000)]);
+    expect(stats.audioCompleted!.single.creditTimeMs, end);
+    expect(stats.audioCompleted!.single.durationMs, 1200000);
+    expect(stats.totalTimeListened, 1200000);
+    expect(stats.completionReceipts, legacy.completionReceipts);
+  });
+
   test('older receipt and cold duplicate cannot rewind reminders', () async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
     final anchors = <(int, int)>[];
