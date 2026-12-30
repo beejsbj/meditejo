@@ -77,7 +77,7 @@ Future<bool> _startTimerSession(
     unawaited(
       Navigator.push(
         context,
-        MaterialPageRoute(builder: (_) => const PlayerView()),
+        PlayerView.route(container.read(playerProvider.notifier)),
       ),
     );
     return true;

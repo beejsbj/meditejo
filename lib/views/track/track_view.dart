@@ -647,7 +647,7 @@ class _TrackViewState extends ConsumerState<TrackView>
 
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (context) => const PlayerView()),
+      PlayerView.route(ref.read(playerProvider.notifier)),
     ).whenComplete(() {
       if (mounted) setState(() => _isStarting = false);
     });

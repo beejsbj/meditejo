@@ -97,7 +97,8 @@ Future<void> startSession(
     player.prepare(request);
     unawaited(
       navigator.push(
-        MaterialPageRoute(builder: (context) => const PlayerView()),
+        // Capture this preparation before the first frame.
+        PlayerView.route(player),
       ),
     );
   } catch (e, st) {

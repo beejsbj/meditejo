@@ -85,7 +85,21 @@ int countdownCoverSeconds({
 }) => countdownMs > 0 ? (countdownMs / 1000).ceil() : configuredSeconds;
 
 class PlayerView extends ConsumerStatefulWidget {
-  const PlayerView({super.key, this.skipCustomize = false});
+  const PlayerView({super.key, this.skipCustomize = false, this.preparation});
+
+  final Object? preparation;
+
+  // Both prepare/push pairs may run before either route builds.
+  static MaterialPageRoute<void> route(
+    PlayerProvider player, {
+    bool skipCustomize = false,
+  }) {
+    final owner = player.preparation;
+    return MaterialPageRoute<void>(
+      builder: (_) =>
+          PlayerView(preparation: owner, skipCustomize: skipCustomize),
+    );
+  }
 
   final bool skipCustomize;
 
@@ -99,6 +113,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   bool _isClosing = false;
   bool _popped = false;
   late Object _preparation;
+  static Object? _pendingOwner;
 
   bool get _ownsPreparation =>
       mounted &&
@@ -144,7 +159,8 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   @override
   void initState() {
     super.initState();
-    _preparation = ref.read(playerProvider.notifier).preparation;
+    _preparation =
+        widget.preparation ?? ref.read(playerProvider.notifier).preparation;
     PendingEndScreen.playerMounted();
     WidgetsBinding.instance.addObserver(this);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
@@ -184,7 +200,15 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       _expectCountdown(ref.read(cueSettingsProvider(timerCueScope)));
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_ownsPreparation || _popped) return;
+      if (!mounted || _popped) return;
+      if (!_ownsPreparation) {
+        // A superseded launch never started. Back must not reveal it.
+        final route = ModalRoute.of(context);
+        if (route != null && route.isActive && !route.isCurrent) {
+          Navigator.of(context).removeRoute(route);
+        }
+        return;
+      }
       // A new player is a new listen: no sleep timer carried over.
       unawaited(ref.read(sleepTimerProvider.notifier).cancel());
       _startPlayback();
@@ -362,6 +386,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     }
     // So the end screen can be rebuilt if the app is killed before this
     // session's completion gets to open it.
+    _pendingOwner = owner;
     unawaited(PendingEndScreen.start(_prefs, request, _statsAtSessionStart));
     try {
       _playRequested = true;
@@ -418,7 +443,9 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     } catch (e, st) {
       if (!ownsStart() || !_playRequested) return;
       AppLogger.e('PLAYER', 'Failed to start playback', e, st);
-      _playRequested = false;
+      // Android already aborted this attempt. On iOS retain the existing
+      // stop-on-Back behavior if a resume seek failed after playback began.
+      if (!Platform.isIOS) _playRequested = false;
       _countdownPoll?.cancel();
       _countdownPoll = null;
       _countdownExpected = false;
@@ -477,7 +504,10 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     // session was closed before it finished.
     PendingEndScreen.playerUnmounted();
     WidgetsBinding.instance.removeObserver(this);
-    unawaited(PendingEndScreen.clear(_prefs));
+    if (identical(_pendingOwner, _preparation)) {
+      _pendingOwner = null;
+      unawaited(PendingEndScreen.clear(_prefs));
+    }
     _playbackStartFallback?.cancel();
     _countdownPoll?.cancel();
     _cueSubscription?.close();

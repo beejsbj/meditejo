@@ -270,7 +270,7 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
     unawaited(
       Navigator.push(
         context,
-        MaterialPageRoute(builder: (context) => const PlayerView()),
+        PlayerView.route(ref.read(playerProvider.notifier)),
       ),
     );
   }

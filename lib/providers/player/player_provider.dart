@@ -86,28 +86,11 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     _cancelStart();
     final generation = _generation;
     ref.read(audioStateProvider.notifier).resetState();
-    var started = false;
-    try {
-      await _playTrack(request, generation);
-      started = true;
+    await _playTrack(request, generation);
+    if (generation != _generation) return;
+    if (!Platform.isAndroid && request.startPositionMs > 0) {
+      await seekToPosition(request.startPositionMs);
       if (generation != _generation) return;
-      if (!Platform.isAndroid && request.startPositionMs > 0) {
-        await seekToPosition(request.startPositionMs);
-        if (generation != _generation) return;
-      }
-    } catch (_) {
-      if (generation != _generation) return;
-      // A failed resume seek can follow successful playback. Stop the voice
-      // and native countdown before the view releases this request for retry.
-      if (Platform.isIOS && started) {
-        try {
-          await iosAudioHandler.stop();
-        } catch (error) {
-          AppLogger.w('PLAYER', 'Could not stop failed iOS playback: $error');
-        }
-        if (generation != _generation) return;
-      }
-      rethrow;
     }
     state = request;
   }
