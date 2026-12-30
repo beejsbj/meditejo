@@ -139,6 +139,8 @@ class Track {
   String imageUrl;
   String? artist;
   String? artistUrl;
+  // The play that owns this queue, including retries of the same call.
+  String? endScreenId;
 
   Track({
     required this.id,
@@ -148,6 +150,7 @@ class Track {
     required this.imageUrl,
     this.artist,
     this.artistUrl,
+    this.endScreenId,
   });
 }
 

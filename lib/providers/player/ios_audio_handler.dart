@@ -23,7 +23,8 @@ class IosAudioHandler extends BaseAudioHandler {
   final AudioPlayer _player;
   late final sessionBells = IosSessionBells(_player);
   // Distinguish a repeat boundary from terminal completion; never wait for bells.
-  final _sessionCompleted = BehaviorSubject<bool>.seeded(false);
+  // combineLatest can retain the previous end while the track changes.
+  final _sessionCompleted = BehaviorSubject<({String? id})?>.seeded(null);
   bool _isInitialized = false;
   RepeatMode _currentRepeatMode = RepeatMode.none;
   bool _hasReplayedOnce = false;
@@ -222,7 +223,7 @@ class IosAudioHandler extends BaseAudioHandler {
     });
 
     _player.processingStateStream.listen((state) async {
-      if (state != ProcessingState.completed) _sessionCompleted.add(false);
+      if (state != ProcessingState.completed) _sessionCompleted.add(null);
       if (state == ProcessingState.completed) {
         // Handle repeat once mode
         if (_currentRepeatMode == RepeatMode.once && !_hasReplayedOnce) {
@@ -234,16 +235,20 @@ class IosAudioHandler extends BaseAudioHandler {
         }
 
         if (_nativeCues) {
+          final generation = _cueGeneration;
           await _reportNativeTransport();
+          if (generation != _cueGeneration || !_nativeCues) return;
           _nativeExtending = true;
           _lastExtensionRemainingMs = _extensionMs;
           _nativeHoldPaused = false;
-          _sessionCompleted.add(false);
+          _sessionCompleted.add(null);
           await NativeCueController.channel.invokeMethod<void>('voiceEnded');
           unawaited(_followExtension());
           return;
         }
-        _sessionCompleted.add(true);
+        _sessionCompleted.add((
+          id: _trackStateSubject.valueOrNull?.endScreenId,
+        ));
 
         // Playback has finished and is not repeating. Release the audio
         // session first so iOS does not keep the app alive in the background,
@@ -340,7 +345,7 @@ class IosAudioHandler extends BaseAudioHandler {
 
   /// The terminal state the player screen reads, separate from stats.
   @visibleForTesting
-  bool get sessionCompleted => _sessionCompleted.value;
+  bool get sessionCompleted => _sessionCompleted.value != null;
 
   /// Whether this session counts in the stats.
   @visibleForTesting
@@ -407,7 +412,7 @@ class IosAudioHandler extends BaseAudioHandler {
         Duration,
         Duration,
         Duration?,
-        bool,
+        ({String? id})?,
         IosStateData
       >(
         _player.speedStream,
@@ -423,7 +428,7 @@ class IosAudioHandler extends BaseAudioHandler {
             (_nativeCountdown || _nativeExtending)
                 ? PlayerState(!_nativeHoldPaused, ProcessingState.ready)
                 : state.processingState == ProcessingState.completed &&
-                      !completed
+                      (completed == null || completed.id != track.endScreenId)
                 ? PlayerState(false, ProcessingState.ready)
                 : state,
             track,
@@ -595,24 +600,30 @@ class IosAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> play() async {
+    final generation = _cueGeneration;
     _cancelPauseDeactivationTimer();
     if (_nativeCues && (_nativeCountdown || _nativeExtending)) {
       _nativeHoldPaused = false;
       await NativeCueController.channel.invokeMethod<void>('setHeld', {
         'held': false,
       });
-      _sessionCompleted.add(false);
+      _sessionCompleted.add(null);
       if (iosAmbientActive) unawaited(iosBackgroundPlayer.play());
       return;
     }
 
     final session = await AudioSession.instance;
     await session.setActive(true);
+    if (generation != _cueGeneration) return;
 
     if (_nativeCues && _nativeNeedsBegin) {
       _nativeNeedsBegin = false;
       final countdown =
-          await NativeCueController.channel.invokeMethod<int>('begin') ?? 0;
+          await NativeCueController.channel.invokeMethod<int>('begin', {
+            'endScreenId': ?_trackStateSubject.valueOrNull?.endScreenId,
+          }) ??
+          0;
+      if (generation != _cueGeneration) return;
       if (countdown > 0) {
         _nativeCountdown = true;
         _countdownSatMs = _countdownMs;
@@ -631,7 +642,7 @@ class IosAudioHandler extends BaseAudioHandler {
       await NativeCueController.channel.invokeMethod<void>('setHeld', {
         'held': true,
       });
-      _sessionCompleted.add(false);
+      _sessionCompleted.add(null);
     }
     unawaited(_player.pause());
     unawaited(iosBackgroundPlayer.pause());
@@ -727,6 +738,10 @@ class IosAudioHandler extends BaseAudioHandler {
         if (iosAmbientActive) unawaited(iosBackgroundPlayer.play());
       } else if (call.method == 'sessionEnded') {
         final args = Map<Object?, Object?>.from(call.arguments as Map);
+        if (args['endScreenId'] !=
+            _trackStateSubject.valueOrNull?.endScreenId) {
+          return;
+        }
         await _finishNativeSession(
           tailMs: (args['tailMs'] as num?)?.toInt() ?? 0,
           interlude: args['interlude'] == true,
@@ -856,10 +871,13 @@ class IosAudioHandler extends BaseAudioHandler {
     // (sampled above). A finished extension after a seek to the end does not.
     _nativeCompletionEarned = _nativeCompletionEarned || _isTimer;
     _cancelPauseDeactivationTimer();
+    final generation = _cueGeneration;
     await iosBackgroundPlayer.pause();
+    if (generation != _cueGeneration) return;
     await _recordPlaythrough();
+    if (generation != _cueGeneration) return;
     // The true end is terminal whether or not it earned the stats above.
-    _sessionCompleted.add(true);
+    _sessionCompleted.add((id: _trackStateSubject.valueOrNull?.endScreenId));
     _nativeTailMs = tailMs;
     // With autoplay Swift holds the session through the interlude; the next
     // session or endInterlude releases it.
@@ -895,7 +913,7 @@ class IosAudioHandler extends BaseAudioHandler {
     _hasReplayedOnce = false;
     _completedPlaythroughs = 0;
     _playedTime.reset();
-    _sessionCompleted.add(false);
+    _sessionCompleted.add(null);
     sessionBells.reset();
 
     // A file in the library is an absolute path, which is not a URI.

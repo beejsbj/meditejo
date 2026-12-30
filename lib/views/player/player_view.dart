@@ -152,31 +152,39 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         .setTimerScope(ref.read(playerProvider)?.isTimer ?? false);
     // A listener rather than build(): build only sees the latest value, and a
     // not-completed reading between two completed ones must still arm the gate.
-    ref.listenManual(audioStateProvider.select((s) => s.isCompleted), (
-      _,
-      isCompleted,
-    ) {
-      _completionGate.completionChanged(isCompleted);
-      // Here, not in build(): with the screen locked no frame is built, and
-      // the end of a session must still start autoplay.
-      if (!_finishing &&
-          _completionGate.isSessionComplete(ref.read(audioStateProvider))) {
-        // Android persists its own terminal event even with no Dart engine.
-        // On iOS remember the gated end before waiting for a frame.
-        if (!Platform.isAndroid) {
-          final track = ref.read(audioStateProvider).track;
-          unawaited(
-            PendingEndScreen.markCompleted(
-              _prefs,
-              trackId: track.id,
-              fileId: track.fileId,
-              timestampMs: DateTime.now().millisecondsSinceEpoch,
-            ),
-          );
+    // Include ownership in the selection: a delayed A=true can be followed
+    // by B=true without a poll between them.
+    ref.listenManual(
+      audioStateProvider.select((s) => (s.isCompleted, s.track.endScreenId)),
+      (_, event) {
+        final (isCompleted, id) = event;
+        if (isCompleted &&
+            (id != _sessionId || !PendingEndScreen.ownsSession(id))) {
+          return;
         }
-        unawaited(_finishOrAutoplay());
-      }
-    });
+        _completionGate.completionChanged(isCompleted);
+        // Here, not in build(): with the screen locked no frame is built, and
+        // the end of a session must still start autoplay.
+        if (!_finishing &&
+            _completionGate.isSessionComplete(ref.read(audioStateProvider))) {
+          // Android persists its own terminal event even with no Dart engine.
+          // On iOS remember the gated end before waiting for a frame.
+          if (!Platform.isAndroid) {
+            final track = ref.read(audioStateProvider).track;
+            unawaited(
+              PendingEndScreen.markCompleted(
+                _prefs,
+                sessionId: id,
+                trackId: track.id,
+                fileId: track.fileId,
+                timestampMs: DateTime.now().millisecondsSinceEpoch,
+              ),
+            );
+          }
+          unawaited(_finishOrAutoplay());
+        }
+      },
+    );
     // The voice reaching its end is when an extension may begin.
     ref.listenManual(
       audioStateProvider.select(
@@ -784,10 +792,14 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     final request = ref.read(playerProvider);
     if (request == null || !request.isTimer) return;
     if (_endScreenOpened || _isClosing) return;
+    final sample = ref.read(audioStateProvider);
+    if (!PendingEndScreen.ownsSession(_sessionId) ||
+        sample.track.endScreenId != _sessionId) {
+      _handleClose();
+      return;
+    }
 
-    final elapsed = Duration(
-      seconds: ref.read(audioStateProvider).position ~/ 1000,
-    );
+    final elapsed = Duration(seconds: sample.position ~/ 1000);
     final recorded = elapsed >= kMinRecordedTimerSession;
 
     if (!recorded) {
@@ -803,6 +815,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     unawaited(
       PendingEndScreen.markCompleted(
         _prefs,
+        sessionId: _sessionId,
         trackId: request.trackId,
         fileId: request.fileId,
         timestampMs: endedAt,

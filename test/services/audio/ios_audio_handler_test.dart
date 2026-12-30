@@ -583,6 +583,45 @@ void main() {
   });
 
   test(
+    'a delayed Swift end cannot finish a replacement of the same file',
+    () async {
+      final calls = _mockSwift();
+      final player = _endedPlayer();
+      when(() => player.pause()).thenAnswer((_) async {});
+      when(() => player.play()).thenAnswer((_) async {});
+      when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
+      when(
+        () => player.setFilePath('/talk'),
+      ).thenAnswer((_) async => const Duration(hours: 1));
+      final handler = _NativeHandler(player);
+      await handler.setUrl(
+        '/talk',
+        _guided,
+        pigeon.Track(
+          id: _guided.trackId,
+          fileId: _guided.fileId,
+          title: _guided.title,
+          description: '',
+          imageUrl: '',
+          endScreenId: 'replacement',
+        ),
+      );
+      await handler.configureCues(const CueSettings(), _guided);
+      await handler.play();
+      final args =
+          calls.singleWhere((call) => call.method == 'begin').arguments as Map;
+      expect(args['endScreenId'], 'replacement');
+      await _fromSwift('sessionEnded', {'endScreenId': 'old'});
+      expect(handler.sessionCompleted, isFalse);
+      await _fromSwift('sessionEnded', {
+        'endScreenId': 'replacement',
+        'interlude': true,
+      });
+      expect(handler.sessionCompleted, isTrue);
+    },
+  );
+
+  test(
     'the true end is terminal even when the session did not earn its stats',
     () async {
       _mockSwift();

@@ -407,7 +407,8 @@ data class Track (
   val description: String,
   val imageUrl: String,
   val artist: String? = null,
-  val artistUrl: String? = null
+  val artistUrl: String? = null,
+  val endScreenId: String? = null
 )
  {
   companion object {
@@ -419,7 +420,8 @@ data class Track (
       val imageUrl = pigeonVar_list[4] as String
       val artist = pigeonVar_list[5] as String?
       val artistUrl = pigeonVar_list[6] as String?
-      return Track(id, title, fileId, description, imageUrl, artist, artistUrl)
+      val endScreenId = pigeonVar_list[7] as String?
+      return Track(id, title, fileId, description, imageUrl, artist, artistUrl, endScreenId)
     }
   }
   fun toList(): List<Any?> {
@@ -431,6 +433,7 @@ data class Track (
       imageUrl,
       artist,
       artistUrl,
+      endScreenId,
     )
   }
   override fun equals(other: Any?): Boolean {
@@ -441,7 +444,7 @@ data class Track (
       return true
     }
     val other = other as Track
-    return AudioPigeonPigeonUtils.deepEquals(this.id, other.id) && AudioPigeonPigeonUtils.deepEquals(this.title, other.title) && AudioPigeonPigeonUtils.deepEquals(this.fileId, other.fileId) && AudioPigeonPigeonUtils.deepEquals(this.description, other.description) && AudioPigeonPigeonUtils.deepEquals(this.imageUrl, other.imageUrl) && AudioPigeonPigeonUtils.deepEquals(this.artist, other.artist) && AudioPigeonPigeonUtils.deepEquals(this.artistUrl, other.artistUrl)
+    return AudioPigeonPigeonUtils.deepEquals(this.id, other.id) && AudioPigeonPigeonUtils.deepEquals(this.title, other.title) && AudioPigeonPigeonUtils.deepEquals(this.fileId, other.fileId) && AudioPigeonPigeonUtils.deepEquals(this.description, other.description) && AudioPigeonPigeonUtils.deepEquals(this.imageUrl, other.imageUrl) && AudioPigeonPigeonUtils.deepEquals(this.artist, other.artist) && AudioPigeonPigeonUtils.deepEquals(this.artistUrl, other.artistUrl) && AudioPigeonPigeonUtils.deepEquals(this.endScreenId, other.endScreenId)
   }
 
   override fun hashCode(): Int {
@@ -453,6 +456,7 @@ data class Track (
     result = 31 * result + AudioPigeonPigeonUtils.deepHash(this.imageUrl)
     result = 31 * result + AudioPigeonPigeonUtils.deepHash(this.artist)
     result = 31 * result + AudioPigeonPigeonUtils.deepHash(this.artistUrl)
+    result = 31 * result + AudioPigeonPigeonUtils.deepHash(this.endScreenId)
     return result
   }
 }

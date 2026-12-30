@@ -906,6 +906,7 @@ final class CueChannel {
     static let listeningPrefix = "meditejo.cue.listening."
 
     private let channel: FlutterMethodChannel
+    private var endScreenId: String?
     private let scheduler = CueScheduler()
     private let listening = ListeningTracker()
     private var listeningCompleted = false
@@ -974,11 +975,14 @@ final class CueChannel {
             self?.channel.invokeMethod("countdownFinished", arguments: nil)
         }
         scheduler.onSessionEnded = { [weak self] extensionFinished, tailMs in
-            self?.channel.invokeMethod("sessionEnded", arguments: [
+            guard let self = self else { return }
+            var event: [String: Any] = [
                 "extensionFinished": extensionFinished,
                 "tailMs": Int(tailMs),
-                "interlude": self?.scheduler.holdsInterlude ?? false,
-            ])
+                "interlude": self.scheduler.holdsInterlude,
+            ]
+            event["endScreenId"] = self.endScreenId
+            self.channel.invokeMethod("sessionEnded", arguments: event)
         }
         channel.setMethodCallHandler { [weak self] call, result in self?.handle(call, result) }
     }
@@ -998,6 +1002,7 @@ final class CueChannel {
             scheduler.configure(CueConfig(map: args))
             result(nil)
         case "begin":
+            endScreenId = args["endScreenId"] as? String
             result(Int(scheduler.begin()))
         case "skipCountdown":
             scheduler.skipCountdown()

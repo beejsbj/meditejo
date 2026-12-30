@@ -43,6 +43,8 @@ void main() {
     await PendingEndScreen.start(prefs, request, prior, now: started);
     await PendingEndScreen.markCompleted(
       prefs,
+      sessionId: PendingEndScreen.sessionIdFor(request),
+      trackId: request.trackId,
       fileId: 'file1',
       timestampMs: finishedMs,
     );
@@ -73,19 +75,21 @@ void main() {
     expect(prefs.getString(PendingEndScreen.prefsKey), isNotNull);
   });
 
-  test('another file or an older completion does not claim it', () async {
+  test('another file or an older play cannot claim it', () async {
     await PendingEndScreen.start(prefs, request, null, now: started);
     await PendingEndScreen.markCompleted(
       prefs,
+      sessionId: PendingEndScreen.sessionIdFor(request),
+      trackId: request.trackId,
       fileId: 'other',
       timestampMs: finishedMs,
     );
     await PendingEndScreen.markCompleted(
       prefs,
+      sessionId: 'older-play',
+      trackId: request.trackId,
       fileId: 'file1',
-      timestampMs: started
-          .subtract(const Duration(minutes: 1))
-          .millisecondsSinceEpoch,
+      timestampMs: finishedMs,
     );
     expect(
       await PendingEndScreen.claimCompleted(
@@ -96,10 +100,80 @@ void main() {
     );
   });
 
+  test(
+    'an explicit timer end survives clock rewind and two relaunches',
+    () async {
+      const timer = PlaybackRequest(
+        trackId: 'timer-600',
+        fileId: 'timer-countdown-600000',
+        title: 'Timer',
+        description: '',
+        coverUrl: '',
+        remoteUrl: '/timer.wav',
+        duration: 600000,
+        hasBackgroundSound: false,
+      );
+      await PendingEndScreen.start(prefs, timer, null, now: started);
+      final old = PendingEndScreen.sessionIdFor(timer)!;
+      await PendingEndScreen.start(prefs, timer, null, now: started);
+      final current = PendingEndScreen.sessionIdFor(timer)!;
+      // Four minutes elapsed, but the clock moved back ten minutes.
+      final end = started.subtract(const Duration(minutes: 6));
+      Future<void> finish(String id) => PendingEndScreen.markCompleted(
+        prefs,
+        sessionId: id,
+        trackId: timer.trackId,
+        fileId: timer.fileId,
+        timestampMs: end.millisecondsSinceEpoch,
+      );
+      await finish(old);
+      expect(await PendingEndScreen.claimCompleted(prefs, now: end), isNull);
+      await finish(current);
+
+      for (var launch = 0; launch < 3; launch++) {
+        await prefs.reload();
+        final saved = prefs.getString(PendingEndScreen.prefsKey);
+        await PendingEndScreen.clear(prefs);
+        SharedPreferences.setMockInitialValues({
+          PendingEndScreen.prefsKey: ?saved,
+        });
+        prefs = await SharedPreferences.getInstance();
+        final entry = await PendingEndScreen.claimCompleted(
+          prefs,
+          now: end.add(Duration(minutes: launch + 1)),
+        );
+        expect(entry?.completedAt, launch == 0 ? end : null);
+        await entry?.presented();
+      }
+    },
+  );
+
+  test('a matching Dart end expires from the end, even after rewind', () async {
+    await PendingEndScreen.start(prefs, request, null, now: started);
+    final end = started.subtract(const Duration(hours: 2));
+    await PendingEndScreen.markCompleted(
+      prefs,
+      sessionId: PendingEndScreen.sessionIdFor(request),
+      trackId: request.trackId,
+      fileId: request.fileId,
+      timestampMs: end.millisecondsSinceEpoch,
+    );
+    expect(
+      await PendingEndScreen.claimCompleted(
+        prefs,
+        now: end.add(const Duration(hours: 25)),
+      ),
+      isNull,
+    );
+    expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
+  });
+
   test('a stale completion is dropped', () async {
     await PendingEndScreen.start(prefs, request, null, now: started);
     await PendingEndScreen.markCompleted(
       prefs,
+      sessionId: PendingEndScreen.sessionIdFor(request),
+      trackId: request.trackId,
       fileId: 'file1',
       timestampMs: finishedMs,
     );
@@ -122,6 +196,8 @@ void main() {
     await PendingEndScreen.start(prefs, request, null, now: started);
     await PendingEndScreen.markCompleted(
       prefs,
+      sessionId: PendingEndScreen.sessionIdFor(request),
+      trackId: request.trackId,
       fileId: 'file1',
       timestampMs: finishedMs,
     );

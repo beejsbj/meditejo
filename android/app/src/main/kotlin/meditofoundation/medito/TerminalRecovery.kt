@@ -22,12 +22,17 @@ internal class TerminalRecovery {
             else Session(id, track, file)
     }
 
-    // Replacing the queue retires the previous play. A rejected prepare
-    // leaves its configuration available for the next playAudio attempt.
-    fun beginAttempt(trackId: String, fileId: String): () -> Unit {
+    // A successful playAudio can lose its reply. A retry of that exact
+    // request acknowledges the running queue without preparing it again.
+    fun alreadyAccepted(trackId: String, fileId: String, id: String?): Boolean =
+        id != null && prepared == null && playing == Session(id, trackId, fileId)
+
+    // A rejected prepare keeps its configuration available. An old call,
+    // including a retry for the very same file, cannot claim a new one.
+    fun beginAttempt(trackId: String, fileId: String, id: String?): (() -> Unit)? {
+        val candidate = prepared
+        if (candidate?.id != id || (candidate != null && !candidate.matches(trackId, fileId))) return null
         playing = null
-        val candidate = prepared?.takeIf { it.matches(trackId, fileId) }
-        prepared = candidate
         return {
             if (candidate != null && prepared === candidate) {
                 playing = candidate
@@ -41,10 +46,10 @@ internal class TerminalRecovery {
         playing = null
     }
 
-    fun finish(trackId: String, fileId: String, positionMs: Long): String? {
+    fun finish(trackId: String, fileId: String, positionMs: Long, id: String?): String? {
         // Same guard as SessionCompletionGate.minCompletedPositionMs in Dart.
         if (positionMs <= 5_000L) return null
-        val session = playing?.takeIf { it.matches(trackId, fileId) } ?: return null
+        val session = playing?.takeIf { it.id == id && it.matches(trackId, fileId) } ?: return null
         playing = null
         return session.id
     }

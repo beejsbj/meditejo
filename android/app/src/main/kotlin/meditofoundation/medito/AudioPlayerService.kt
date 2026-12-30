@@ -207,6 +207,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 imageUrl = mediaItem.mediaMetadata.artworkUri?.toString() ?: "",
                 artist = mediaItem.mediaMetadata.artist?.toString() ?: "",
                 artistUrl = mediaItem.mediaMetadata.extras?.getString(KEY_ARTIST_URL),
+                endScreenId = mediaItem.localConfiguration?.tag as? String,
             )
         } ?: Track(id = "", title = "", fileId = "", description = "", imageUrl = "", artist = null, artistUrl = null)
     }
@@ -220,7 +221,8 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         val duration = sessionDurationMs().takeIf { it != C.TIME_UNSET && it > 0 }
             ?: sessionPositionMs()
         val track = trackFromCurrentMediaItem()
-        terminalRecovery.finish(track.id, track.fileId, duration)?.let { id ->
+        val terminalId = terminalRecovery.finish(track.id, track.fileId, duration, track.endScreenId)
+        terminalId?.let { id ->
             SharedPreferencesManager.saveTerminal(this, id, System.currentTimeMillis())
         }
         val api = meditoAudioApi ?: return
@@ -233,7 +235,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             duration = duration,
             isSeeking = false,
             isCompleted = true,
-            track = track
+            track = track.copy(endScreenId = terminalId)
         )
 
         api.updatePlaybackState(state) { /* fire-and-forget */ }
@@ -1064,6 +1066,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         return MediaItem.Builder()
             .setUri(audioData.url)
             .setMediaId(audioData.track.id)
+            .setTag(audioData.track.endScreenId)
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(audioData.track.title)
@@ -1122,6 +1125,11 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             return false
         }
 
+        val track = audioData.track
+        if (terminalRecovery.alreadyAccepted(track.id, track.fileId, track.endScreenId)) return true
+        val acceptPlayback = terminalRecovery.beginAttempt(track.id, track.fileId, track.endScreenId)
+            ?: return false
+
         persistListening(force = true)
         isCompletionHandled = false
         completedPlaythroughs = 0
@@ -1139,7 +1147,6 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
             // Stop any existing playback
             Log.d(TAG, "🔊 Stopping any existing primary playback")
-            val acceptPlayback = terminalRecovery.beginAttempt(audioData.track.id, audioData.track.fileId)
             resetPrimaryQueue()
 
             // Apply current repeat mode

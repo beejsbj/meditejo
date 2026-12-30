@@ -67,6 +67,11 @@ class AudioStateProvider implements MeditoAudioServiceCallbackApi {
 }
 
 class AudioStateNotifier extends Notifier<PlaybackState> {
+  // Reject stale events before they can also clear Resume or stop the mix.
+  String? _endScreenId;
+  bool _accepts(Track track) =>
+      _endScreenId == null || track.endScreenId == _endScreenId;
+
   @override
   PlaybackState build() {
     final initialState = PlaybackState(
@@ -107,6 +112,7 @@ class AudioStateNotifier extends Notifier<PlaybackState> {
       }
 
       iosAudioHandler.iosStateStream.listen((event) {
+        if (!_accepts(event.track)) return;
         var playerState = event.playerState;
         final isCompleted =
             playerState.processingState == ProcessingState.completed;
@@ -114,7 +120,7 @@ class AudioStateNotifier extends Notifier<PlaybackState> {
         mediaDurationMs = event.duration.inMilliseconds;
         state = state.copyWith(
           speed: Speed(speed: event.speed),
-          track: iosAudioHandler.trackState,
+          track: event.track,
           isPlaying: event.playerState.playing,
           isBuffering: playerState.processingState == ProcessingState.buffering,
           isSeeking: false,
@@ -129,10 +135,11 @@ class AudioStateNotifier extends Notifier<PlaybackState> {
   }
 
   void updatePlaybackState(PlaybackState newState) {
-    state = newState;
+    if (_accepts(newState.track)) state = newState;
   }
 
-  void resetState() {
+  void resetState({String? endScreenId}) {
+    _endScreenId = endScreenId;
     state = PlaybackState(
       position: 0,
       isPlaying: false,

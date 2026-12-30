@@ -220,21 +220,28 @@ class PendingEndScreen {
     }
   }
 
-  /// Marks the running session completed if [fileId] is its file and the
-  /// completion ([timestampMs]) happened after it started, so a replay of an
-  /// older session cannot claim a newer one.
+  /// Only the play that ended may mark the record. An explicit timer end or
+  /// iOS completion can precede its wall-clock start after a clock correction.
   static Future<void> markCompleted(
     SharedPreferences prefs, {
-    String? trackId,
+    required String? sessionId,
+    required String trackId,
     required String? fileId,
     required int timestampMs,
   }) async {
+    if (!ownsSession(sessionId) || timestampMs <= 0) return;
     final record = _read(prefs);
-    if (record == null || record[_completedAtKey] != null) return;
+    if (record == null ||
+        record[_sessionIdKey] != sessionId ||
+        record[_completedAtKey] != null) {
+      return;
+    }
     final request = record[_requestKey] as Map<String, dynamic>;
-    if (trackId != null && request['trackId'] != trackId) return;
-    if (fileId == null || request['fileId'] != fileId) return;
-    if (timestampMs < (record[_startedAtKey] as int)) return;
+    if (request['trackId'] != trackId ||
+        fileId == null ||
+        request['fileId'] != fileId) {
+      return;
+    }
 
     record[_completedAtKey] = timestampMs;
     try {
@@ -268,8 +275,7 @@ class PendingEndScreen {
     var completedAt = record[_completedAtKey] as int?;
     final startedAt = record[_startedAtKey] as int;
     final read = readTerminal ?? PendingEndScreen.readTerminal;
-    final native = completedAt == null && read != null;
-    if (native) {
+    if (completedAt == null && read != null) {
       completedAt = await _terminalTime(read, id);
       // Playback or another restore may have won while the channel replied.
       if (hasLivePlayer ||
@@ -279,10 +285,9 @@ class PendingEndScreen {
       }
     }
 
-    // Only the native lookup proves identity independently of wall time.
-    // Age a proven end from that timestamp even if the start was later.
+    // Both terminal writers verify the play ID. Age a proven end from its own timestamp.
     final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
-    if (completedAt == null || (!native && completedAt < startedAt)) {
+    if (completedAt == null || completedAt <= 0) {
       // Killed mid-session, or the native session is still running.
       if (nowMs - startedAt > maxAge.inMilliseconds) await clear(prefs);
       return null;

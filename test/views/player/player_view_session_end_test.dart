@@ -43,6 +43,8 @@ PlaybackState _state({
   required int positionMs,
   required int durationMs,
   bool playing = false,
+  PlaybackRequest? source,
+  String? endScreenId,
 }) {
   return PlaybackState(
     isPlaying: playing,
@@ -54,9 +56,10 @@ PlaybackState _state({
     speed: Speed(speed: 1),
     volume: 100,
     track: pigeon.Track(
-      id: '',
+      endScreenId: endScreenId,
+      id: source?.trackId ?? '',
       title: '',
-      fileId: '',
+      fileId: source?.fileId ?? '',
       description: '',
       imageUrl: '',
       artist: '',
@@ -69,6 +72,14 @@ class _FakePlayer extends PlayerProvider {
 
   final PlaybackRequest initial;
   final played = <PlaybackRequest>[];
+  String? _playId;
+  PlaybackState completion() => _state(
+    completed: true,
+    positionMs: 60000,
+    durationMs: 60000,
+    source: played.last,
+    endScreenId: _playId,
+  );
   int stops = 0;
 
   @override
@@ -76,6 +87,7 @@ class _FakePlayer extends PlayerProvider {
 
   @override
   Future<void> play(PlaybackRequest request) async {
+    _playId = PendingEndScreen.sessionIdFor(request);
     played.add(request);
     state = request;
   }
@@ -326,6 +338,8 @@ void main() {
     audio.updatePlaybackState(
       _state(
         completed: false,
+        source: _timer,
+        endScreenId: player._playId,
         positionMs: 120000,
         durationMs: 600000,
         playing: true,
@@ -474,9 +488,7 @@ void main() {
     final afterFrame = prefs.getString(PendingEndScreen.prefsKey);
     expect(afterFrame, isNull);
     expect(player.stops, 0);
-    audio.updatePlaybackState(
-      _state(completed: true, positionMs: 60000, durationMs: 60000),
-    );
+    audio.updatePlaybackState(player.completion());
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(find.byType(EndScreenView, skipOffstage: false), findsOneWidget);
@@ -573,9 +585,7 @@ void main() {
     ]);
     expect(tester.binding.framesEnabled, isFalse);
 
-    audio.updatePlaybackState(
-      _state(completed: true, positionMs: 60000, durationMs: 60000),
-    );
+    audio.updatePlaybackState(player.completion());
     await tester.pump(const Duration(seconds: 4));
     expect(player.played, hasLength(1), reason: 'the interlude is 5 s');
     await tester.pump(const Duration(seconds: 2));
@@ -656,9 +666,7 @@ void main() {
       ),
     );
     await tester.pump();
-    audio.updatePlaybackState(
-      _state(completed: true, positionMs: 60000, durationMs: 60000),
-    );
+    audio.updatePlaybackState(player.completion());
     for (var i = 0; i < 8; i++) {
       await tester.pump(const Duration(seconds: 1));
     }
@@ -726,9 +734,7 @@ void main() {
 
     // The voice ends: the mixer pauses (fading) through the interlude, but
     // the session goes on.
-    audio.updatePlaybackState(
-      _state(completed: true, positionMs: 60000, durationMs: 60000),
-    );
+    audio.updatePlaybackState(player.completion());
     await tester.pump(const Duration(seconds: 1));
     expect(mixer().inSession, isTrue);
     expect(mixer().playing, isFalse);
@@ -746,9 +752,7 @@ void main() {
 
     // The last session ends naturally: the end screen opens and the mixer's
     // session ends with it.
-    audio.updatePlaybackState(
-      _state(completed: true, positionMs: 60000, durationMs: 60000),
-    );
+    audio.updatePlaybackState(player.completion());
     // Before the frame the end screen waits for (none comes while the
     // screen is locked): the mix's session is already over.
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
@@ -803,9 +807,7 @@ void main() {
       ),
     );
     await tester.pump();
-    audio.updatePlaybackState(
-      _state(completed: true, positionMs: 60000, durationMs: 60000),
-    );
+    audio.updatePlaybackState(player.completion());
     await tester.pump(const Duration(seconds: 1));
 
     // Back, with the interlude still running.
@@ -841,9 +843,7 @@ void main() {
       _state(completed: false, positionMs: 1000, durationMs: 60000),
     );
     await tester.pump();
-    audio.updatePlaybackState(
-      _state(completed: true, positionMs: 60000, durationMs: 60000),
-    );
+    audio.updatePlaybackState(player.completion());
     await tester.pump();
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
