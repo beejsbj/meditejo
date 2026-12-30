@@ -331,6 +331,21 @@ void main() {
       );
     });
 
+    test('a known time zone distinguishes a schedule from a number', () {
+      for (final end in [
+        'Streams Sundays 7pmET',
+        'Livestream Mon-Fri 9 EST',
+        'Live Monday 9amPDT',
+        'Live Sat 11 UTC',
+      ]) {
+        expect(
+          withoutSchedule('Morning sit | $end'),
+          'Morning sit',
+          reason: end,
+        );
+      }
+    });
+
     test('leaves everything else alone', () {
       for (final title in const [
         'Mindfulness Meditation - Find Your Center',
