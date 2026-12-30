@@ -1831,6 +1831,31 @@ class AppLocalizationsDe extends AppLocalizations {
   String get importEpisodeLatest => 'Neueste';
 
   @override
+  String get importCompareEpisodes => 'Folgen vergleichen';
+
+  @override
+  String get importSavedEpisode => 'Gespeicherte Folge';
+
+  @override
+  String get importMatchEpisode =>
+      'Welche Folge ist dieselbe? Dein Fortschritt und dein Hörverlauf bleiben mit der gewählten Folge verknüpft. Wenn du unsicher bist, überspringe die Auswahl.';
+
+  @override
+  String get importUnmatchedEpisodes =>
+      'Folgen ohne eindeutige Zuordnung werden ausgelassen. Wenn du die Auswahl überspringst, bleibt die gespeicherte Folge unverändert.';
+
+  @override
+  String get importSingleDeferred =>
+      'Wähle Kurs, um Folgen zu vergleichen, oder wähle eine andere Folge.';
+
+  @override
+  String get importMatchChanged =>
+      'Es wurde nichts gespeichert. Sieh dir die Folgen vor der Auswahl erneut an.';
+
+  @override
+  String get importMatchesSaved => 'Folgenauswahl gespeichert';
+
+  @override
   String get importFolderLooking => 'Ordner wird angesehen…';
 
   @override

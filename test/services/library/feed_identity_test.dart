@@ -1,0 +1,389 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:drift/drift.dart' show Value;
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:medito/services/library/feed_identity.dart';
+import 'package:medito/services/library/feed_parser.dart';
+import 'package:medito/services/library/feed_refresher.dart';
+import 'package:medito/services/library/import_http.dart';
+import 'package:medito/services/library/import_models.dart';
+import 'package:medito/services/library/import_service.dart';
+import 'package:medito/services/library/lib_ids.dart';
+import 'package:medito/services/library/lib_source.dart';
+import 'package:medito/services/library/library_database.dart';
+import 'package:medito/services/library/library_models.dart';
+import 'package:medito/services/library/library_store.dart';
+import 'package:medito/utils/utils.dart' show audioFileName;
+
+import '../../helpers/dharma_seed_fake_api.dart' show useSystemSqlite;
+
+const url = 'https://example.invalid/series.xml';
+const original = 'https://example.invalid/talk.mp3?v=1';
+const rotated = 'https://example.invalid/talk.mp3?v=2';
+const switched = 'https://example.invalid/talk.m4a';
+final course = libCourseIdFor(url);
+String id(String guid) => libEpisodeId(url, guid);
+final saved = id('caf�');
+
+String item(String guid, String title, String media) =>
+    '<item><guid>$guid</guid><title>$title</title>'
+    '<pubDate>Mon, 01 Jun 2026 08:00:00 -0400</pubDate>'
+    '<itunes:duration>15:00</itunes:duration>'
+    '<enclosure type="audio/mpeg" url="$media"/></item>';
+String rss(String items) =>
+    '<?xml version="1.0" encoding="ISO-8859-1"?>'
+    '<rss xmlns:itunes="http://example.invalid"><channel>'
+    '<title>Series</title>$items</channel></rss>';
+
+void main() {
+  late Directory dir;
+  late LibraryDatabase db;
+  late LibraryStore store;
+  late LibSource source;
+  late ImportHttp client;
+  late ImportService service;
+  late FeedRefresher refresh;
+  late String body;
+  late LibTrackRow before;
+  late PlaybackPositionRow position;
+  late LibraryEntryRow entry;
+  final external = <String>{};
+  final responses = <int>[];
+  final safe = item('plain', 'Other', 'https://example.invalid/other.mp3');
+  final both =
+      item('café', 'Seated', rotated) + item('cafè', 'Walking', original);
+
+  void start() {
+    db = LibraryDatabase(NativeDatabase(File('${dir.path}/library.sqlite')));
+    store = LibraryStore(db);
+    source = LibSource(db: db, library: store);
+    client = ImportHttp(
+      client: MockClient((request) async {
+        expect(request.url.toString(), url);
+        // Even a changed response can have a stale validator.
+        const headers = {'content-type': 'application/rss+xml', 'etag': '"v2"'};
+        if (request.headers['if-none-match'] == headers['etag']) {
+          responses.add(304);
+          return http.Response('', 304, headers: headers);
+        }
+        responses.add(200);
+        return http.Response.bytes(
+          latin1.encode(rss(body)),
+          200,
+          headers: headers,
+        );
+      }),
+    );
+    service = ImportService(
+      lib: source,
+      library: store,
+      http: client,
+      storageDirectory: () async => dir,
+      episodeInUse: (track, _) async => external.contains(track),
+    );
+    refresh = FeedRefresher(
+      lib: source,
+      library: store,
+      db: db,
+      http: client,
+      minInterval: Duration.zero,
+    );
+  }
+
+  Future<void> stop() async {
+    client.close();
+    source.dispose();
+    await db.close();
+  }
+
+  setUp(() async {
+    useSystemSqlite();
+    external.clear();
+    responses.clear();
+    dir = await Directory.systemTemp.createTemp('feed_identity_');
+    start();
+    body = both + safe;
+    // A real old decode loses the last GUID byte. The database has only
+    // this surviving identity, even if other talks once collapsed into it.
+    final legacy = utf8.decode(
+      latin1.encode(rss(item('café', 'Seated', original))),
+      allowMalformed: true,
+    );
+    await source.storeFeed(
+      courseId: course,
+      feedUrl: url,
+      feed: parseFeed(legacy),
+    );
+    await store.add((await source.draftFor(course))!);
+    await store.add((await source.draftFor(saved))!);
+    await store.noteSessionContext(saved, course);
+    await db.savePosition(saved, 42000, 900000, fileId: saved);
+    before = (await db.trackById(saved))!;
+    position = (await db.positionOf(saved))!;
+    entry = (await db.entryById(saved))!;
+    await File(
+      '${dir.path}/${audioFileName(saved, saved, original)}',
+    ).writeAsString('audio');
+  });
+  tearDown(() async {
+    await stop();
+    await dir.delete(recursive: true);
+  });
+
+  Future<ImportResult> add(ImportPreview view, [String? guid]) => service.add(
+    view,
+    ImportChoice(
+      kind: LibraryKind.course,
+      group: LibraryGroup.practice,
+      episodeMatches: {if (guid != null) saved: guid},
+    ),
+  );
+  Future<void> intact({bool confirmed = false}) async {
+    final row = (await db.trackById(saved))!;
+    if (!confirmed) {
+      expect(row, before);
+      expect((await episodeAliases(db, url)).byId, isEmpty);
+    }
+    expect(await db.positionOf(saved), position);
+    expect(await db.entryById(saved), entry);
+    expect((await db.sessionContextOf(saved))?.courseId, course);
+    final name = audioFileName(row.id, row.id, row.audioUrl);
+    expect(await File('${dir.path}/$name').readAsString(), 'audio');
+  }
+
+  for (final (name, bodyCase) in [
+    ('reused URL', item('cafè', 'Replacement', original)),
+    ('rotated token', item('café', 'Seated', rotated)),
+    ('colliding GUIDs', both),
+  ]) {
+    test('$name holds only ambiguous talks across refresh and skip', () async {
+      body = bodyCase + safe;
+      final first = await refresh.refreshAll();
+      expect((first.failed, first.newEpisodes), (0, 1));
+      expect(first.deferredEpisodes, bodyCase == both ? 2 : 1);
+      expect(await db.trackById(id('café')), isNull);
+      expect(await db.trackById(id('cafè')), isNull);
+      await intact();
+      body = body.replaceFirst('Other', 'Updated');
+      final result = await add(await service.resolve(url));
+      expect(result.deferredEpisodes, first.deferredEpisodes);
+      expect((await db.trackById(id('plain')))?.title, 'Updated');
+      await intact();
+    });
+  }
+
+  test(
+    'restart and 304 retain the hold; a fresh comparison resolves just one',
+    () async {
+      await refresh.refreshAll();
+      await stop();
+      start();
+      final report = await refresh.refreshAll();
+      expect(responses, [200, 304]);
+      expect((report.newEpisodes, report.deferredEpisodes), (0, 2));
+      await intact();
+      final view = await service.previewCourse((await db.courseById(course))!);
+      final check = view.episodeChecks.single;
+      expect(check.saved.title, 'Seated');
+      expect(check.saved.publishedAt, DateTime.utc(2026, 6, 1, 12));
+      expect(check.saved.durationMs, 900000);
+      expect(
+        check.candidates.map((e) => e.title),
+        unorderedEquals(['Seated', 'Walking']),
+      );
+      expect(check.blocked, isEmpty);
+      final result = await add(view, 'café');
+      expect((result.matchedEpisodes, result.deferredEpisodes), (1, 1));
+      expect((await episodeAliases(db, url)).byId, {id('café'): saved});
+      expect((await db.trackById(saved))?.audioUrl, rotated);
+      expect(await db.trackById(id('cafè')), isNull);
+      await intact(confirmed: true);
+      body = item('café', 'Seated', switched) + safe;
+      expect((await refresh.refreshAll(force: true)).failed, 0);
+      expect((await db.trackById(saved))?.audioUrl, rotated);
+      await intact(confirmed: true);
+    },
+  );
+
+  test('a literal return of a reserved GUID holds only that item', () async {
+    body = item('café', 'Seated', rotated);
+    await add(await service.resolve(url), 'café');
+    final matched = await db.trackById(saved);
+    body = item('caf&#65533;', 'Different', original) + safe;
+    final report = await refresh.refreshAll(force: true);
+    expect(
+      (report.failed, report.newEpisodes, report.deferredEpisodes),
+      (0, 1, 1),
+    );
+    expect(await db.trackById(saved), matched);
+    expect((await db.trackById(id('plain')))?.title, 'Other');
+    await intact(confirmed: true);
+  });
+
+  test('stale or held Single cannot bypass the full-feed review', () async {
+    final view = await service.resolve(url);
+    await expectLater(
+      service.add(
+        view,
+        const ImportChoice(
+          kind: LibraryKind.single,
+          group: LibraryGroup.practice,
+          episodeId: 'café',
+        ),
+      ),
+      throwsA(isA<EpisodeDeferred>()),
+    );
+    expect(await db.trackById(id('café')), isNull);
+    await intact();
+  });
+
+  test('manual choice cannot override a newly committed reservation', () async {
+    final view = await service.resolve(url);
+    await db.setMeta('${episodeAliasPrefix(url)}${id("other")}', saved);
+    await expectLater(add(view, 'café'), throwsA(isA<EpisodeDeferred>()));
+    expect((await episodeAliases(db, url)).byId, {id('other'): saved});
+    expect(await db.trackById(saved), before);
+    expect(await db.positionOf(saved), position);
+  });
+
+  test(
+    'trimmed feed retains pending IDs without inventing comparison details',
+    () async {
+      await refresh.refreshAll();
+      body = safe;
+      final view = await service.resolve(url);
+      expect(view.episodeChecks, isEmpty);
+      expect(view.deferredEpisodes, 2);
+      await expectLater(add(view, 'café'), throwsA(isA<EpisodeDeferred>()));
+      await intact();
+    },
+  );
+
+  test('a generated saved label alone cannot establish identity', () async {
+    await db.updateTrack(
+      saved,
+      const LibTracksCompanion(
+        title: Value('Episode 1'),
+        publishedAt: Value(''),
+        durationMs: Value(0),
+      ),
+    );
+    final view = await service.resolve(url);
+    expect(view.episodeChecks.single.blocked, containsAll(['café', 'cafè']));
+    await expectLater(add(view, 'café'), throwsA(isA<EpisodeDeferred>()));
+    expect(await db.positionOf(saved), position);
+    expect((await episodeAliases(db, url)).byId, isEmpty);
+  });
+
+  test(
+    'missing or equal details and changed suffixes are comparison only',
+    () async {
+      for (final items in [
+        '<item><guid>café</guid><enclosure type="audio/mpeg" '
+            'url="$rotated"/></item>',
+        item('café', 'Same', rotated) + item('cafè', 'Same', original),
+        item('café', 'Seated', switched),
+        item('café', 'One', original) + item('café', 'Two', rotated),
+      ]) {
+        body = items + safe;
+        final view = await service.resolve(url);
+        expect(view.episodeChecks.single.blocked, contains('café'));
+        await expectLater(add(view, 'café'), throwsA(isA<EpisodeDeferred>()));
+        await intact();
+      }
+    },
+  );
+
+  test(
+    'a changed response, row, position, external reference or removal invalidates a choice',
+    () async {
+      final view = await service.resolve(url);
+      Future<void> reject() =>
+          expectLater(add(view, 'café'), throwsA(isA<EpisodeDeferred>()));
+      body = both.replaceFirst(rotated, original) + safe;
+      await reject();
+      body = both + safe;
+      external.add(id('café'));
+      await reject();
+      external.clear();
+      await db.savePosition(id('café'), 999, 900000);
+      await reject();
+      await db.clearPosition(id('café'));
+      await db.updateTrack(
+        saved,
+        const LibTracksCompanion(title: Value('Changed')),
+      );
+      await reject();
+      await db.updateTrack(
+        saved,
+        LibTracksCompanion(title: Value(before.title)),
+      );
+      await store.remove(course);
+      await reject();
+      expect(await store.contains(course), isFalse);
+      await intact();
+    },
+  );
+
+  test(
+    'independent histories survive refresh and cannot be combined',
+    () async {
+      final dest = id('café');
+      final view = await service.resolve(url);
+      await db.upsertTrack(
+        LibTracksCompanion.insert(
+          id: dest,
+          courseId: Value(course),
+          guid: const Value('café'),
+          title: 'Separate',
+          audioUrl: rotated,
+          ordinal: const Value(9),
+          createdAt: DateTime.utc(2026),
+        ),
+      );
+      await db.savePosition(dest, 1234, 900000, fileId: dest);
+      final separate = await db.trackById(dest);
+      await expectLater(add(view, 'café'), throwsA(isA<EpisodeDeferred>()));
+      expect((await refresh.refreshAll()).newEpisodes, 1);
+      expect(
+        (await service.resolve(url)).episodeChecks.single.blocked,
+        contains('café'),
+      );
+      expect(await db.trackById(dest), separate);
+      expect((await db.positionOf(dest))?.positionMs, 1234);
+      await intact();
+    },
+  );
+
+  test(
+    'late snapshot failure rolls back alias, tracks, holds and validators',
+    () async {
+      final courseRow = await db.courseById(course);
+      final revision = store.revision.value;
+      final view = await service.resolve(url);
+      await db.customStatement(
+        "CREATE TRIGGER abort_entry BEFORE UPDATE ON library_entries WHEN NEW.source_id = '$course' BEGIN SELECT RAISE(ABORT,'snapshot failure'); END;",
+      );
+      for (final operation in [
+        () => add(view, 'café'),
+        () => refresh.refresh(courseRow!),
+      ]) {
+        await expectLater(
+          operation(),
+          throwsA(
+            predicate<Object>((e) => e.toString().contains('snapshot failure')),
+          ),
+        );
+        expect(store.revision.value, revision);
+        expect(await db.courseById(course), courseRow);
+        expect(await db.metaValue(PendingEpisodes.key(course)), isNull);
+        expect(await db.trackById(id('plain')), isNull);
+        await intact();
+      }
+    },
+  );
+}

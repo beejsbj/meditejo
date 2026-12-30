@@ -3178,6 +3178,48 @@ abstract class AppLocalizations {
   /// **'Latest'**
   String get importEpisodeLatest;
 
+  /// Optional action on a feed with unresolved episodes
+  ///
+  /// In en, this message translates to:
+  /// **'Compare episodes'**
+  String get importCompareEpisodes;
+
+  /// The original episode above possible matches
+  ///
+  /// In en, this message translates to:
+  /// **'Saved episode'**
+  String get importSavedEpisode;
+
+  /// Only an explicit choice associates the saved listening history with a feed episode
+  ///
+  /// In en, this message translates to:
+  /// **'Which episode matches this one? Your progress and history stay with the episode you choose. If you’re unsure, skip.'**
+  String get importMatchEpisode;
+
+  /// Explains what happens to unresolved feed episodes
+  ///
+  /// In en, this message translates to:
+  /// **'Episodes without a clear match are left out. Skipping keeps the saved episode unchanged.'**
+  String get importUnmatchedEpisodes;
+
+  /// A single cannot be added while its identity is unclear
+  ///
+  /// In en, this message translates to:
+  /// **'Choose Course to compare episodes, or pick a different episode.'**
+  String get importSingleDeferred;
+
+  /// A comparison is no longer valid
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing was saved. Preview the episodes again before choosing.'**
+  String get importMatchChanged;
+
+  /// Confirmation after saving one or more matches
+  ///
+  /// In en, this message translates to:
+  /// **'Episode selection saved'**
+  String get importMatchesSaved;
+
   /// Shown while a picked folder is listed
   ///
   /// In en, this message translates to:

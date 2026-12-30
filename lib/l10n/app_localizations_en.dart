@@ -1801,6 +1801,31 @@ class AppLocalizationsEn extends AppLocalizations {
   String get importEpisodeLatest => 'Latest';
 
   @override
+  String get importCompareEpisodes => 'Compare episodes';
+
+  @override
+  String get importSavedEpisode => 'Saved episode';
+
+  @override
+  String get importMatchEpisode =>
+      'Which episode matches this one? Your progress and history stay with the episode you choose. If you’re unsure, skip.';
+
+  @override
+  String get importUnmatchedEpisodes =>
+      'Episodes without a clear match are left out. Skipping keeps the saved episode unchanged.';
+
+  @override
+  String get importSingleDeferred =>
+      'Choose Course to compare episodes, or pick a different episode.';
+
+  @override
+  String get importMatchChanged =>
+      'Nothing was saved. Preview the episodes again before choosing.';
+
+  @override
+  String get importMatchesSaved => 'Episode selection saved';
+
+  @override
   String get importFolderLooking => 'Looking in the folder…';
 
   @override

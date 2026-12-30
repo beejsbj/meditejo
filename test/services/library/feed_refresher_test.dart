@@ -185,7 +185,7 @@ void main() {
     ),
   ]) {
     test(
-      'two refreshes keep a legacy ID and fix the text, including UTF-8 switch for $guid at $url',
+      'confirmed match keeps a legacy ID and fixes text across a UTF-8 switch for $guid at $url',
       () async {
         final course = (await h.store.entries()).single.sourceId;
         final id = await h.lib.storeEpisode(
@@ -203,8 +203,9 @@ void main() {
             '<rss><channel><title>Sits</title><item><title>Café</title>'
             '$tag<enclosure type="audio/mpeg" url="$url"/>'
             '</item></channel></rss>';
-        for (final utf in [false, false, true]) {
-          final response = utf
+        final before = await h.db.trackById(id);
+        for (final round in [0, 1, 2]) {
+          final response = round == 2
               ? xmlResponse(xml.replaceFirst('ISO-8859-1', 'UTF-8'))
               : http.Response.bytes(
                   latin1.encode(xml),
@@ -215,6 +216,28 @@ void main() {
           final report = await refresher.refreshAll(force: true);
           expect(report.failed, 0);
           expect(report.newEpisodes, 0);
+          h.web.routes[feedUrl] = response;
+          if (round == 0) {
+            // A single enclosure match can also be a replacement talk reusing
+            // the old URL. Keep the row intact until the user confirms it.
+            expect(report.deferredEpisodes, 1);
+            expect(await h.db.trackById(id), before);
+            final view = await h.service.resolve(feedUrl);
+            expect(view.episodeChecks.single.saved.id, id);
+            expect(view.episodeChecks.single.candidates.single.id, guid);
+            final result = await h.service.add(
+              view,
+              ImportChoice(
+                kind: LibraryKind.course,
+                group: LibraryGroup.practice,
+                episodeMatches: {id: guid},
+              ),
+            );
+            expect(result.matchedEpisodes, 1);
+            expect(result.deferredEpisodes, 0);
+          } else {
+            expect(report.deferredEpisodes, 0);
+          }
           final rows = await h.db.tracksOfCourse(course);
           expect(rows, hasLength(4));
           final row = rows.singleWhere((r) => r.audioUrl == url);
@@ -222,7 +245,6 @@ void main() {
           expect(row.title, 'Café');
           expect(row.guid, guid);
           expect(row.ordinal, 3);
-          h.web.routes[feedUrl] = response;
           final preview = await h.service.resolve(feedUrl);
           expect(ImportService.selectedId(preview, LibraryKind.single), id);
         }

@@ -115,6 +115,53 @@ class LibraryStore {
     _changed();
   }
 
+  /// Keep the feed, validator, pending IDs and the visible library entry in
+  /// one transaction. Read the draft *after* filtering, including on retry.
+  Future<({T result, bool added})?> commitFeed<T>({
+    required Future<({LibraryDraft draft, T result})?> Function() storeContent,
+    required bool allowInsert,
+    LibraryGroup? group,
+    String? title,
+  }) async {
+    await _ready();
+    final saved = await db.transaction<({T result, bool added})?>(() async {
+      final content = await storeContent();
+      if (content == null) return null;
+      final draft = content.draft;
+      final added = await db.entryById(draft.sourceId) == null;
+      if (added) {
+        if (!allowInsert) throw StateError('Missing library entry');
+        final wanted = title?.trim();
+        await db
+            .into(db.libraryEntries)
+            .insert(
+              _newEntry(
+                draft,
+                groupOverride: group == draft.group ? null : group,
+                titleOverride:
+                    wanted == null || wanted.isEmpty || wanted == draft.title
+                    ? null
+                    : wanted,
+              ),
+            );
+      } else if (draft.kind == LibraryKind.course) {
+        await db.updateEntry(
+          draft.sourceId,
+          LibraryEntriesCompanion(
+            title: Value(draft.title),
+            subtitle: Value(draft.subtitle),
+            coverUrl: Value(draft.coverUrl),
+            itemCount: Value(draft.itemCount),
+            durationMs: Value(draft.durationMs),
+          ),
+        );
+      }
+      return (result: content.result, added: added);
+    });
+    if (saved != null) _changed();
+    return saved;
+  }
+
   Future<void> remove(String sourceId) async {
     await _ready();
     if (await db.deleteEntry(sourceId) > 0) _changed();

@@ -3,12 +3,20 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:medito/l10n/app_localizations.dart';
 import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/providers/pack/pack_provider.dart';
+import 'package:medito/services/library/feed_identity.dart';
 import 'package:medito/services/library/library_database.dart';
+import 'package:medito/views/library/import_view.dart';
 
 final _libCourseProvider = FutureProvider.autoDispose
     .family<LibCourseRow?, String>((ref, id) {
       ref.watch(libraryRevisionProvider);
       return ref.watch(libraryDatabaseProvider).courseById(id);
+    });
+
+final _pendingEpisodesProvider = FutureProvider.autoDispose
+    .family<PendingEpisodes, String>((ref, id) {
+      ref.watch(libraryRevisionProvider);
+      return PendingEpisodes.read(ref.watch(libraryDatabaseProvider), id);
     });
 
 /// How an imported feed lists its episodes and whether it looks for new
@@ -25,6 +33,7 @@ class LibCourseSettings extends ConsumerWidget {
       return const SizedBox.shrink();
     }
     final l10n = AppLocalizations.of(context)!;
+    final pending = ref.watch(_pendingEpisodesProvider(courseId)).value;
 
     Future<void> change({String? order, bool? refresh}) async {
       await ref
@@ -59,6 +68,14 @@ class LibCourseSettings extends ConsumerWidget {
             ),
           ],
         ),
+        if (pending != null && pending.deferred.isNotEmpty)
+          if (pending.frozen.isNotEmpty)
+            TextButton(
+              onPressed: () => openImport(context, ref, reviewCourse: course),
+              child: Text(l10n.importCompareEpisodes),
+            )
+          else
+            Text(l10n.importUnmatchedEpisodes),
         // A plain row: the course header paints its own background, which
         // would hide a ListTile's ink.
         Row(

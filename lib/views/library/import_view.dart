@@ -12,9 +12,11 @@ import 'package:medito/l10n/app_localizations.dart';
 import 'package:medito/providers/library/import_providers.dart';
 import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/routes/routes.dart';
+import 'package:medito/services/library/feed_identity.dart';
 import 'package:medito/services/library/folder_import.dart';
 import 'package:medito/services/library/import_models.dart';
 import 'package:medito/services/library/import_service.dart';
+import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/link_classifier.dart';
 import 'package:medito/utils/logger.dart';
@@ -34,6 +36,7 @@ Future<void> openImport(
   BuildContext? context,
   WidgetRef ref, {
   String? text,
+  LibCourseRow? reviewCourse,
   List<PickedFile> files = const [],
 }) async {
   final navigator = context != null && context.mounted
@@ -42,15 +45,28 @@ Future<void> openImport(
   if (navigator == null) return;
   final result = await navigator.push<ImportResult>(
     MaterialPageRoute(
-      builder: (_) => ImportView(initialText: text, initialFiles: files),
+      builder: (_) => ImportView(
+        initialText: text,
+        initialFiles: files,
+        reviewCourse: reviewCourse,
+      ),
     ),
   );
   final shown = navigatorKey.currentContext ?? context;
   if (result == null || shown == null || !shown.mounted) return;
   final l10n = AppLocalizations.of(shown)!;
+  final message = result.matchedEpisodes > 0
+      ? l10n.importMatchesSaved
+      : result.alreadyPresent
+      ? l10n.libraryAlreadyIn
+      : l10n.libraryAddedSnack;
+  if (reviewCourse != null) {
+    showSnackBar(shown, message);
+    return;
+  }
   showSnackBar(
     shown,
-    result.alreadyPresent ? l10n.libraryAlreadyIn : l10n.libraryAddedSnack,
+    message,
     actionLabel: l10n.libraryOpen,
     onActionPressed: () {
       final target = navigatorKey.currentContext;
@@ -64,7 +80,15 @@ Future<void> openImport(
 /// Paste or share a link, or pick files; see a calm preview; add it. One
 /// primary action.
 class ImportView extends ConsumerStatefulWidget {
-  const ImportView({super.key, this.initialText, this.initialFiles = const []});
+  const ImportView({
+    super.key,
+    this.initialText,
+    this.initialFiles = const [],
+    this.reviewCourse,
+  });
+
+  /// Recheck one saved feed without putting its private URL into the field.
+  final LibCourseRow? reviewCourse;
 
   /// A link or text that arrived from outside (a share), previewed at once.
   final String? initialText;
@@ -91,6 +115,7 @@ class _ImportViewState extends ConsumerState<ImportView> {
   var _alreadyInLibrary = false;
   var _group = LibraryGroup.practice;
   var _order = 'oldest';
+  final _episodeMatches = <String, String>{};
 
   /// The episode a Single will add; the preview's default until picked.
   String? _episodeId;
@@ -115,7 +140,9 @@ class _ImportViewState extends ConsumerState<ImportView> {
     super.initState();
     _pickers = ref.read(importPickersProvider);
     final text = widget.initialText?.trim();
-    if (widget.initialFiles.isNotEmpty) {
+    if (widget.reviewCourse != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _resolve());
+    } else if (widget.initialFiles.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _resolveFiles(widget.initialFiles),
       );
@@ -162,6 +189,9 @@ class _ImportViewState extends ConsumerState<ImportView> {
   }
 
   Future<void> _resolve() async {
+    if (widget.reviewCourse case final course?) {
+      return _run(() => ref.read(importServiceProvider).previewCourse(course));
+    }
     final input = _field.text.trim();
     FocusManager.instance.primaryFocus?.unfocus();
     if (input.isEmpty) {
@@ -181,6 +211,7 @@ class _ImportViewState extends ConsumerState<ImportView> {
   /// [resolve] may answer null: nothing was chosen, so nothing changes.
   Future<void> _run(Future<ImportPreview?> Function() resolve) async {
     final request = ++_request;
+    _episodeMatches.clear();
     setState(() {
       _phase = _Phase.resolving;
       _failure = null;
@@ -205,15 +236,19 @@ class _ImportViewState extends ConsumerState<ImportView> {
         _titleField.text = preview.title;
         _phase = _Phase.preview;
       });
+    } on EpisodeDeferred {
+      if (mounted && request == _request) _discardComparison();
     } on ImportFailure catch (e) {
-      AppLogger.d('LIBRARY', 'Import did not resolve: $e');
+      AppLogger.d('LIBRARY', 'Import did not resolve: ${e.reason}');
       if (!mounted || request != _request) return;
       setState(() {
         _failure = e.reason;
         _phase = _Phase.idle;
       });
     } catch (e, st) {
-      AppLogger.e('LIBRARY', 'Import failed', e, st);
+      if (widget.reviewCourse == null) {
+        AppLogger.e('LIBRARY', 'Import failed', e, st);
+      }
       if (!mounted || request != _request) return;
       setState(() {
         _failure = ImportFailureReason.unreachable;
@@ -329,6 +364,7 @@ class _ImportViewState extends ConsumerState<ImportView> {
         _group == youtubeGroup(previous)) {
       _group = youtubeGroup(next);
     }
+    _episodeMatches.clear();
     _kind = kind;
     _episodeId = episodeId;
     _alreadyInLibrary = false;
@@ -348,11 +384,37 @@ class _ImportViewState extends ConsumerState<ImportView> {
     setState(() => _follow(preview, _kind, picked));
   }
 
+  void _discardComparison() {
+    setState(() {
+      _episodeMatches.clear();
+      _preview = null;
+      _failure = null;
+      _phase = _Phase.idle;
+    });
+    showSnackBar(context, AppLocalizations.of(context)!.importMatchChanged);
+  }
+
+  bool _blocked(ImportPreview preview) {
+    if (_kind == LibraryKind.single) {
+      return preview.episodeIds[_episodeId]?.deferred == true;
+    }
+    return !_alreadyInLibrary &&
+        _episodeMatches.isEmpty &&
+        preview.deferredEpisodes > 0 &&
+        preview.episodes.every(
+          (e) => preview.episodeIds[e.id]?.deferred == true,
+        );
+  }
+
   Future<void> _add() async {
     final preview = _preview;
-    if (preview == null || _phase == _Phase.adding) return;
+    if (preview == null || _phase == _Phase.adding || _blocked(preview)) return;
+    if (widget.reviewCourse != null && _episodeMatches.isEmpty) {
+      Navigator.pop(context);
+      return;
+    }
     final l10n = AppLocalizations.of(context)!;
-    if (_alreadyInLibrary) {
+    if (_alreadyInLibrary && _episodeMatches.isEmpty) {
       Navigator.pop(
         context,
         ImportResult(
@@ -376,9 +438,12 @@ class _ImportViewState extends ConsumerState<ImportView> {
               title: typed.isEmpty || typed == preview.title ? null : typed,
               episodeOrder: _order,
               episodeId: _episodeId,
+              episodeMatches: Map.unmodifiable(_episodeMatches),
             ),
           );
       if (mounted) Navigator.pop(context, result);
+    } on EpisodeDeferred {
+      if (mounted) _discardComparison();
     } on ImportFailure catch (e) {
       if (!mounted) return;
       setState(() {
@@ -386,7 +451,9 @@ class _ImportViewState extends ConsumerState<ImportView> {
         _phase = _Phase.preview;
       });
     } catch (e, st) {
-      AppLogger.e('LIBRARY', 'Adding to the library failed', e, st);
+      if (widget.reviewCourse == null) {
+        AppLogger.e('LIBRARY', 'Adding to the library failed', e, st);
+      }
       if (!mounted) return;
       showSnackBar(context, l10n.importFailAdd);
       setState(() => _phase = _Phase.preview);
@@ -399,12 +466,24 @@ class _ImportViewState extends ConsumerState<ImportView> {
     final theme = Theme.of(context);
     final preview = _preview;
     final busy = _phase == _Phase.resolving || _phase == _Phase.adding;
+    final reviewing = widget.reviewCourse != null;
+    final action = _alreadyInLibrary && _episodeMatches.isNotEmpty
+        ? l10n.libraryRenameSave
+        : reviewing
+        ? l10n.close
+        : _alreadyInLibrary
+        ? l10n.libraryOpen
+        : l10n.importPrimary;
 
     // Leaving while files are being stored would strand some of them.
     return PopScope(
       canPop: _phase != _Phase.adding,
       child: Scaffold(
-        appBar: AppBar(title: Text(l10n.importTitle)),
+        appBar: AppBar(
+          title: Text(
+            reviewing ? l10n.importCompareEpisodes : l10n.importTitle,
+          ),
+        ),
         body: AdaptivePageBody(
           maxWidth: 640,
           child: ListView(
@@ -415,50 +494,56 @@ class _ImportViewState extends ConsumerState<ImportView> {
               MediaQuery.paddingOf(context).bottom + padding24,
             ),
             children: [
-              TextField(
-                key: const ValueKey('import_field'),
-                controller: _field,
-                enabled: _phase != _Phase.adding && !_folderBusy,
-                keyboardType: TextInputType.url,
-                textInputAction: TextInputAction.go,
-                autocorrect: false,
-                onSubmitted: (_) => _resolve(),
-                // Changing the link drops a preview of the old one, and abandons
-                // one still resolving, so Add can never add something other
-                // than what the field shows.
-                onChanged: (_) {
-                  final resolving = _phase == _Phase.resolving;
-                  if (resolving ||
-                      (_preview != null && _phase == _Phase.preview)) {
-                    if (resolving) _request++;
-                    setState(() {
-                      _preview = null;
-                      _phase = _Phase.idle;
-                    });
-                  }
-                },
-                decoration: InputDecoration(
-                  hintText: l10n.importFieldHint,
-                  prefixIcon: const Icon(Icons.link_rounded),
-                  suffixIcon: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        key: const ValueKey('import_paste'),
-                        tooltip: l10n.importPaste,
-                        onPressed: busy ? null : _paste,
-                        icon: const Icon(Icons.content_paste_rounded),
-                      ),
-                      IconButton(
-                        key: const ValueKey('import_go'),
-                        tooltip: l10n.importPreviewAction,
-                        onPressed: busy ? null : _resolve,
-                        icon: const Icon(Icons.arrow_forward_rounded),
-                      ),
-                    ],
+              if (reviewing)
+                Text(
+                  widget.reviewCourse!.title,
+                  style: theme.textTheme.titleLarge,
+                )
+              else
+                TextField(
+                  key: const ValueKey('import_field'),
+                  controller: _field,
+                  enabled: _phase != _Phase.adding && !_folderBusy,
+                  keyboardType: TextInputType.url,
+                  textInputAction: TextInputAction.go,
+                  autocorrect: false,
+                  onSubmitted: (_) => _resolve(),
+                  // Changing the link drops a preview of the old one, and abandons
+                  // one still resolving, so Add can never add something other
+                  // than what the field shows.
+                  onChanged: (_) {
+                    final resolving = _phase == _Phase.resolving;
+                    if (resolving ||
+                        (_preview != null && _phase == _Phase.preview)) {
+                      if (resolving) _request++;
+                      setState(() {
+                        _preview = null;
+                        _phase = _Phase.idle;
+                      });
+                    }
+                  },
+                  decoration: InputDecoration(
+                    hintText: l10n.importFieldHint,
+                    prefixIcon: const Icon(Icons.link_rounded),
+                    suffixIcon: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          key: const ValueKey('import_paste'),
+                          tooltip: l10n.importPaste,
+                          onPressed: busy ? null : _paste,
+                          icon: const Icon(Icons.content_paste_rounded),
+                        ),
+                        IconButton(
+                          key: const ValueKey('import_go'),
+                          tooltip: l10n.importPreviewAction,
+                          onPressed: busy ? null : _resolve,
+                          icon: const Icon(Icons.arrow_forward_rounded),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
               if (_clipboardLink case final link? when preview == null)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
@@ -485,27 +570,28 @@ class _ImportViewState extends ConsumerState<ImportView> {
                   ),
                 ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      key: const ValueKey('import_files'),
-                      onPressed: busy ? null : _pickFiles,
-                      icon: const Icon(Icons.audio_file_outlined),
-                      label: Text(l10n.importChooseFiles),
+              if (!reviewing)
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('import_files'),
+                        onPressed: busy ? null : _pickFiles,
+                        icon: const Icon(Icons.audio_file_outlined),
+                        label: Text(l10n.importChooseFiles),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      key: const ValueKey('import_folder'),
-                      onPressed: busy ? null : _pickFolder,
-                      icon: const Icon(Icons.folder_open_rounded),
-                      label: Text(l10n.importChooseFolder),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const ValueKey('import_folder'),
+                        onPressed: busy ? null : _pickFolder,
+                        icon: const Icon(Icons.folder_open_rounded),
+                        label: Text(l10n.importChooseFolder),
+                      ),
                     ),
-                  ),
-                ],
-              ),
+                  ],
+                ),
               const SizedBox(height: 16),
               if (_phase == _Phase.resolving && _folderBusy)
                 _FolderProgressCard(
@@ -516,46 +602,67 @@ class _ImportViewState extends ConsumerState<ImportView> {
                 _Looking(label: l10n.importLooking)
               else if (_failure != null)
                 _FailureCard(reason: _failure!)
-              else if (preview == null)
+              else if (preview == null && !reviewing)
                 Text(
                   l10n.importHelp,
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
                   ),
                 ),
+              if (reviewing && preview == null && !busy)
+                TextButton(onPressed: _resolve, child: Text(l10n.retry)),
               if (preview != null && _phase != _Phase.resolving) ...[
                 if (_failure != null) const SizedBox(height: 12),
-                _PreviewCard(
-                  preview: preview,
-                  alreadyInLibrary: _alreadyInLibrary,
-                  titleField: _titleField,
-                  editingTitle: _editingTitle,
-                  onEditTitle: () => setState(() => _editingTitle = true),
-                  onTitleDone: () => setState(() => _editingTitle = false),
-                  kind: _kind,
-                  group: _group,
-                  order: _order,
-                  episodeId: _episodeId,
-                  onChooseEpisode: () => _chooseEpisode(preview),
-                  onKind: (value) =>
-                      setState(() => _follow(preview, value, _episodeId)),
-                  onGroup: (value) => setState(() => _group = value),
-                  onOrder: (value) => setState(() => _order = value),
-                ),
+                if (!reviewing)
+                  _PreviewCard(
+                    preview: preview,
+                    alreadyInLibrary: _alreadyInLibrary,
+                    titleField: _titleField,
+                    editingTitle: _editingTitle,
+                    onEditTitle: () => setState(() => _editingTitle = true),
+                    onTitleDone: () => setState(() => _editingTitle = false),
+                    kind: _kind,
+                    group: _group,
+                    order: _order,
+                    episodeId: _episodeId,
+                    onChooseEpisode: () => _chooseEpisode(preview),
+                    onKind: (value) =>
+                        setState(() => _follow(preview, value, _episodeId)),
+                    onGroup: (value) => setState(() => _group = value),
+                    onOrder: (value) => setState(() => _order = value),
+                  ),
+                if (_kind == LibraryKind.course &&
+                    preview.deferredEpisodes > 0) ...[
+                  const SizedBox(height: 12),
+                  if (_alreadyInLibrary || !preview.hasKindChoice)
+                    Text(l10n.importUnmatchedEpisodes),
+                  for (final check in preview.episodeChecks)
+                    EpisodeComparison(
+                      check: check,
+                      matches: _episodeMatches,
+                      onChanged: (id) {
+                        if (busy) return;
+                        setState(() {
+                          if (id == null) {
+                            _episodeMatches.remove(check.saved.id);
+                          } else {
+                            _episodeMatches[check.saved.id] = id;
+                          }
+                        });
+                      },
+                    ),
+                ] else if (_kind == LibraryKind.single && _blocked(preview))
+                  Text(l10n.importSingleDeferred),
                 const SizedBox(height: 16),
                 FilledButton(
                   key: const ValueKey('import_add'),
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(52),
                   ),
-                  onPressed: busy ? null : _add,
-                  child: _phase == _Phase.adding
-                      ? Text(l10n.importAdding)
-                      : Text(
-                          _alreadyInLibrary
-                              ? l10n.libraryOpen
-                              : l10n.importPrimary,
-                        ),
+                  onPressed: busy || _blocked(preview) ? null : _add,
+                  child: Text(
+                    _phase == _Phase.adding ? l10n.importAdding : action,
+                  ),
                 ),
               ],
             ],
@@ -689,7 +796,9 @@ class _PreviewCard extends StatelessWidget {
     return switch (preview.origin) {
       ImportOrigin.feed =>
         course
-            ? l10n.importCaptionCourseAll(preview.itemCount)
+            ? preview.deferredEpisodes > 0
+                  ? l10n.importUnmatchedEpisodes
+                  : l10n.importCaptionCourseAll(preview.itemCount)
             : l10n.importCaptionLatest,
       ImportOrigin.youtube =>
         course ? l10n.youtubeCourseCaption : l10n.youtubeSingleCaption,

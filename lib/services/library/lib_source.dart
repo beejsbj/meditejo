@@ -69,8 +69,9 @@ class LibSource
     if (course == null) throw CatalogueEntryUnavailable('pack', id);
     var tracks = await db.tracksOfCourse(id);
     if (course.episodeOrder == 'newest') tracks = tracks.reversed.toList();
-    return _packSummary(course)
-        .copyWith(items: [for (final track in tracks) _item(track, course)]);
+    return _packSummary(
+      course,
+    ).copyWith(items: [for (final track in tracks) _item(track, course)]);
   }
 
   @override
@@ -328,7 +329,10 @@ class LibSource
       for (final child in children) {
         await library.remove(child);
       }
-      paths.addAll(await db.deleteCourse(id));
+      await db.transaction(() async {
+        paths.addAll(await db.deleteCourse(id));
+        await PendingEpisodes.clear(db, id);
+      });
       onCourseAvailabilityChanged?.call(id);
       removed.addAll(children);
       deleted.add(id);
@@ -364,7 +368,8 @@ class LibSource
     required String feedUrl,
     required ParsedFeed feed,
     Map<String, EpisodeIdentity> episodeIds = const {},
-    bool explicitImport = false,
+    bool notifyIfCreated = true,
+    Map<String, String> episodeMatches = const {},
     String episodeOrder = 'oldest',
     String? etag,
     String? lastModified,
@@ -376,15 +381,15 @@ class LibSource
         feedUrl: feedUrl,
         feed: feed,
         episodeIds: episodeIds,
+        episodeMatches: episodeMatches,
         episodeOrder: episodeOrder,
         etag: etag,
         lastModified: lastModified,
         now: now,
       ),
     );
-    // Notify only after commit. Older failed imports may already have a
-    // course row, so an explicit retry still needs to invalidate the cache.
-    if (explicitImport || created) {
+    // The import service defers this callback until membership also commits.
+    if (notifyIfCreated && created) {
       onCourseAvailabilityChanged?.call(courseId);
     }
     return added;
@@ -395,6 +400,7 @@ class LibSource
     required String feedUrl,
     required ParsedFeed feed,
     required Map<String, EpisodeIdentity> episodeIds,
+    required Map<String, String> episodeMatches,
     required String episodeOrder,
     String? etag,
     String? lastModified,
@@ -403,8 +409,44 @@ class LibSource
     // Resolve both sides of each alias in the same transaction as all
     // writes. A refresh may have committed since the preview was opened.
     final aliases = await episodeAliases(db, feedUrl);
+    final pending = await PendingEpisodes.read(db, courseId);
+    final confirmed = <String, LibTrackRow>{};
+    for (final e in feed.episodes) {
+      final identity = episodeIds[e.guid];
+      if (identity != null &&
+          identity.deferred &&
+          identity.id == libEpisodeId(feedUrl, e.guid) &&
+          !aliases.byId.containsKey(identity.id)) {
+        // A held item stays held if its original row disappeared since preview.
+        pending.deferred.add(identity.id);
+      }
+      final saved = await pending.inspect(
+        db,
+        feedUrl,
+        aliases,
+        e.guid,
+        identity?.candidates ?? legacyCandidates(e.guid),
+      );
+      if (saved != null && episodeMatches[saved.id] == e.guid) {
+        if (saved != identity?.saved ||
+            confirmed.containsKey(e.guid) ||
+            !sameAudioExtension(saved.audioUrl, e.audioUrl)) {
+          throw const EpisodeDeferred();
+        }
+        confirmed[e.guid] = saved;
+      }
+    }
+    if (confirmed.length != episodeMatches.length) {
+      throw const EpisodeDeferred();
+    }
+    for (final match in confirmed.entries) {
+      await pending.confirm(db, feedUrl, aliases, match.key, match.value);
+    }
     final stamp = now ?? DateTime.now();
     final existing = await db.courseById(courseId);
+    if (pending.deferred.isNotEmpty || confirmed.isNotEmpty) {
+      await pending.save(db, courseId);
+    }
     await db.upsertCourse(
       LibCoursesCompanion.insert(
         id: courseId,
@@ -429,6 +471,7 @@ class LibSource
     final known = await db.trackIdsOfCourse(courseId);
     final current = <String, int>{};
     for (final episode in feed.episodes) {
+      if (pending.blocks(libEpisodeId(feedUrl, episode.guid))) continue;
       final id = await _storeEpisode(
         episode,
         aliases: aliases,
@@ -439,29 +482,47 @@ class LibSource
       );
       current[id] = episode.ordinal;
     }
-    await _renumber(courseId, current);
+    if (current.isEmpty && known.isEmpty && pending.deferred.isNotEmpty) {
+      throw const EpisodeDeferred();
+    }
+    await _renumber(courseId, current, {
+      ...pending.frozen,
+      ...pending.deferred,
+    });
     final added = current.keys.where((id) => !known.contains(id)).length;
     return (added, existing == null);
   }
 
-  /// Oldest-first ranks 0..N-1 over the whole course. Episodes the feed no
-  /// longer lists (it trimmed its history) are older than the ones it does,
-  /// so they go first, by date, instead of sharing ranks with current ones.
-  Future<void> _renumber(String courseId, Map<String, int> current) async {
+  /// Preserve ranks of unresolved saved rows. Assign remaining ranks oldest
+  /// first. Sort older episodes absent from the current feed by date.
+  Future<void> _renumber(
+    String courseId,
+    Map<String, int> current,
+    Set<String> frozen,
+  ) async {
     final tracks = await db.tracksOfCourse(courseId);
+    // Even the first response after upgrading can have a trimmed window.
+    bool protected(LibTrackRow row) =>
+        frozen.contains(row.id) ||
+        (!current.containsKey(row.id) && hasReplacement(row.guid));
+    final reserved = {
+      for (final t in tracks)
+        if (protected(t)) t.ordinal,
+    };
+    tracks.removeWhere(protected);
     final dropped = [
       for (final t in tracks)
         if (!current.containsKey(t.id)) t,
     ]..sort((a, b) => a.publishedAt.compareTo(b.publishedAt));
-    var rank = 0;
-    for (final t in dropped) {
-      await db.updateTrack(t.id, LibTracksCompanion(ordinal: Value(rank++)));
-    }
     final live = [
       for (final t in tracks)
         if (current.containsKey(t.id)) t,
     ]..sort((a, b) => current[a.id]!.compareTo(current[b.id]!));
-    for (final t in live) {
+    var rank = 0;
+    for (final t in dropped.followedBy(live)) {
+      while (reserved.contains(rank)) {
+        rank++;
+      }
       await db.updateTrack(t.id, LibTracksCompanion(ordinal: Value(rank++)));
     }
   }
@@ -476,9 +537,21 @@ class LibSource
     String? licenseUrl,
     DateTime? now,
   }) => db.transaction(() async {
+    final aliases = await episodeAliases(db, feedUrl);
+    final pending = await PendingEpisodes.read(db, libCourseIdFor(feedUrl));
+    await pending.inspect(
+      db,
+      feedUrl,
+      aliases,
+      episode.guid,
+      preservedId?.candidates ?? legacyCandidates(episode.guid),
+    );
+    if (pending.blocks(libEpisodeId(feedUrl, episode.guid))) {
+      throw const EpisodeDeferred();
+    }
     return _storeEpisode(
       episode,
-      aliases: await episodeAliases(db, feedUrl),
+      aliases: aliases,
       feedUrl: feedUrl,
       preservedId: preservedId,
       courseId: courseId,
@@ -500,26 +573,23 @@ class LibSource
   }) async {
     final canonical = libEpisodeId(feedUrl, episode.guid);
     final alias = aliases.byId[canonical];
-    final id = alias ?? preservedId?.id ?? canonical;
+    final id = alias ?? canonical;
     if (aliases.reserved.contains(canonical) ||
-        (preservedId != null && preservedId.id != id) ||
+        (preservedId != null &&
+            preservedId.id != canonical &&
+            preservedId.id != id) ||
         (id != canonical && await db.trackById(canonical) != null)) {
       throw const FeedFormatException('Conflicting episode identity');
     }
     final existing = await db.trackById(id);
-    if (alias == null && preservedId != null) {
-      if (aliases.reserved.contains(id) ||
-          existing == null ||
-          existing.audioUrl != preservedId.oldUrl ||
-          libEpisodeId(feedUrl, existing.guid) != id) {
-        throw const FeedFormatException('Episode changed since preview');
-      }
-      await db.setMeta('${episodeAliasPrefix(feedUrl)}$canonical', id);
-      aliases.byId[canonical] = id;
-      aliases.reserved.add(id);
-    } else if (existing != null && existing.guid != episode.guid) {
+    if (existing != null && existing.guid != episode.guid) {
       throw const FeedFormatException('Episode changed since preview');
     }
+    // A later format switch must not orphan a confirmed track's download.
+    final keepMedia =
+        alias != null &&
+        existing != null &&
+        !sameAudioExtension(existing.audioUrl, episode.audioUrl);
     await db.upsertTrack(
       LibTracksCompanion.insert(
         id: id,
@@ -528,8 +598,8 @@ class LibSource
         description: Value(episode.description),
         author: Value(episode.author),
         artworkUrl: Value(episode.imageUrl),
-        audioUrl: episode.audioUrl,
-        mimeType: Value(episode.mimeType),
+        audioUrl: keepMedia ? existing.audioUrl : episode.audioUrl,
+        mimeType: Value(keepMedia ? existing.mimeType : episode.mimeType),
         durationMs: Value(episode.durationMs ?? existing?.durationMs ?? 0),
         guid: Value(episode.guid),
         publishedAt: Value(

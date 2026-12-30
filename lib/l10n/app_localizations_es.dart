@@ -1835,6 +1835,31 @@ class AppLocalizationsEs extends AppLocalizations {
   String get importEpisodeLatest => 'Último';
 
   @override
+  String get importCompareEpisodes => 'Comparar episodios';
+
+  @override
+  String get importSavedEpisode => 'Episodio guardado';
+
+  @override
+  String get importMatchEpisode =>
+      '¿Cuál es el mismo episodio? Tu progreso y tu historial se conservarán en el episodio que elijas. Si tienes dudas, omite este paso.';
+
+  @override
+  String get importUnmatchedEpisodes =>
+      'Los episodios sin una coincidencia clara se omiten. Si omites este paso, el episodio guardado se mantiene sin cambios.';
+
+  @override
+  String get importSingleDeferred =>
+      'Elige Curso para comparar episodios o elige otro episodio.';
+
+  @override
+  String get importMatchChanged =>
+      'No se guardó nada. Vuelve a consultar los episodios antes de elegir.';
+
+  @override
+  String get importMatchesSaved => 'Selección de episodios guardada';
+
+  @override
   String get importFolderLooking => 'Mirando la carpeta…';
 
   @override

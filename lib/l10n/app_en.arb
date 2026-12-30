@@ -1892,6 +1892,34 @@
   "@importEpisodeLatest": {
     "description": "Marks a feed's newest episode in the picker"
   },
+  "importCompareEpisodes": "Compare episodes",
+  "@importCompareEpisodes": {
+    "description": "Optional action on a feed with unresolved episodes"
+  },
+  "importSavedEpisode": "Saved episode",
+  "@importSavedEpisode": {
+    "description": "The original episode above possible matches"
+  },
+  "importMatchEpisode": "Which episode matches this one? Your progress and history stay with the episode you choose. If you’re unsure, skip.",
+  "@importMatchEpisode": {
+    "description": "Only an explicit choice associates the saved listening history with a feed episode"
+  },
+  "importUnmatchedEpisodes": "Episodes without a clear match are left out. Skipping keeps the saved episode unchanged.",
+  "@importUnmatchedEpisodes": {
+    "description": "Explains what happens to unresolved feed episodes"
+  },
+  "importSingleDeferred": "Choose Course to compare episodes, or pick a different episode.",
+  "@importSingleDeferred": {
+    "description": "A single cannot be added while its identity is unclear"
+  },
+  "importMatchChanged": "Nothing was saved. Preview the episodes again before choosing.",
+  "@importMatchChanged": {
+    "description": "A comparison is no longer valid"
+  },
+  "importMatchesSaved": "Episode selection saved",
+  "@importMatchesSaved": {
+    "description": "Confirmation after saving one or more matches"
+  },
   "importFolderLooking": "Looking in the folder…",
   "@importFolderLooking": {
     "description": "Shown while a picked folder is listed"

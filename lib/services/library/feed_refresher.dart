@@ -13,12 +13,16 @@ class FeedRefreshReport {
     this.checked = 0,
     this.newEpisodes = 0,
     this.failed = 0,
+    this.deferredEpisodes = 0,
   });
 
   /// Feeds actually asked about.
   final int checked;
   final int newEpisodes;
   final int failed;
+
+  /// Outstanding candidates for the feeds checked, including 304s.
+  final int deferredEpisodes;
 }
 
 /// Looks for new episodes in the feeds the user imported.
@@ -56,6 +60,7 @@ class FeedRefresher {
     var checked = 0;
     var added = 0;
     var failed = 0;
+    var deferred = 0;
     for (final course in await db.feedsToRefresh()) {
       if (!await library.contains(course.id)) continue;
       final last = course.lastCheckedAt;
@@ -64,7 +69,8 @@ class FeedRefresher {
       }
       checked++;
       try {
-        added += await refresh(course);
+        added += await refresh(course, force: force);
+        deferred += (await PendingEpisodes.read(db, course.id)).deferred.length;
       } catch (e, st) {
         failed++;
         AppLogger.e(
@@ -86,17 +92,19 @@ class FeedRefresher {
       checked: checked,
       newEpisodes: added,
       failed: failed,
+      deferredEpisodes: deferred,
     );
   }
 
   /// Fetches one feed and stores what is new. Returns how many episodes were
   /// added. Throws when the feed cannot be read.
-  Future<int> refresh(LibCourseRow course) async {
+  Future<int> refresh(LibCourseRow course, {bool force = false}) async {
     final uri = Uri.parse(course.feedUrl);
     final result = await http.get(
       uri,
-      etag: course.etag,
-      lastModified: course.lastModified,
+      // A forced refresh lets an archived feed reach the upgraded decoder.
+      etag: force ? null : course.etag,
+      lastModified: force ? null : course.lastModified,
     );
     if (result.notModified) {
       await db.updateCourse(
@@ -116,39 +124,31 @@ class FeedRefresher {
     }
     // Removal deletes membership before deleting the course. Serialize the
     // recheck with all upserts so a late response cannot recreate its rows.
-    final added = await db.transaction<int?>(() async {
-      if (await db.entryById(course.id) == null) return null;
-      return lib.storeFeed(
-        courseId: course.id,
-        feedUrl: course.feedUrl,
-        feed: feed,
-        episodeIds: await preservedEpisodeIds(
-          db,
-          course.feedUrl,
-          feed,
-          result,
-          body,
-        ),
-        etag: result.etag,
-        lastModified: result.lastModified,
-        now: _clock(),
-      );
-    });
-    if (added == null) return 0;
-    // The library shows a snapshot, so carry over whatever the feed changed:
-    // its name, author and artwork as well as the episode count. A rename the
-    // user made is kept apart and is not touched.
-    final fresh = await lib.draftFor(course.id);
-    if (fresh != null) {
-      await library.updateSnapshot(
-        course.id,
-        title: fresh.title,
-        subtitle: fresh.subtitle,
-        coverUrl: fresh.coverUrl,
-        itemCount: fresh.itemCount,
-        durationMs: fresh.durationMs,
-      );
-    }
-    return added;
+    final saved = await library.commitFeed<int>(
+      allowInsert: false,
+      storeContent: () async {
+        if (await db.entryById(course.id) == null) return null;
+        final added = await lib.storeFeed(
+          notifyIfCreated: false,
+          courseId: course.id,
+          feedUrl: course.feedUrl,
+          feed: feed,
+          episodeIds: (await preservedEpisodeIds(
+            db,
+            course.feedUrl,
+            feed,
+            result,
+            body,
+          )).ids,
+          etag: result.etag,
+          lastModified: result.lastModified,
+          now: _clock(),
+        );
+        final fresh = await lib.draftFor(course.id);
+        if (fresh == null) throw StateError('Missing course');
+        return (draft: fresh, result: added);
+      },
+    );
+    return saved?.result ?? 0;
   }
 }

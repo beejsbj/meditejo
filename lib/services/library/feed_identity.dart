@@ -5,8 +5,45 @@ import 'package:medito/services/library/feed_parser.dart';
 import 'package:medito/services/library/import_http.dart';
 import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/library/library_database.dart';
+import 'package:medito/utils/utils.dart' show getAudioFileExtension;
 
-typedef EpisodeIdentity = ({String id, String? oldUrl});
+/// The preview's display ID and evidence from the response. No candidate
+/// is an instruction to write to a different ID.
+typedef EpisodeIdentity = ({
+  String id,
+  Set<String> candidates,
+  bool deferred,
+  LibTrackRow? saved,
+});
+
+typedef FeedIdentities = ({Map<String, EpisodeIdentity> ids, int deferred});
+
+/// Imported download filenames depend on both the ID and the URL suffix.
+bool sameAudioExtension(String oldUrl, String newUrl) =>
+    getAudioFileExtension(oldUrl) == getAudioFileExtension(newUrl);
+
+/// A second identity may have its own references even after its track was
+/// deleted. Confirming a match must never combine the two histories.
+Future<bool> episodeOwned(LibraryDatabase db, String id) async =>
+    await db.trackById(id) != null ||
+    await db.positionOf(id) != null ||
+    await db.entryById(id) != null ||
+    await db.sessionContextOf(id) != null ||
+    await (db.select(db.myCourseItems)
+              ..where((t) => t.itemId.equals(id))
+              ..limit(1))
+            .getSingleOrNull() !=
+        null ||
+    await (db.select(db.occurrenceCompletions)
+              ..where((t) => t.trackId.equals(id))
+              ..limit(1))
+            .getSingleOrNull() !=
+        null ||
+    await (db.select(db.libraryLabels)
+              ..where((t) => t.sourceId.equals(id))
+              ..limit(1))
+            .getSingleOrNull() !=
+        null;
 
 String episodeAliasPrefix(String feedUrl) =>
     'episode-id:${libCourseIdFor(feedUrl)}:';
@@ -50,10 +87,159 @@ Future<EpisodeAliases> episodeAliases(
   return (byId: byId, reserved: reserved);
 }
 
-/// Resolve the exceptions to GUID-based IDs without writing during preview.
-/// Never infer identity from an enclosure URL alone. A single media file
-/// can represent several episodes, and malformed UTF-8 can collapse GUIDs.
-Future<Map<String, EpisodeIdentity>> preservedEpisodeIds(
+/// A refusal to store a single or create an empty course is distinct from
+/// a format error. The feed itself may contain other, playable episodes.
+class EpisodeDeferred implements Exception {
+  const EpisodeDeferred();
+}
+
+/// Two independent sets of opaque IDs. Neither set maps a new GUID to an
+/// old row. No raw feed contents, URLs or titles are retained here.
+class PendingEpisodes {
+  PendingEpisodes(this.deferred, this.frozen);
+
+  final Set<String> deferred;
+  final Set<String> frozen;
+
+  static String key(String courseId) => 'pending-episodes:$courseId';
+
+  static Future<PendingEpisodes> read(
+    LibraryDatabase db,
+    String courseId,
+  ) async {
+    final raw = await db.metaValue(key(courseId));
+    if (raw == null) return PendingEpisodes({}, {});
+    final data = jsonDecode(raw) as Map<String, dynamic>;
+    return PendingEpisodes(
+      Set<String>.from(data['deferred'] as List),
+      Set<String>.from(data['frozen'] as List),
+    );
+  }
+
+  static Future<void> clear(LibraryDatabase db, String courseId) async {
+    await (db.delete(
+      db.libraryMeta,
+    )..where((m) => m.key.equals(key(courseId)))).go();
+  }
+
+  Future<void> save(LibraryDatabase db, String courseId) async {
+    if (deferred.isEmpty) return clear(db, courseId);
+    await db.setMeta(
+      key(courseId),
+      jsonEncode({'deferred': deferred.toList(), 'frozen': frozen.toList()}),
+    );
+  }
+
+  /// Re-evaluate evidence against the current database before writing.
+  /// The caller checks for an existing, committed alias separately.
+  Future<LibTrackRow?> inspect(
+    LibraryDatabase db,
+    String feedUrl,
+    EpisodeAliases aliases,
+    String guid,
+    Set<String> candidates,
+  ) async {
+    if (candidates.isEmpty) return null;
+    final id = libEpisodeId(feedUrl, guid);
+    if (aliases.byId.containsKey(id)) return null;
+    final found = <LibTrackRow>[];
+    for (final candidate in candidates) {
+      final prior = libEpisodeId(feedUrl, candidate);
+      if (aliases.reserved.contains(prior)) continue;
+      final row = await db.trackById(prior);
+      if (row != null && row.guid == candidate) {
+        deferred.add(id);
+        frozen.add(prior);
+        found.add(row);
+      }
+    }
+    return found.length == 1 ? found.single : null;
+  }
+
+  /// Called only inside the feed transaction after inspecting *all* items.
+  /// Resolving one must leave its unchosen siblings on hold.
+  Future<void> confirm(
+    LibraryDatabase db,
+    String feedUrl,
+    EpisodeAliases aliases,
+    String guid,
+    LibTrackRow saved,
+  ) async {
+    final id = libEpisodeId(feedUrl, guid);
+    if (!deferred.contains(id) ||
+        !frozen.contains(saved.id) ||
+        aliases.byId.containsKey(id) ||
+        aliases.byId.containsKey(saved.id) ||
+        aliases.reserved.contains(id) ||
+        aliases.reserved.contains(saved.id) ||
+        await episodeOwned(db, id)) {
+      throw const EpisodeDeferred();
+    }
+    await db.setMeta('${episodeAliasPrefix(feedUrl)}$id', saved.id);
+    await db.updateTrack(saved.id, LibTracksCompanion(guid: Value(guid)));
+    aliases.byId[id] = saved.id;
+    aliases.reserved.add(saved.id);
+    deferred.remove(id);
+    frozen.remove(saved.id);
+  }
+
+  bool blocks(String id) => deferred.contains(id) || frozen.contains(id);
+}
+
+bool hasReplacement(String guid) =>
+    guid.contains('�') || guid.toUpperCase().contains('%EF%BF%BD');
+
+/// Even if the publisher has already switched to UTF-8, the saved row
+/// could be from a Latin-1 or Windows-1252 window. Use these projections
+/// only to withhold writes, never as proof of identity.
+Set<String> legacyCandidates(String guid) {
+  const c1 =
+      '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f'
+      '\u0090‘’“”•–—˜™š›œ\u009džŸ';
+  final result = <String>{};
+  void project(String text, {bool uri = false}) {
+    if (text.codeUnits.every((c) => c <= 127)) return;
+    void add(String value) {
+      final candidate = uri ? Uri.encodeFull(value) : value;
+      if (candidate != guid || hasReplacement(candidate)) {
+        result.add(candidate);
+      }
+    }
+
+    if (text.contains('�')) add(text);
+    add(latin1.decode(utf8.encode(text)));
+    final bytes = <int>[];
+    for (final code in text.runes) {
+      if (code <= 255) {
+        bytes.add(code);
+      } else {
+        final index = c1.indexOf(String.fromCharCode(code));
+        if (index < 0) {
+          // A scalar outside both byte repertoires can survive as an XML
+          // character reference even when adjacent literal bytes are lost.
+          bytes.addAll(utf8.encode(String.fromCharCode(code)));
+        } else {
+          bytes.add(index + 0x80);
+        }
+      }
+    }
+    add(utf8.decode(bytes, allowMalformed: true));
+  }
+
+  project(guid);
+  if (guid.contains('%')) {
+    try {
+      project(Uri.decodeFull(guid), uri: true);
+    } on ArgumentError {
+      // An opaque GUID need not be a well-formed URI.
+    } on FormatException {
+      // Invalid UTF-8 inside an escape.
+    }
+  }
+  return result;
+}
+
+Future<FeedIdentities> preservedEpisodeIds(
   LibraryDatabase db,
   String feedUrl,
   ParsedFeed feed,
@@ -62,50 +248,46 @@ Future<Map<String, EpisodeIdentity>> preservedEpisodeIds(
 ) async {
   final aliases = await episodeAliases(db, feedUrl);
   final previous = _previousFeed(response, body);
-  final existing = aliases.byId;
-  if (existing.isEmpty && previous == null) return const {};
-  final reserved = aliases.reserved;
-  final oldByItem = <int, ParsedEpisode>{};
-  final oldGuids = <String>{};
-  final repeatedGuids = <String>{};
-  for (final e in previous?.episodes ?? <ParsedEpisode>[]) {
-    oldByItem[e.sourceIndex] = e;
-    if (!oldGuids.add(e.guid)) repeatedGuids.add(e.guid);
-  }
-  final current = <String>{};
+  final pending = await PendingEpisodes.read(db, libCourseIdFor(feedUrl));
+  final byItem = {
+    for (final e in previous?.episodes ?? <ParsedEpisode>[])
+      e.sourceIndex: e.guid,
+  };
+  final candidates = <String, Set<String>>{};
+  final saved = <String, LibTrackRow?>{};
   for (final e in feed.episodes) {
-    if (!current.add(e.guid)) repeatedGuids.add(e.guid);
+    final old = byItem[e.sourceIndex];
+    if (old != null && old != e.guid) {
+      (candidates[e.guid] ??= <String>{}).add(old);
+    }
+  }
+  for (final e in feed.episodes) {
+    final id = libEpisodeId(feedUrl, e.guid);
+    // A literal return of the old GUID must not overwrite a confirmed
+    // match or prevent unrelated items from refreshing.
+    if (aliases.reserved.contains(id)) pending.deferred.add(id);
+    (candidates[e.guid] ??= <String>{}).addAll(legacyCandidates(e.guid));
+    saved[e.guid] = await pending.inspect(
+      db,
+      feedUrl,
+      aliases,
+      e.guid,
+      candidates[e.guid]!,
+    );
   }
   final ids = <String, EpisodeIdentity>{};
   for (final e in feed.episodes) {
     final id = libEpisodeId(feedUrl, e.guid);
-    if (reserved.contains(id)) {
-      throw const FeedFormatException(
-        'A GUID would overwrite a restored episode',
+    if (aliases.byId.containsKey(id) ||
+        candidates[e.guid]!.isNotEmpty ||
+        pending.blocks(id)) {
+      ids[e.guid] = (
+        id: aliases.byId[id] ?? id,
+        candidates: candidates[e.guid]!,
+        deferred: pending.blocks(id),
+        saved: saved[e.guid],
       );
     }
-    final saved = existing[id];
-    if (saved != null) {
-      ids[e.guid] = (id: saved, oldUrl: null);
-      continue;
-    }
-    // The enclosure itself may have changed decoding, including when
-    // the URL supplies the GUID. Match the XML item, then verify the old
-    // GUID and its old enclosure against the stored row.
-    final old = oldByItem[e.sourceIndex];
-    if (old == null || old.guid == e.guid) continue;
-    final prior = libEpisodeId(feedUrl, old.guid);
-    if (reserved.contains(prior) || await db.trackById(id) != null) continue;
-    final row = await db.trackById(prior);
-    if (row == null || row.guid != old.guid || row.audioUrl != old.audioUrl) {
-      continue;
-    }
-    if (repeatedGuids.contains(e.guid) ||
-        repeatedGuids.contains(old.guid) ||
-        current.contains(old.guid)) {
-      throw const FeedFormatException('Ambiguous legacy episode identity');
-    }
-    ids[e.guid] = (id: prior, oldUrl: old.audioUrl);
   }
-  return ids;
+  return (ids: ids, deferred: pending.deferred.length);
 }
