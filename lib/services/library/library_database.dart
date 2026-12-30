@@ -357,7 +357,7 @@ class _PlaylistRemoval {
   final List<OccurrenceReceiptRow> receipts;
   // An ACK can arrive while Undo is visible. A missing row consumes
   // the receipt without reserving a check against a later refresh.
-  final lateReceipts = <String, PlaylistOccurrence?>{};
+  final lateReceipts = <String, PlaylistReceipt?>{};
   bool superseded = false;
 }
 
@@ -380,8 +380,14 @@ class _PlaylistRemoval {
   ],
 )
 class LibraryDatabase extends _$LibraryDatabase {
-  LibraryDatabase(super.executor, {Future<String?> Function()? readBatchToken})
-    : _readBatchToken = readBatchToken;
+  LibraryDatabase(
+    super.executor, {
+    Future<String?> Function()? readBatchToken,
+    Future<List<String>> Function()? readReceipts,
+  }) : _readBatchToken = readBatchToken,
+       _readReceipts = readReceipts;
+
+  final Future<List<String>> Function()? _readReceipts;
 
   final Future<String?> Function()? _readBatchToken;
 
@@ -389,9 +395,11 @@ class LibraryDatabase extends _$LibraryDatabase {
   /// no platform channel.
   factory LibraryDatabase.open({
     required Future<String?> Function() readBatchToken,
+    required Future<List<String>> Function() readReceipts,
   }) => LibraryDatabase(
     LazyDatabase(() => driftDatabase(name: 'meditejo_library')),
     readBatchToken: readBatchToken,
+    readReceipts: readReceipts,
   );
 
   @override
@@ -673,9 +681,11 @@ class LibraryDatabase extends _$LibraryDatabase {
             mode: InsertMode.insertOrIgnore,
           );
         });
-        for (final row in removal.lateReceipts.values) {
-          if (row != null && await containsPlaylistRows([row])) {
-            await setOccurrenceCompleted(row, completed: true);
+        for (final receipt in removal.lateReceipts.values) {
+          if (receipt != null &&
+              receipt.owner == await _rowOwner(receipt.row, removal.owner) &&
+              await containsPlaylistRows([receipt.row])) {
+            await setOccurrenceCompleted(receipt.row, completed: true);
           }
         }
         return true;
@@ -774,7 +784,7 @@ class LibraryDatabase extends _$LibraryDatabase {
     final course = captured?.row.courseId ?? origin?.courseId;
     final ordinal = captured?.row.ordinal ?? origin?.ordinal ?? 0;
     final owner = captured != null
-        ? captured.owner
+        ? captured.courseOwner
         : (course != null ? await playlistOwner(course) : null);
     await into(playbackPositions).insertOnConflictUpdate(
       PlaybackPositionsCompanion.insert(
@@ -873,15 +883,66 @@ class LibraryDatabase extends _$LibraryDatabase {
   Future<void> _clearBatch() =>
       (delete(libraryMeta)..where((m) => m.key.equals(_batchKey))).go();
 
+  // A stats write can succeed while the matching SQLite receipt fails.
+  // On a manual clear, consume those exact credits too. A later replay
+  // must not check the row again. Never guess ordering from the clock.
+  Future<List<String>> _pendingCredits(
+    String course,
+    String owner,
+    Set<PlaylistOccurrence> rows,
+  ) async {
+    final credits = await _readReceipts?.call();
+    if (credits == null || credits.isEmpty) return [];
+    final pending = <String>{};
+    for (final id in credits) {
+      if (!id.contains('@playlist-v1:')) continue;
+      try {
+        if (jsonDecode(id) case ['completion', String target, int _]) {
+          final receipt = PlaylistReceipt.decode(target);
+          if (receipt != null &&
+              receipt.courseOwner == owner &&
+              rows.contains(receipt.row)) {
+            pending.add(id);
+          }
+        }
+      } on FormatException {
+        // Legacy receipt IDs may be opaque.
+      }
+    }
+    if (pending.isNotEmpty) {
+      final saved = await (select(
+        occurrenceReceipts,
+      )..where((r) => r.courseId.equals(course))).get();
+      pending.removeAll(saved.map((r) => r.receiptId));
+    }
+    return pending.toList();
+  }
+
+  Future<void> _consumeCredits(String course, Iterable<String> pending) async {
+    for (final id in pending) {
+      await into(occurrenceReceipts).insert(
+        OccurrenceReceiptsCompanion.insert(courseId: course, receiptId: id),
+        mode: InsertMode.insertOrIgnore,
+      );
+    }
+  }
+
   Future<bool> _recoverBatch() => transaction(() async {
     final raw = await metaValue(_batchKey);
     if (raw == null) return false;
-    final [String token, String course, String owner, bool checked, List rows] =
-        jsonDecode(raw) as List;
+    final [
+      String token,
+      String course,
+      String owner,
+      bool checked,
+      List rows,
+      ...pending,
+    ] = jsonDecode(raw) as List;
     final saved =
         token == await _readBatchToken?.call() &&
         owner == await metaValue(_ownerKey(course));
     if (saved) {
+      await _consumeCredits(course, pending.cast<String>());
       for (final row in rows) {
         final [String track, int ordinal] = row as List;
         await setOccurrenceCompleted((
@@ -921,9 +982,15 @@ class LibraryDatabase extends _$LibraryDatabase {
     final mixed = repeats.isNotEmpty && shared;
     String? owner;
     String? token;
-    if (mixed) {
+    var pending = <String>[];
+    if (mixed || (!completed && repeats.isNotEmpty)) {
       owner = await playlistOwner(course);
       if (owner == null || !await containsPlaylistRows(rows)) return false;
+      if (!completed) {
+        pending = await _pendingCredits(course, owner, repeats.toSet());
+      }
+    }
+    if (mixed) {
       token = await _newToken();
       await setMeta(
         _batchKey,
@@ -935,18 +1002,20 @@ class LibraryDatabase extends _$LibraryDatabase {
           [
             for (final row in repeats) [row.trackId, row.ordinal],
           ],
+          ...pending,
         ]),
       );
     }
     try {
       return await transaction(() async {
-        if ((mixed && owner != await metaValue(_ownerKey(course))) ||
+        if ((owner != null && owner != await metaValue(_ownerKey(course))) ||
             (repeats.isNotEmpty &&
                 (await entryById(course))?.kind != 'course') ||
             !await containsPlaylistRows(rows)) {
           if (mixed) await _clearBatch();
           return false;
         }
+        await _consumeCredits(course, pending);
         for (final key in repeats) {
           await setOccurrenceCompleted(key, completed: completed);
         }
@@ -994,24 +1063,72 @@ class LibraryDatabase extends _$LibraryDatabase {
       course.substring('yt-playlist-'.length),
     );
     if (playlist == null) return false;
-    // Validate the whole batch before Mark all can mutate either store.
-    final counts = <String, int>{};
-    try {
-      final ids = jsonDecode(playlist.videoIds);
-      if (ids is! List) return false;
-      for (final id in ids) {
-        if (id is! String) return false;
-        counts.update('yt-video-$id', (n) => n + 1, ifAbsent: () => 1);
-      }
-    } on FormatException {
-      return false;
-    }
+    final counts = _videoCounts(playlist.videoIds);
     return rows.every(
       (key) =>
           key.courseId == course &&
           key.ordinal >= 0 &&
           key.ordinal < (counts[key.trackId] ?? 0),
     );
+  }
+
+  Map<String, int> _videoCounts(String source) {
+    final counts = <String, int>{};
+    try {
+      final ids = jsonDecode(source);
+      if (ids is! List) return {};
+      for (final id in ids) {
+        if (id is! String) return {};
+        counts.update('yt-video-$id', (n) => n + 1, ifAbsent: () => 1);
+      }
+    } on FormatException {
+      return {};
+    }
+    return counts;
+  }
+
+  // These tokens describe the cached source list, independent of a save or
+  // Undo. Keep only repeated rows still in that list, never past receipts.
+  String _copyKey(PlaylistOccurrence row) => '${row.trackId}:${row.ordinal}';
+
+  Future<Map<String, String>> _copyVersions(String course) async {
+    final raw = await metaValue('playlist-copies:$course');
+    return raw == null ? {} : (jsonDecode(raw) as Map).cast<String, String>();
+  }
+
+  /// Run inside the source refresh transaction. A receipt can still be in
+  /// the native queue before either stats or its SQLite ACK was saved. A new
+  /// copy must not accept that receipt, even when its ordinal is reused.
+  Future<void> preparePlaylistRefresh(String id, List<String> videoIds) async {
+    final before = await youtubePlaylist(id);
+    if (before == null || before.videoIds == jsonEncode(videoIds)) return;
+    final course = 'yt-playlist-$id';
+    final counts = _videoCounts(before.videoIds);
+    final versions = await _copyVersions(course);
+    final next = <String, String>{};
+    final rows = playlistOccurrences(
+      course,
+      videoIds.map((id) => 'yt-video-$id'),
+    );
+    String? token;
+    for (final row in rows) {
+      if (row.ordinal == 0) continue;
+      final key = _copyKey(row);
+      if (row.ordinal >= (counts[row.trackId] ?? 0)) {
+        next[key] = token ??= await _newToken();
+      } else if (versions[key] case final existing?) {
+        next[key] = existing;
+      }
+    }
+    if (token != null || next.length != versions.length) {
+      await setMeta('playlist-copies:$course', jsonEncode(next));
+    }
+  }
+
+  Future<String?> _rowOwner(PlaylistOccurrence row, String? owner) async {
+    if (owner == null || row.ordinal == 0) return owner;
+    final version = (await _copyVersions(row.courseId))[_copyKey(row)];
+    return version == null ? owner : '$owner:$version';
   }
 
   Future<String> capturePlaylistTarget(
@@ -1021,7 +1138,7 @@ class LibraryDatabase extends _$LibraryDatabase {
     if (key.ordinal > 0 && !await containsPlaylistRows([key])) {
       return PlaylistReceipt.creditOnly(key.trackId);
     }
-    final owner = await playlistOwner(key.courseId);
+    final owner = await _rowOwner(key, await playlistOwner(key.courseId));
     return PlaylistReceipt(key, owner, kind: kind).encode();
   });
 
@@ -1039,26 +1156,26 @@ class LibraryDatabase extends _$LibraryDatabase {
     String receiptId,
   ) => transaction(() async {
     final current = await metaValue(_ownerKey(key.courseId));
-    if (current != owner) {
-      if (current != null) return;
+    if (current == null) {
       for (final ref in _removals) {
         final removal = ref.target;
         if (removal == null ||
             removal.superseded ||
             removal.entry.sourceId != key.courseId ||
-            removal.owner != owner) {
+            await _rowOwner(key, removal.owner) != owner) {
           continue;
         }
         if (!removal.lateReceipts.containsKey(receiptId) &&
             !removal.receipts.any((r) => r.receiptId == receiptId)) {
           removal.lateReceipts[receiptId] = await containsPlaylistRows([key])
-              ? key
+              ? PlaylistReceipt(key, owner)
               : null;
         }
         break;
       }
       return;
     }
+    if (await _rowOwner(key, current) != owner) return;
     final previous =
         await (select(occurrenceReceipts)..where(
               (r) =>

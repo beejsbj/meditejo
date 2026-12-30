@@ -59,6 +59,7 @@ void main() {
     late LibraryDatabase db;
     late LibraryStore store;
     String? savedBatch;
+    final credits = <String>[];
 
     Future<void> refresh(String ids) async {
       await db
@@ -77,9 +78,11 @@ void main() {
 
     setUp(() async {
       savedBatch = null;
+      credits.clear();
       db = LibraryDatabase(
         NativeDatabase.memory(),
         readBatchToken: () async => savedBatch,
+        readReceipts: () async => credits,
       );
       await refresh('["a","b","a"]');
       store = LibraryStore(db);
@@ -125,6 +128,85 @@ void main() {
         expect(await db.completedOccurrences(_one), {_repeat});
       },
     );
+
+    test('a replacement repeat cannot inherit a queued completion', () async {
+      Future<void> replace(List<String> ids) => db.transaction(() async {
+        await db.preparePlaylistRefresh('one', ids);
+        await refresh(jsonEncode(ids));
+      });
+      Future<PlaylistReceipt> capture() async => PlaylistReceipt.decode(
+        await db.capturePlaylistTarget(_repeat, kind: 'talks'),
+      )!;
+      final original = await capture();
+      final old = original.owner!;
+      await replace(['b', 'a', 'a']);
+      expect((await capture()).owner, old);
+
+      // One event is waiting on SQLite and another is still in the player.
+      await replace(['a', 'b']);
+      await db.customStatement(
+        "CREATE TRIGGER fail_ack BEFORE INSERT ON occurrence_receipts BEGIN SELECT RAISE(ABORT, 'injected'); END",
+      );
+      await expectLater(
+        db.applyOccurrenceReceipt(_repeat, old, 'retry'),
+        throwsA(isA<SqliteException>()),
+      );
+      await db.customStatement('DROP TRIGGER fail_ack');
+      await replace(['a', 'b', 'a']);
+      await db.applyOccurrenceReceipt(_repeat, old, 'retry');
+      await db.applyOccurrenceReceipt(_repeat, old, 'not yet credited');
+      expect(await db.completedOccurrences(_one), isEmpty);
+
+      final fresh = await capture();
+      expect(fresh.courseOwner, old);
+      expect(fresh.owner, isNot(old));
+      await replace(['other', 'a', 'b', 'a']);
+      expect((await capture()).owner, fresh.owner);
+      await store.savePosition(
+        _a,
+        12000,
+        60000,
+        completionTarget: fresh.encode(),
+      );
+      expect((await store.savedPlaces()).single.openedFrom, _repeat);
+      await db.applyOccurrenceReceipt(_repeat, fresh.owner!, 'new listen');
+      expect(await db.completedOccurrences(_one), {_repeat});
+
+      final id = jsonEncode(['completion', fresh.encode(), 42]);
+      credits.add(id);
+      expect(
+        await store.setOccurrencesCompleted([_repeat], completed: false),
+        isTrue,
+      );
+      final undo = (await store.removePlaylistWithUndo(_one))!;
+      await db.applyOccurrenceReceipt(_repeat, fresh.owner!, id);
+      await undo();
+      await db.applyOccurrenceReceipt(_repeat, fresh.owner!, id);
+      expect(await db.completedOccurrences(_one), isEmpty);
+    });
+
+    test('Undo rechecks a late receipt against the current copy', () async {
+      final owner = (await db.playlistOwner(_one))!;
+      final undo = (await store.removePlaylistWithUndo(_one))!;
+      await db.applyOccurrenceReceipt(_repeat, owner, 'late');
+      for (final ids in [
+        ['a', 'b'],
+        ['a', 'b', 'a'],
+      ]) {
+        await db.transaction(() async {
+          await db.preparePlaylistRefresh('one', ids);
+          await refresh(jsonEncode(ids));
+        });
+      }
+      await undo();
+      expect(await db.completedOccurrences(_one), isEmpty);
+      final target = await db.capturePlaylistTarget(_repeat, kind: 'practice');
+      final added = PlaylistReceipt.decode(target)!.owner!;
+      final restore = (await store.removePlaylistWithUndo(_one))!;
+      await db.applyOccurrenceReceipt(_repeat, added, 'new');
+      await restore();
+      expect(await db.completedOccurrences(_one), {_repeat});
+    });
 
     test(
       'late completion has no effect on a new copy after remove and add',
@@ -300,6 +382,44 @@ void main() {
       expect(await last.completedOccurrences(_one), isEmpty);
       await last.close();
     });
+
+    for (final bulk in [false, true]) {
+      test('clear before receipt retry survives Undo (bulk: $bulk)', () async {
+        final owner = (await db.playlistOwner(_one))!;
+        final target = PlaylistReceipt(_repeat, owner).encode();
+        final id = jsonEncode(['completion', target, 42]);
+        await db.setOccurrenceCompleted(_repeat, completed: true);
+        credits.add(id);
+        await db.customStatement(
+          "CREATE TRIGGER fail_ack BEFORE INSERT ON occurrence_receipts BEGIN SELECT RAISE(ABORT, 'injected'); END",
+        );
+        await expectLater(
+          db.applyOccurrenceReceipt(_repeat, owner, id),
+          throwsA(isA<SqliteException>()),
+        );
+        await db.customStatement('DROP TRIGGER fail_ack');
+        final saved = await store.setOccurrencesCompleted(
+          [if (bulk) (courseId: _one, trackId: _a, ordinal: 0), _repeat],
+          completed: false,
+          beforeCommit: bulk
+              ? (token) async {
+                  savedBatch = token;
+                  throw StateError('interrupted after preferences');
+                }
+              : null,
+        );
+        expect(saved, isTrue);
+        expect(await db.completedOccurrences(_one), isEmpty);
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        await db.applyOccurrenceReceipt(_repeat, owner, id);
+        await undo();
+        await db.applyOccurrenceReceipt(_repeat, owner, id);
+        expect(await db.completedOccurrences(_one), isEmpty);
+        final fresh = jsonEncode(['completion', target, 41]);
+        await db.applyOccurrenceReceipt(_repeat, owner, fresh);
+        expect(await db.completedOccurrences(_one), {_repeat});
+      });
+    }
 
     test('failed receipt rolls back the check and retry commits both', () async {
       final owner = (await db.playlistOwner(_one))!;

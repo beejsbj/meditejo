@@ -190,12 +190,122 @@ class CueMathTest {
     }
 
     @Test fun aLineFollowsItsBellAndNeverStartsInTheLastMinute() {
-        assertEquals(304_000.0, CueMath.spokenAt(300_000.0, bellRang = true), 0.0)
-        assertEquals(300_000.0, CueMath.spokenAt(300_000.0, bellRang = false), 0.0)
-        val end = 600_000.0
-        assertTrue(CueMath.spokenAllowed(end - 60_000.0, end))
-        assertFalse(CueMath.spokenAllowed(end - 59_999.0, end))
-        assertTrue(CueMath.spokenAllowed(10_000_000.0, null)) // open-ended: no end to keep quiet before
+        val due = CueMath.spokenAt(300_000.0, bellRang = true)
+        assertEquals(304_000.0, due, 0.0)
+        val end = 364_000.0
+        assertTrue(CueMath.spokenAllowed(due, due, end))
+        assertFalse(CueMath.spokenAllowed(due, due + 1, end))
+        assertFalse(CueMath.spokenAllowed(due, due, end - 1))
+    }
+
+    @Test fun aLateIntervalWithoutABellAlsoKeepsTheLastMinuteQuiet() {
+        val due = CueMath.spokenAt(300_000.0, bellRang = false)
+        assertEquals(300_000.0, due, 0.0)
+        assertTrue(CueMath.spokenAllowed(due, due + 1000, 361_000.0))
+        assertFalse(CueMath.spokenAllowed(due, due + 1000, 360_000.0))
+    }
+
+    @Test fun aPulseDuringTheSameTickCanCrossTheQuietMinute() {
+        val due = CueMath.spokenAt(60_000.0, bellRang = false)
+        val dispatch = CueMath.advance(due, 60_000, 60_010, 1.0)
+        assertTrue(CueMath.spokenAllowed(due, due, 120_000.0))
+        assertFalse(CueMath.spokenAllowed(due, dispatch, 120_000.0))
+    }
+
+    @Test fun aLineCanWaitAtMostThreeSecondsEvenWithNoEnd() {
+        val due = 300_000.0
+        for (end in listOf(600_000.0, null)) {
+            assertFalse(CueMath.spokenAllowed(due, due - 1, end))
+            assertTrue(CueMath.spokenAllowed(due, due + 3000, end))
+            assertFalse(CueMath.spokenAllowed(due, due + 3001, end))
+        }
+    }
+
+    @Test fun lateHalfwayTickAndDecodeShareOneWindowWithoutABell() {
+        val end = 240_000.0
+        val tick = 121_400.0
+        val due = CueMath.spokenAt(CueMath.halfwayVoiceBase(tick, end, false), false)
+        assertEquals(120_000.0, due, 0.0)
+        assertTrue(CueMath.spokenAllowed(due, 123_000.0, end))
+        assertFalse(CueMath.spokenAllowed(due, 123_001.0, end))
+        assertFalse(CueMath.spokenAllowed(due, 124_000.0, end))
+        assertEquals(125_400.0, CueMath.spokenAt(CueMath.halfwayVoiceBase(tick, end, true), true), 0.0)
+    }
+
+    @Test fun pulseAndLateDecodeShareTheLastSeventeenMilliseconds() {
+        val tick = 60_000.0
+        val now = CueMath.advance(tick, 60_000, 60_010, 1.0)
+        val end = 120_017.0
+        val poll = CueMath.nextSpokenPoll(tick, now, end)
+        val wake = now + CueMath.nextCueWait(poll, tick, poll, now)
+        assertEquals(60_017.0, wake, 0.0)
+        assertTrue(CueMath.spokenAllowed(tick, wake, end))
+        assertFalse(CueMath.spokenAllowed(tick, wake + 1, end))
+        assertEquals(7.0, CueMath.nextCueWait(60_015.0, tick, poll, now), 0.0)
+        assertEquals(5.0, CueMath.nextCueWait(60_005.0, tick, poll, now), 0.0)
+    }
+
+    @Test fun decoderPollWakesAtTheQuietBoundaryOrTheOriginalDeadline() {
+        val due = 5_339_983.0
+        val end = 5_400_000.0
+        val next = CueMath.nextSpokenPoll(due, due, end)
+        assertEquals(5_340_000.0, next, 0.0)
+        assertTrue(CueMath.spokenAllowed(due, next, end))
+        assertFalse(CueMath.spokenAllowed(due, next + 1, end))
+        assertEquals(Double.MAX_VALUE, CueMath.nextSpokenPoll(due, next, end), 0.0)
+        assertEquals(due + 100, CueMath.nextSpokenPoll(due, due, null), 0.0)
+        assertEquals(due + 3000, CueMath.nextSpokenPoll(due, due + 2950, null), 0.0)
+    }
+
+    @Test fun aRejectedBellLeavesRoomForTheNextLineAfterAStalledDecode() {
+        val retry = SpokenRetry()
+        assertTrue(retry.waitFor("stalled", loading = true))
+        assertFalse(retry.waitFor("stalled", loading = true))
+        fun allowed(interval: Double, rang: Boolean, end: Double?): Boolean {
+            val due = CueMath.spokenAt(interval, rang)
+            return CueMath.spokenAllowed(due, due, end)
+        }
+        assertFalse(allowed(240_000.0, true, 300_000.0))
+        assertTrue(allowed(240_000.0, false, 300_000.0))
+        assertTrue(allowed(236_000.0, true, 300_000.0))
+        assertTrue(allowed(240_000.0, true, null))
+    }
+
+    @Test fun pendingVoiceBelongsToTheLiveScheduleEvenWithThePackStillSelected() {
+        val halfway = CueConfig(isTimer = true, intervalHalfway = true, spokenLines = listOf("one", "two"))
+        val off = halfway.copy(intervalHalfway = false)
+        val every = off.copy(intervalMinutes = 2)
+        assertTrue(off.hasSpoken)
+        assertFalse(off.keepsPendingVoice(halfway))
+        assertFalse(off.keepsPendingVoice(every))
+        assertFalse(every.keepsPendingVoice(halfway))
+        assertFalse(halfway.keepsPendingVoice(every))
+        assertFalse(every.copy(intervalMinutes = 1).keepsPendingVoice(every))
+        assertFalse(halfway.copy(spokenLines = listOf("new")).keepsPendingVoice(halfway))
+        assertTrue(halfway.copy(spokenVolume = 0.1, spokenLines = listOf("two", "one")).keepsPendingVoice(halfway))
+        assertTrue(every.copy(spokenVolume = 0.1).keepsPendingVoice(every))
+    }
+
+    @Test fun failedAndStalledClipsCannotStarveTheRestOfAPack() {
+        val retry = SpokenRetry()
+        assertFalse(retry.waitFor("bad", loading = false))
+        assertTrue(retry.waitFor("slow", loading = true))
+        assertFalse(retry.waitFor("slow", loading = false))
+        assertTrue(retry.waitFor("stalled", loading = true))
+        assertFalse(retry.waitFor("stalled", loading = true))
+        assertTrue(retry.waitFor("another", loading = true))
+        retry.clear()
+        assertTrue(retry.waitFor("another", loading = true))
+    }
+
+    @Test fun reshufflingTwoStalledClipsDoesNotRenewEitherRetry() {
+        val retry = SpokenRetry()
+        assertTrue(retry.waitFor("A", loading = true))
+        assertTrue(retry.waitFor("B", loading = true))
+        assertFalse(retry.waitFor("A", loading = true))
+        assertFalse(retry.waitFor("B", loading = true))
+        retry.clear()
+        assertTrue(retry.waitFor("A", loading = true))
     }
 
     @Test fun noLineIsSpokenTwiceEvenAfterAReshuffle() {

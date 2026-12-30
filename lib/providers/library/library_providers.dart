@@ -34,6 +34,7 @@ import 'package:path_provider/path_provider.dart';
 final libraryDatabaseProvider = Provider<LibraryDatabase>((ref) {
   final manager = ref.read(statsManagerProvider);
   final db = LibraryDatabase.open(
+    readReceipts: () async => (await manager.localAllStats).completionReceipts,
     readBatchToken: () async =>
         (await manager.localAllStats).playlistBatchToken,
   );

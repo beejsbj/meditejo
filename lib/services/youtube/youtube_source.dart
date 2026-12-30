@@ -538,6 +538,8 @@ class YoutubeSource
           );
         }
         final description = playlist.description ?? '';
+        final ids = playlist.items.map((i) => i.videoId).toList();
+        await db.preparePlaylistRefresh(id, ids);
         await db
             .into(db.youtubePlaylists)
             .insertOnConflictUpdate(
@@ -546,9 +548,7 @@ class YoutubeSource
                 title: playlist.title,
                 uploader: playlist.uploader,
                 thumbnail: playlist.thumbnail,
-                videoIds: jsonEncode(
-                  playlist.items.map((i) => i.videoId).toList(),
-                ),
+                videoIds: jsonEncode(ids),
                 lastCheckedAt: _clock(),
                 // A failed read of the description is not a deleted one.
                 description: description.isEmpty

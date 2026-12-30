@@ -11,6 +11,9 @@ class PlaylistReceipt {
   // A repeat started outside the library still earns time, without recording
   // a check against a future addition of the same playlist.
   final String? owner;
+  // Only replacement copies have a suffix. Resume and manual clears use
+  // the saved playlist identity, including for receipts from older builds.
+  String? get courseOwner => owner?.split(':').first;
   // The cue classification at start survives removal and process death.
   final String? kind;
   static const _prefix = '@playlist-v1:';

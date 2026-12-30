@@ -1,45 +1,4 @@
 #!/bin/zsh
 
-# Exit on error
-set -e
-
-echo "🧹 Cleaning project..."
-flutter clean
-
-# Extract version number from pubspec.yaml
-VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
-echo "📱 Building APK for version $VERSION..."
-
-flutter build apk --flavor prod --release --target-platform android-arm64
-
-# Define source and destination paths
-SOURCE_APK="build/app/outputs/apk/prod/release/app-prod-release.apk"
-DEST_APK="build/app/outputs/apk/prod/release/meditejo-${VERSION}.apk"
-
-# Check if the APK was built successfully
-if [ -f "$SOURCE_APK" ]; then
-  echo "✅ APK built successfully"
-
-  # Rename the APK
-  cp "$SOURCE_APK" "$DEST_APK"
-
-  # Get full path
-  FULL_PATH="$(pwd)/$DEST_APK"
-
-  echo "🏷️ APK renamed to meditejo-${VERSION}.apk"
-  echo "📂 APK location: $DEST_APK"
-  echo "📂 Full path: $FULL_PATH"
-else
-  echo "❌ Failed to build APK"
-  exit 1
-fi
-
-echo "✨ Build process completed successfully"
-
-# Open Finder and reveal the APK
-open -R "$DEST_APK"
-
-# Open Telegram app
-open -a "Telegram"
-
-echo "📤 Finder opened at APK location, and Telegram launched"
+echo "Legacy Android builds are retired. See docs/fork/BUILD.md for tools/meditejo/build_apk.sh." >&2
+exit 1
