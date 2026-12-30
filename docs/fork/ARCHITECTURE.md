@@ -833,10 +833,10 @@ visible foreground frame of the end screen acknowledges it on disk. Disposing
 the outgoing player during a transition leaves that responsibility with the
 incoming route. A live iOS player records its gated terminal event in Dart.
 Cancelling playback clears only that player's request.
-On upgrade, an older pending record remains eligible for 24 hours after
-its stored `completedAt`. Older versions used that field for both early
-credit and a true end, so an early credit from an older version may still
-show a screen once.
+On upgrade, discard only the pending screen request if it lacks a session
+ID. Older versions wrote `completedAt` for listening credit as early as 90%.
+A genuine pending end from that version may also be skipped. Earned history,
+pending credit replay and Resume remain independent.
 
 `StatsManager` persists `local_all_stats`. Android retains unacknowledged
 credits in `MeditoAudioPrefs`, while iOS queues failed saves with

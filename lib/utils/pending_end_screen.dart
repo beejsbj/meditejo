@@ -257,14 +257,18 @@ class PendingEndScreen {
     if (hasLivePlayer || _claim != null) return null;
     final record = _read(prefs);
     if (record == null) return null;
+    final id = record[_sessionIdKey];
+    // Before session IDs, listening credit could set completedAt mid-play.
+    // Discard only the screen request, even if the old play really ended.
+    if (id is! String || id.isEmpty) {
+      await clear(prefs);
+      return null;
+    }
     final saved = prefs.getString(prefsKey)!;
-    // Older installations have completedAt but no session ID. Preserve a
-    // screen already marked on upgrade, never infer one from replayed stats.
     var completedAt = record[_completedAtKey] as int?;
     final startedAt = record[_startedAtKey] as int;
-    final id = record[_sessionIdKey];
     final read = readTerminal ?? PendingEndScreen.readTerminal;
-    final native = completedAt == null && id is String && read != null;
+    final native = completedAt == null && read != null;
     if (native) {
       completedAt = await _terminalTime(read, id);
       // Playback or another restore may have won while the channel replied.

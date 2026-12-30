@@ -281,7 +281,7 @@ void main() {
         PendingEndScreen.playerUnmounted();
         await PendingEndScreen.clear(prefs);
         SharedPreferences.setMockInitialValues({
-          if (saved != null) PendingEndScreen.prefsKey: saved,
+          PendingEndScreen.prefsKey: ?saved,
         });
         prefs = await SharedPreferences.getInstance();
         Future<PendingEndScreenEntry?> restore() =>
@@ -411,25 +411,31 @@ void main() {
     },
   );
 
-  test(
-    'an older installation already marked a record before upgrade',
-    () async {
-      await prefs.setString(
-        PendingEndScreen.prefsKey,
-        jsonEncode({
-          'request': request.toJson(),
-          'startedAt': started.millisecondsSinceEpoch,
-          'completedAt': finishedMs,
-        }),
-      );
-      final entry = await PendingEndScreen.claimCompleted(
-        prefs,
-        now: started.add(const Duration(hours: 2)),
-        readTerminal: (_) async => fail('No session ID before the upgrade'),
-      );
-      expect(entry?.request, request);
-      await entry!.presented();
-      expect(await PendingEndScreen.claimCompleted(prefs), isNull);
-    },
-  );
+  test('a pre-upgrade 91% credit cannot restore an end screen', () async {
+    final legacy = jsonEncode({
+      'request': request.toJson(),
+      'priorStats': LocalAllStats.empty().toJson(),
+      'startedAt': started.millisecondsSinceEpoch,
+      'completedAt':
+          started.millisecondsSinceEpoch + request.duration * 91 ~/ 100,
+    });
+    final store = StatsPreferencesStore.install({
+      PendingEndScreen.prefsKey: legacy,
+    });
+    prefs = await SharedPreferences.getInstance();
+    Future<PendingEndScreenEntry?> restore() => PendingEndScreen.claimCompleted(
+      prefs,
+      now: started.add(const Duration(hours: 2)),
+    );
+
+    // Even if cleanup fails, the old marker cannot prove playback ended.
+    store.onRemove = (_, _) async => false;
+    expect(await restore(), isNull);
+    await prefs.reload();
+    expect(prefs.getString(PendingEndScreen.prefsKey), legacy);
+    store.onRemove = null;
+    expect(await restore(), isNull);
+    await prefs.reload();
+    expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
+  });
 }

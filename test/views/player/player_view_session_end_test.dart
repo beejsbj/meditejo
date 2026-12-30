@@ -486,7 +486,7 @@ void main() {
 
     // Relaunch using only the snapshot taken before the old player disposed.
     SharedPreferences.setMockInitialValues({
-      if (afterFrame != null) PendingEndScreen.prefsKey: afterFrame,
+      PendingEndScreen.prefsKey: ?afterFrame,
     });
     final restarted = await SharedPreferences.getInstance();
     expect(await PendingEndScreen.claimCompleted(restarted), isNull);
