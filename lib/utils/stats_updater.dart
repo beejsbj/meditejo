@@ -191,6 +191,7 @@ Future<bool> _handleStats(
     final label = await labelSessionCompletion(
       newAudioCompleted.id,
       capturedCourse: receipt?.row.courseId,
+      capturedKind: receipt?.kind,
     );
     await statsManager.addAudioCompleted(
       newAudioCompleted,

@@ -234,11 +234,11 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
           ? null
           : await ref.read(libraryStoreProvider).db.playlistOwner(course);
       if (generation != _generation) return;
-      target = PlaylistReceipt((
-        courseId: course,
-        trackId: request.trackId,
-        ordinal: ordinal,
-      ), owner).encode();
+      target = PlaylistReceipt(
+        (courseId: course, trackId: request.trackId, ordinal: ordinal),
+        owner,
+        kind: scope.kind.name,
+      ).encode();
     }
 
     final trackData = pigeon.Track(

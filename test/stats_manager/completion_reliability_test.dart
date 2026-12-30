@@ -74,7 +74,9 @@ void main() {
         LibraryDraft(sourceId: course, kind: LibraryKind.course, title: course),
       );
       final owner = (await db.playlistOwner(course))!;
-      final delayed = payload(id: PlaylistReceipt(repeat, owner).encode());
+      final delayed = payload(
+        id: PlaylistReceipt(repeat, owner, kind: 'talks').encode(),
+      );
       SessionLabelRegistry.remember(a, courseId: 'yt-playlist-later');
       await db.customStatement(
         "CREATE TRIGGER fail_ack BEFORE INSERT ON occurrence_receipts BEGIN SELECT RAISE(ABORT, 'injected'); END",
@@ -88,6 +90,7 @@ void main() {
       expect(after.totalTimeListened, 600000);
       expect(after.audioCompleted!.single.id, a);
       expect(after.audioCompleted!.single.courseId, course);
+      expect(after.audioCompleted!.single.kind, 'talks');
       expect(after.tracksChecked ?? [], isEmpty);
       expect(await db.completedOccurrences(course), {repeat});
 
@@ -137,6 +140,38 @@ void main() {
         replayed.playlistTarget,
       );
       expect(await db.completedOccurrences(course), isEmpty);
+    },
+  );
+
+  test(
+    'captured kind survives a removed playlist and a later same-video start',
+    () async {
+      const id = 'yt-video-a';
+      const course = 'yt-playlist-one';
+      addTearDown(SessionLabelRegistry.clear);
+      SessionLabelRegistry.remember(id, courseId: course, kind: 'talks');
+      expect(
+        (await labelSessionCompletion(id, capturedCourse: course)).kind,
+        'talks',
+      );
+      SessionLabelRegistry.remember(
+        id,
+        courseId: 'yt-playlist-two',
+        kind: 'practice',
+      );
+      expect(
+        (await labelSessionCompletion(id, capturedCourse: course)).kind,
+        isNull,
+      );
+      SessionLabelRegistry.clear();
+      expect(
+        (await labelSessionCompletion(
+          id,
+          capturedCourse: course,
+          capturedKind: 'talks',
+        )).kind,
+        'talks',
+      );
     },
   );
 

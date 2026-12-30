@@ -67,12 +67,19 @@ Future<SessionLabel> Function(String trackId)? sessionLabelOverride;
 Future<SessionLabel> labelSessionCompletion(
   String trackId, {
   String? capturedCourse,
+  String? capturedKind,
 }) async {
   final override = sessionLabelOverride;
   if (override != null) return override(trackId);
-  final fallback = capturedCourse == null
-      ? SessionLabelRegistry.recall(trackId) ?? SessionLabel.unknown
-      : SessionLabel(courseId: capturedCourse);
+  final recent = SessionLabelRegistry.recall(trackId);
+  final remembered = capturedCourse == null
+      ? recent
+      : capturedKind != null
+      ? SessionLabel(courseId: capturedCourse, kind: capturedKind)
+      : recent?.courseId == capturedCourse
+      ? recent
+      : null;
+  final fallback = remembered ?? SessionLabel(courseId: capturedCourse);
   // A timer is practice by definition; a manual entry is practice sat
   // outside the app. Neither has a course.
   if (isTimerSessionId(trackId)) {
@@ -87,9 +94,6 @@ Future<SessionLabel> labelSessionCompletion(
     final store = container.read(libraryStoreProvider);
     final router = container.read(contentRouterProvider);
 
-    final remembered = capturedCourse == null
-        ? SessionLabelRegistry.recall(trackId)
-        : null;
     var kind = remembered?.kind;
     var courseId = remembered?.courseId;
     if (remembered == null) {
