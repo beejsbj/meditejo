@@ -443,6 +443,52 @@ void main() {
       },
     );
 
+    for (final hour in [8, 20]) {
+      test('a change to $hour retires the old untagged alarm', () async {
+        final old = reminders..stopAfter = 0;
+        old.items.add(
+          ScheduledReminder(
+            id: reminderSeriesBaseId,
+            scheduledDate: tz.TZDateTime(
+              tz.UTC,
+              2026,
+              10,
+              19,
+              hour == 20 ? 8 : 20,
+            ),
+            title: 'legacy',
+            body: '',
+            payload: '{}',
+          ),
+        );
+        final choice = DailyRemindersService(
+          prefs: prefs,
+          reminders: old,
+          clock: () => DateTime(2026, 10, 18, 12),
+        ).enableAt(TimeOfDay(hour: hour, minute: 0));
+        await old.interrupted.future;
+        try {
+          // The new first slot elapsed while the old time is still pending.
+          reminders = _Reminders()..items = old.items.toList();
+          final later = DateTime(2026, 10, 19, hour == 20 ? 7 : 12);
+          await relaunch(later);
+          expect(reminders.cancelled, [reminderSeriesBaseId]);
+          expect(reminders.items, hasLength(15));
+          expect(
+            reminders.items.every((i) => i.scheduledDate.hour == hour),
+            isTrue,
+          );
+          reminders.issued.clear();
+          await relaunch(later);
+          expect(reminders.issued, isEmpty);
+          expect(reminders.cancelled, [reminderSeriesBaseId]);
+        } finally {
+          old.release.complete();
+          await choice;
+        }
+      });
+    }
+
     for (final committed in [0, 1]) {
       test(
         'upgrade interrupted after $committed writes has no surviving tag',

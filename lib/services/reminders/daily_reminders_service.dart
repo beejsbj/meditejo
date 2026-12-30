@@ -77,11 +77,13 @@ Future<void> _writeSlot(
         } else {
           // An inexact alarm may still be waiting after its nominal time.
           // Only cancel a demonstrably superseded write to this ID.
-          final installed = (await reminders.pendingSeries())[id];
+          final installed = await reminders.pendingSeries();
+          final expected = _firstAlarm(target.items[index].payload);
+          // An untagged slot cannot belong to this tagged replacement.
           if (identical(target, _desired) &&
-              _firstAlarm(installed) != null &&
-              _firstAlarm(installed) !=
-                  _firstAlarm(target.items[index].payload)) {
+              expected != null &&
+              installed.containsKey(id) &&
+              _firstAlarm(installed[id]) != expected) {
             await reminders.cancelReminder(id);
           }
         }
