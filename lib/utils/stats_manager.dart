@@ -300,6 +300,7 @@ class StatsManager {
   /// recent session, so the day it was sat shows them in the stats page.
   Future<void> addRepeatListeningTime(
     int duration, {
+    int? repeatEndMs,
     int? realDuration,
     String? completionId,
     String? trackId,
@@ -313,6 +314,7 @@ class StatsManager {
 
     _allStats = AudioCompletionTracker.addRepeatListeningTime(
       stats: _allStats,
+      repeatEndMs: repeatEndMs,
       duration: duration,
       realDuration: trackId != null && isTimerSessionId(trackId)
           ? _timerRealMs(duration, realDuration)

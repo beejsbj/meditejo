@@ -141,6 +141,61 @@ String _completionId(String kind, Map<String, dynamic> payload) => jsonEncode([
   payload[TypeConstants.timestampIdKey],
 ]);
 
+// Compare raw event times. History may move a session crossing midnight
+// to its starting date. Older installations can also contain opaque IDs.
+({String track, int end})? _normalReceipt(String id) {
+  try {
+    if (jsonDecode(id) case ['completion', final String track, final int end]) {
+      return (track: track, end: end);
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
+}
+
+// Native replay dispatches ordinary sessions before their repeats, but
+// platform messages do not wait for a slow course lookup or stats write.
+Future<bool>? _pendingSession(Map<String, dynamic> repeat) {
+  Future<bool>? pending;
+  int? latest;
+  final end = repeat[TypeConstants.timestampIdKey] as int;
+  for (final entry in _inFlightCompletions.entries) {
+    final session = _normalReceipt(entry.key);
+    if (session != null &&
+        session.track == repeat[TypeConstants.trackIdKey] &&
+        session.end <= end &&
+        (latest == null || session.end > latest)) {
+      latest = session.end;
+      pending = entry.value;
+    }
+  }
+  return pending;
+}
+
+// Keep cancel + schedule pairs together. Recheck persisted receipts inside
+// the queue, including after process recreation or a lost acknowledgement.
+Future<void> _reminderTail = Future<void>.value();
+
+Future<void> _scheduleLatestCompletion(
+  StatsManager manager,
+  Map<String, dynamic> payload,
+) {
+  final end = payload[TypeConstants.timestampIdKey] as int;
+  final result = _reminderTail.then((_) async {
+    final stats = await manager.localAllStats;
+    for (final id in stats.completionReceipts.reversed) {
+      final session = _normalReceipt(id);
+      if (session != null && session.end > end) return;
+    }
+    await _rescheduleReminders(endMs: end, durationMs: _elapsedOf(payload));
+  });
+  _reminderTail = result.catchError((Object error) {
+    AppLogger.e('STATS', 'Could not check reminder anchor', error);
+  });
+  return _reminderTail;
+}
+
 Future<bool> _joinCompletion(String id, Future<bool> Function() operation) {
   final pending = _inFlightCompletions[id];
   if (pending != null) return pending;
@@ -221,10 +276,7 @@ Future<bool> _handleStats(
       );
     }
 
-    await _rescheduleReminders(
-      endMs: payload[TypeConstants.timestampIdKey] as int,
-      durationMs: _elapsedOf(payload),
-    );
+    await _scheduleLatestCompletion(statsManager, payload);
 
     // Optional Health writes follow local recording and never request permission.
     await _syncHealthKit(payload).catchError((e) {
@@ -259,12 +311,15 @@ Future<bool> _handleRepeatPlaythrough(
   StatsManager? statsManager,
 ) async {
   try {
+    final session = _pendingSession(payload);
+    if (session != null && !await session) return false;
     statsManager ??= StatsManager();
     await statsManager.initialize();
     await statsManager.addRepeatListeningTime(
       payload[TypeConstants.durationIdKey] as int,
       realDuration: _realDurationOf(payload),
       completionId: completionId,
+      repeatEndMs: payload[TypeConstants.timestampIdKey] as int,
       trackId: payload[TypeConstants.trackIdKey] as String?,
     );
     AppLogger.d(

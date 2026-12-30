@@ -67,8 +67,8 @@ class AudioCompletionTracker {
   /// looping one track does not inflate the session count.
   ///
   /// With [trackId], [duration] is also added to that track's most recent
-  /// entry that has a recorded length, so the stats page shows it on the day
-  /// of the session. No such entry (an older history, with no recorded length)
+  /// entry with a recorded length at or before [repeatEndMs], so it appears
+  /// on the session day. No such entry (an older history, with no recorded length)
   /// leaves only the running total. If the session it repeats was deleted,
   /// the minutes go to the track's latest remaining session instead.
   ///
@@ -80,6 +80,7 @@ class AudioCompletionTracker {
   static LocalAllStats addRepeatListeningTime({
     required LocalAllStats? stats,
     required int duration,
+    int? repeatEndMs,
     int? realDuration,
     String? trackId,
   }) {
@@ -91,6 +92,7 @@ class AudioCompletionTracker {
         final entry = entries[i];
         if (entry.id == trackId &&
             entry.durationMs != null &&
+            (repeatEndMs == null || entry.timestamp <= repeatEndMs) &&
             (latest < 0 || entry.timestamp >= entries[latest].timestamp)) {
           latest = i;
         }

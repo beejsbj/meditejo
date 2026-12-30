@@ -93,6 +93,46 @@ void main() {
     },
   );
 
+  test('replaying two plays then a repeat keeps the original day', () async {
+    final today = now.millisecondsSinceEpoch;
+    final yesterday = now
+        .subtract(const Duration(days: 1))
+        .millisecondsSinceEpoch;
+    final first = handleStats(payload(end: yesterday));
+    final second = handleStats(payload(end: today));
+    final repeat = handleRepeatPlaythrough(payload(end: yesterday + 600000));
+    expect(await Future.wait([first, second, repeat]), [true, true, true]);
+    await restart();
+    final stats = await manager.localAllStats;
+    expect(stats.totalTracksCompleted, 2);
+    expect(stats.totalTimeListened, 1800000);
+    expect(
+      {
+        for (final entry in stats.audioCompleted!)
+          entry.timestamp: entry.durationMs,
+      },
+      {yesterday: 1200000, today: 600000},
+    );
+  });
+
+  test('older receipt and cold duplicate cannot rewind reminders', () async {
+    await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+    final anchors = <int>[];
+    reminderReschedulerOverride =
+        ({required int endMs, required int durationMs}) async {
+          anchors.add(endMs);
+        };
+    addTearDown(() => reminderReschedulerOverride = null);
+    final old = payload(
+      end: now.subtract(const Duration(days: 1)).millisecondsSinceEpoch,
+    );
+    expect(await handleStats(payload(id: 'latest')), isTrue);
+    expect(await handleStats(old), isTrue);
+    await restart();
+    expect(await handleStats(old), isTrue);
+    expect(anchors, [now.millisecondsSinceEpoch]);
+  });
+
   test(
     'legacy history gains a receipt without duplicating its normalized session',
     () async {
