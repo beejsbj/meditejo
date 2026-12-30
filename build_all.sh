@@ -58,6 +58,12 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [ "$BUILD_ANDROID" = true ]; then
+    cd "$(dirname "$0")"
+    source ./tools/meditejo/local_apk.sh
+    require_local_signing
+fi
+
 print_colored $GREEN "🚀 Meditejo Build & Deploy Script"
 print_colored $GREEN "==============================="
 
@@ -169,16 +175,8 @@ ANDROID_LOG="/tmp/meditejo_android_postbuild_$$.log"
 ANDROID_BG_PID=""
 ANDROID_BG_FAILED=false
 
-# --- Android post-build function (APK copy + Play Store upload) ---
+# --- Optional Play Store upload of the verified copy ---
 android_post_build() {
-    mkdir -p "$DATED_APKS_DIR"
-
-    SOURCE_APK="build/app/outputs/apk/prod/release/app-prod-release.apk"
-    DEST_APK="$DATED_APKS_DIR/meditejo-$CURRENT_VERSION-$DATE_STAMP.apk"
-
-    cp "$SOURCE_APK" "$DEST_APK"
-    print_colored $GREEN "✅ APK copied to $DEST_APK"
-
     if [ "$UPLOAD_TO_PLAY_STORE" = true ] && [ -n "$PLAY_STORE_TRACK" ]; then
         echo ""
         print_colored $BLUE "📤 Uploading APK to Play Console ($PLAY_STORE_TRACK track)..."
@@ -200,7 +198,7 @@ android_post_build() {
         else
             print_colored $GREEN "✅ Found Google Play credentials at: $PLAY_API_KEY"
             
-            ABS_APK_PATH="$(pwd)/$SOURCE_APK"
+            ABS_APK_PATH="$(pwd)/$DEST_APK"
             
             if [[ "$PLAY_API_KEY" == /* ]]; then
                 ABS_CREDENTIALS_PATH="$PLAY_API_KEY"
@@ -217,9 +215,11 @@ android_post_build() {
                     print_colored $BLUE "📦 Installing Fastlane dependencies..."
                     bundle install
                 fi
+                verify_local_apk "$ABS_APK_PATH" || return 1
                 bundle exec fastlane android upload_apk apk_path:"$ABS_APK_PATH" track:"$PLAY_STORE_TRACK" json_key:"$ABS_CREDENTIALS_PATH"
             else
                 print_colored $YELLOW "⚠️  bundle not found, trying fastlane directly..."
+                verify_local_apk "$ABS_APK_PATH" || return 1
                 fastlane android upload_apk apk_path:"$ABS_APK_PATH" track:"$PLAY_STORE_TRACK" json_key:"$ABS_CREDENTIALS_PATH"
             fi
             
@@ -243,7 +243,10 @@ android_post_build() {
 if [ "$BUILD_ANDROID" = true ]; then
     print_colored $BLUE "🚀 Starting Android build..."
 
-    flutter build apk --flavor prod --release
+    mkdir -p "$DATED_APKS_DIR"
+    DEST_APK="$DATED_APKS_DIR/meditejo-$CURRENT_VERSION-$DATE_STAMP.apk"
+    build_local_apk "$DEST_APK"
+    print_colored $GREEN "✅ Signed APK verified at $DEST_APK"
 
     if [ "$BUILD_IOS" = true ]; then
         # Run Android post-build in background while iOS builds
@@ -339,6 +342,7 @@ if [ -n "$ANDROID_BG_PID" ]; then
         print_colored $GREEN "✅ Android post-processing completed successfully"
     fi
 
+    verify_local_apk "$DEST_APK"
     echo ""
     print_colored $BLUE "✅ Android build completed! Opening dated APKs directory..."
     open "$DATED_APKS_DIR"

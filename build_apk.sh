@@ -3,6 +3,10 @@
 # Exit on error
 set -e
 
+cd "$(dirname "$0")"
+source ./tools/meditejo/local_apk.sh
+require_local_signing
+
 echo "🧹 Cleaning project..."
 flutter clean
 
@@ -10,31 +14,9 @@ flutter clean
 VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
 echo "📱 Building APK for version $VERSION..."
 
-flutter build apk --flavor prod --release --target-platform android-arm64
-
-# Define source and destination paths
-SOURCE_APK="build/app/outputs/apk/prod/release/app-prod-release.apk"
 DEST_APK="build/app/outputs/apk/prod/release/meditejo-${VERSION}.apk"
-
-# Check if the APK was built successfully
-if [ -f "$SOURCE_APK" ]; then
-  echo "✅ APK built successfully"
-
-  # Rename the APK
-  cp "$SOURCE_APK" "$DEST_APK"
-
-  # Get full path
-  FULL_PATH="$(pwd)/$DEST_APK"
-
-  echo "🏷️ APK renamed to meditejo-${VERSION}.apk"
-  echo "📂 APK location: $DEST_APK"
-  echo "📂 Full path: $FULL_PATH"
-else
-  echo "❌ Failed to build APK"
-  exit 1
-fi
-
-echo "✨ Build process completed successfully"
+build_local_apk "$DEST_APK" --target-platform android-arm64
+echo "✅ Signed APK verified at $(pwd)/$DEST_APK"
 
 # Open Finder and reveal the APK
 open -R "$DEST_APK"
