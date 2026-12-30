@@ -115,7 +115,8 @@ class _RetryPlayer extends _FakePlayer {
 
 class _SilentBackgroundSounds extends BackgroundSoundsNotifier {
   @override
-  void applyCueSettings(CueSettings settings) {}
+  void applyCueSettings(CueSettings settings) => applied++;
+  int applied = 0;
 
   @override
   void stopBackgroundSound() {}
@@ -242,54 +243,87 @@ void main() {
     },
   );
 
-  for (final back in [true, false]) {
-    testWidgets(
-      'pending cue scope loses ownership on ${back ? "Back" : "replacement"}',
-      (tester) async {
-        final scope = Completer<CueScope>();
-        final player = _RetryPlayer();
-        final key = GlobalKey();
-        await tester.pumpWidget(
-          PreviewShell(
-            prefs: prefsDark,
-            overrides: [
-              playerProvider.overrideWith(() => player),
-              cueScopeForRequestProvider.overrideWith(
-                (ref, request) => scope.future,
-              ),
-              audioStateProvider.overrideWith(AudioStateNotifier.new),
-              backgroundSoundsNotifierProvider.overrideWith(
-                _SilentBackgroundSounds.new,
-              ),
-              statsProvider.overrideWith(_Stats.new),
-              reviewServiceProvider.overrideWithValue(_Review()),
-            ],
-            child: SizedBox(key: key),
-          ),
-        );
-        final navigator = Navigator.of(key.currentContext!);
-        unawaited(
-          navigator.push<void>(
-            MaterialPageRoute(
-              builder: (_) => const PlayerView(skipCustomize: true),
+  for (final exit in ['Back', 'replacement', 'same recording']) {
+    testWidgets('pending cue scope loses ownership on $exit', (tester) async {
+      final scope = Completer<CueScope>();
+      final player = _RetryPlayer();
+      final key = GlobalKey();
+      await tester.pumpWidget(
+        PreviewShell(
+          prefs: prefsDark,
+          overrides: [
+            playerProvider.overrideWith(() => player),
+            cueScopeForRequestProvider.overrideWith(
+              (ref, request) => scope.future,
             ),
+            audioStateProvider.overrideWith(AudioStateNotifier.new),
+            backgroundSoundsNotifierProvider.overrideWith(
+              _SilentBackgroundSounds.new,
+            ),
+            statsProvider.overrideWith(_Stats.new),
+            reviewServiceProvider.overrideWithValue(_Review()),
+          ],
+          child: SizedBox(key: key),
+        ),
+      );
+      final navigator = Navigator.of(key.currentContext!);
+      unawaited(
+        navigator.push<void>(
+          MaterialPageRoute(
+            builder: (_) => const PlayerView(skipCustomize: true),
           ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      if (exit == 'Back') {
+        navigator.pop();
+      } else {
+        player.prepare(
+          exit == 'replacement'
+              ? _welcome.copyWith(trackId: 'replacement')
+              : _welcome,
         );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 400));
-        if (back) {
-          navigator.pop();
-        } else {
-          player.prepare(_welcome.copyWith(trackId: 'replacement'));
-        }
-        scope.complete(const CueScope(CueKind.practice));
-        await tester.pump();
-        expect(player.requests, isEmpty);
-        await tester.pump(const Duration(seconds: 1));
-        await tester.pumpWidget(const SizedBox());
-      },
-    );
+      }
+      scope.complete(const CueScope(CueKind.practice));
+      await tester.pump();
+      expect(player.requests, isEmpty);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpWidget(const SizedBox());
+    });
   }
+
+  testWidgets(
+    'identical preparation while play is pending cannot restore sound',
+    (tester) async {
+      final player = _FakePlayer();
+      final sounds = _SilentBackgroundSounds();
+      await tester.pumpWidget(
+        PreviewShell(
+          prefs: prefsDark,
+          overrides: [
+            playerProvider.overrideWith(() => player),
+            cueScopeForRequestProvider.overrideWith(
+              (ref, request) async => const CueScope(CueKind.practice),
+            ),
+            audioStateProvider.overrideWith(AudioStateNotifier.new),
+            backgroundSoundsNotifierProvider.overrideWith(() => sounds),
+            statsProvider.overrideWith(_Stats.new),
+            reviewServiceProvider.overrideWithValue(_Review()),
+          ],
+          child: const PlayerView(skipCustomize: true),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      final previous = sounds.applied;
+      player.prepare(_welcome);
+      player.loaded.complete();
+      await tester.pump();
+      expect(sounds.applied, previous);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   for (final timer in [false, true]) {
     testWidgets(

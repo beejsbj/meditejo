@@ -493,6 +493,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     private fun finishPlayback() {
+        if (!launch.canFinish(startPending)) return
         stopPositionUpdates()
         clearNotification()
         stopSelf()
@@ -916,7 +917,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         return super.stopService(name)
     }
 
-    private var registeredStart: Int? = null
+    private val launch = PlaybackLaunch()
     private var notificationOwner: Any? = null
 
     private fun clearNotification() {
@@ -932,6 +933,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "🔊 Service onStartCommand called with action: ${intent?.action}")
         
+        launch.delivered(startId)
         // Handle media button actions from notification
         if (isServiceFullyInitialized) when (intent?.action) {
             ACTION_PLAY_PAUSE -> {
@@ -1007,7 +1009,8 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             MeditoAudioServiceApi.setUp(engine.dartExecutor.binaryMessenger, this)
             meditoAudioApi = MeditoAudioServiceCallbackApi(engine.dartExecutor.binaryMessenger)
             flutterEngine = engine
-            registeredStart = startId
+            handler.removeCallbacks(pendingFinish)
+            launch.register()
             startPositionUpdates()
         } catch (e: Exception) {
             Log.e(TAG, "Could not register audio channels", e)
@@ -1110,6 +1113,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         sessionBells.disable()
         sessionBells.reset()
         handler.removeCallbacks(pendingFinish)
+        launch.beginPlayback()
         cues.prepareSession()
 
         try {
@@ -1527,8 +1531,8 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     // The cue channel is installed even before the service registers. An
     // undelivered launch must still promote before retiring in onStartCommand.
     fun abortStart() {
-        val id = registeredStart ?: return
-        registeredStart = null
+        val id = launch.abort() ?: return
+        handler.removeCallbacks(pendingFinish)
         try {
             stopAudio()
         } finally {
@@ -1766,7 +1770,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     // Player creation in onCreate precedes channel registration in
     // onStartCommand. Only report ready for the current Flutter engine.
     fun isReady(): Boolean =
-        !startPending && registeredStart != null && isServiceFullyInitialized && meditoAudioApi != null &&
+        !startPending && launch.registered && isServiceFullyInitialized && meditoAudioApi != null &&
             flutterEngine === FlutterEngineCache.getInstance().get(MainActivity.ENGINE_ID)
 
     // ---- Cue system (meditejo/cues channel) ----------------------------------

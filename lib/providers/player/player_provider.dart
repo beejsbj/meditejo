@@ -36,6 +36,9 @@ final playerProvider = NotifierProvider<PlayerProvider, PlaybackRequest?>(() {
 
 class PlayerProvider extends Notifier<PlaybackRequest?> {
   int _generation = 0;
+  // Equal requests can belong to different routes, even before play().
+  Object _preparation = Object();
+  Object get preparation => _preparation;
   AndroidPlaybackStart? _androidStart;
 
   @override
@@ -117,6 +120,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   /// Compares the whole request (not just trackId) so switching voice or
   /// duration on the same track still updates the pending file.
   void prepare(PlaybackRequest request) {
+    _preparation = Object();
     _cancelStart();
     if (state == request) return;
     state = request;
