@@ -16,6 +16,7 @@ class _Engine {
     Future<bool> Function()? ready,
     Future<void> Function()? configure,
     Future<bool> Function()? play,
+    Future<bool> Function()? resumeReady,
     Future<void> Function()? resume,
   }) => start.run(
     startService: () async {
@@ -34,6 +35,7 @@ class _Engine {
       calls.add('play');
       return await play?.call() ?? true;
     },
+    resumeReady: resumeReady,
     resume: () async {
       calls.add('resume');
       await resume?.call();
@@ -44,6 +46,35 @@ class _Engine {
 void main() {
   const budget = AndroidPlaybackStart.budget;
   const success = ['service', 'ready', 'configure', 'play', 'resume'];
+
+  testWidgets('Resume waits for a seekable length inside the deadline', (
+    tester,
+  ) async {
+    final engine = _Engine();
+    var available = false;
+    final run = engine.run(resumeReady: () async => available);
+    await tester.pump();
+    expect(engine.calls, success.take(4));
+    available = true;
+    await tester.pump(const Duration(milliseconds: 250));
+    await run;
+    expect(engine.calls, success);
+  });
+
+  testWidgets('unknown length times out without accepting Resume', (
+    tester,
+  ) async {
+    final engine = _Engine();
+    final failed = expectLater(
+      engine.run(resumeReady: () async => false),
+      throwsA(isA<TimeoutError>()),
+    );
+    await tester.pump();
+    await tester.pump(budget);
+    await failed;
+    expect(engine.calls, success.take(4));
+    expect(engine.start.active, isFalse);
+  });
 
   testWidgets('a warm service needs no initial sleep', (tester) async {
     final engine = _Engine();

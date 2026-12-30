@@ -26,6 +26,17 @@ class ExtendedTimelineTest {
         assertEquals(media, timeline(holds = emptyList(), extensionMs = 0).durationMs(media))
     }
 
+    @Test fun bufferingCannotCreditTheTailAsAnEntireRecording() {
+        val t = timeline(holds = emptyList(), extensionMs = 2 * min)
+        val listening = ListeningTracker()
+        listening.restore(listOf(listOf(0L, 2 * min)))
+        assertFalse(listening.completed(t.durationMs(0L)))
+        assertFalse(listening.completed(t.durationMs(Long.MIN_VALUE + 1)))
+        assertEquals(2 * min, listening.heardMs())
+        assertEquals(7 * min, t.durationMs(5 * min))
+        assertFalse(listening.completed(t.durationMs(5 * min)))
+    }
+
     @Test fun holdsNeverTakeMoreThanExtendAndNoneLiesPastTheEnd() {
         val t = timeline(
             holds = listOf(PauseHold(100 * sec, 4 * min), PauseHold(300 * sec, 4 * min), PauseHold(700 * sec, 1 * min)),

@@ -145,7 +145,9 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 track = trackFromCurrentMediaItem()
             )
             applyBackgroundSoundVolume(state.duration, state.position)
-            recordThresholdCompletionIfEarned()
+            // Keep the buffering update, but a catalog estimate can be
+            // shorter than the recording whose listening ranges we loaded.
+            if (launch.canControl(startPending)) recordThresholdCompletionIfEarned()
             meditoAudioApi?.updatePlaybackState(state) { /* no reply needed */ }
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error updating playback state: ${e.message}")
@@ -1433,8 +1435,13 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
     override fun seekToPosition(position: Long) {
         if (notificationOwner == null || !launch.registered) return
-        if (launch.canUseQueue(startPending)) return seekSession(position)
-        check(launch.canResume(position, startPending)) { "Unexpected startup seek" }
+        if (launch.canControl(startPending)) return seekSession(position)
+        if (!launch.canResume(position, startPending)) return
+        // No transport or samples until we can place the bookmark. An
+        // unavailable stream must leave the saved position for Retry.
+        check((cues.config?.durationMs ?: 0L) > 0L || resumeReady()) {
+            "Recording duration unavailable for Resume"
+        }
         seekSession(position)
         if (!launch.canAccept(SystemClock.elapsedRealtime(), startDeadlineMs)) {
             abortStart()
@@ -1480,7 +1487,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     private fun seekBy(deltaMs: Long) {
-        if (!::primaryPlayer.isInitialized) return
+        if (!::primaryPlayer.isInitialized || !launch.canControl(startPending)) return
 
         val currentPosition = sessionPositionMs()
         val targetPosition = if (deltaMs > 0) {
@@ -1785,8 +1792,16 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         if (::cues.isInitialized) cues.stop()
     }
 
+    private fun resumeReady(): Boolean =
+        ::primaryPlayer.isInitialized && primaryPlayer.playbackState == Player.STATE_READY &&
+            primaryPlayer.duration > 0L && primaryPlayer.isCurrentMediaItemSeekable
+
     fun cueState(): Map<String, Any?> = if (::cues.isInitialized) {
-        cues.state() + mapOf("heardMs" to listening.heardMs(), "completionSent" to completionSent)
+        cues.state() + mapOf(
+            "heardMs" to listening.heardMs(),
+            "completionSent" to completionSent,
+            "resumeReady" to resumeReady(),
+        )
     } else emptyMap()
 
     /** Android samples the player itself; the call reports whether 90% has been heard. */

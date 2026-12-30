@@ -297,8 +297,12 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
           },
           playAudio: () =>
               _api.playAudio(pigeon.AudioData(url: url, track: trackData)),
+          resumeReady: request.duration <= 0
+              ? () async =>
+                    (await NativeCueController.state())['resumeReady'] == true
+              : null,
           resume: request.startPositionMs > 0
-              ? () => seekToPosition(request.startPositionMs)
+              ? () => _api.seekToPosition(request.startPositionMs)
               : null,
         );
       } finally {
@@ -341,6 +345,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   Future<void> seekToPosition(int position) async {
     if (Platform.isAndroid) {
       // A position on the session's timeline: the recording and its Extend.
+      if (_androidStart != null) return;
       await _api.seekToPosition(position);
     } else {
       // iOS holds Extend after the recording, which a seek cannot enter: a
@@ -422,7 +427,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
 
   void skip10SecondsForward() {
     if (Platform.isAndroid) {
-      _api.skip10SecondsForward();
+      if (_androidStart == null) _api.skip10SecondsForward();
     } else {
       iosAudioHandler.seek(
         iosAudioHandler.position + const Duration(seconds: 15),
@@ -432,7 +437,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
 
   void skip10SecondsBackward() {
     if (Platform.isAndroid) {
-      _api.skip10SecondsBackward();
+      if (_androidStart == null) _api.skip10SecondsBackward();
     } else {
       iosAudioHandler.seek(
         iosAudioHandler.position - const Duration(seconds: 15),

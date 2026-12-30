@@ -40,6 +40,7 @@ class AndroidPlaybackStart {
     required Future<bool> Function() isServiceReady,
     required Future<void> Function() configure,
     required Future<bool> Function() playAudio,
+    Future<bool> Function()? resumeReady,
     Future<void> Function()? resume,
   }) async {
     Future<void> start() async {
@@ -63,7 +64,15 @@ class AndroidPlaybackStart {
           await _wait(Duration(milliseconds: 300 * attempt));
         }
       }
-      if (active && resume != null) await resume();
+      if (resume == null) return;
+      // A missing recording length cannot distinguish a voice bookmark
+      // from a hold or the tail. Use the same deadline for that metadata.
+      while (active && resumeReady != null) {
+        if (await resumeReady()) break;
+        if (!active) return;
+        await _wait(_pollInterval);
+      }
+      if (active) await resume();
     }
 
     // A Pigeon call can remain pending. Race the entire sequence against
