@@ -17,6 +17,7 @@ import java.io.File
 internal class CueSoundBank(private val context: Context) {
     private class Entry(val soundId: Int, val tailMs: Long) {
         @Volatile var loaded = false
+        @Volatile var failed = false
         var pendingVolume = -1f
         var pendingAt = 0L
     }
@@ -36,7 +37,11 @@ internal class CueSoundBank(private val context: Context) {
     init {
         pool.setOnLoadCompleteListener { _, id, status ->
             val entry = byId[id] ?: return@setOnLoadCompleteListener
-            if (status != 0) { Log.e(TAG, "Cue sound $id failed to load ($status)"); return@setOnLoadCompleteListener }
+            if (status != 0) {
+                entry.failed = true
+                Log.e(TAG, "Cue sound $id failed to load ($status)")
+                return@setOnLoadCompleteListener
+            }
             entry.loaded = true
             // Asked for before it finished decoding: still worth playing if it is fresh.
             val volume = entry.pendingVolume
@@ -64,11 +69,18 @@ internal class CueSoundBank(private val context: Context) {
         }
     }
 
+    /** An open error, rejected load or failed decode cannot finish later. */
+    fun isLoading(asset: String): Boolean {
+        val entry = entries[asset] ?: return false
+        return entry.soundId > 0 && !entry.failed && !entry.loaded
+    }
+
     /** Plays [asset] at [volume] (0..1). Returns false when it has no sound to play. */
-    fun play(asset: String?, volume: Double): Boolean {
+    fun play(asset: String?, volume: Double, allowDeferred: Boolean = true): Boolean {
         val entry = asset?.let { entries[it] } ?: return false
         val v = volume.coerceIn(0.0, 1.0).toFloat()
         if (!entry.loaded) {
+            if (!allowDeferred) return false
             entry.pendingVolume = v
             entry.pendingAt = SystemClock.elapsedRealtime()
             return true
