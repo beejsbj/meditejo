@@ -25,6 +25,11 @@ internal class PlaybackLaunch {
 
     fun canUseQueue(pending: Boolean) = !pending && configuring == null
 
+    // A notification tap can be delivered after registration or even after
+    // a replacement starts. The start ID orders deliveries, not playbacks.
+    fun acceptsAction(pending: Boolean, owner: String?, deliveredOwner: String?) =
+        registered && canUseQueue(pending) && owner != null && owner == deliveredOwner
+
     fun shouldExpire(owner: Any, pending: Boolean) = !pending && configuring === owner
 
     fun abort(): Int? {

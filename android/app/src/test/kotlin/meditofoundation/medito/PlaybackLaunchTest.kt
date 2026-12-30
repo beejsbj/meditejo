@@ -47,6 +47,28 @@ class PlaybackLaunchTest {
         assertTrue(launch.canUseQueue(pending = false))
     }
 
+    @Test fun notificationActionsBelongToExactlyOnePlayback() {
+        val launch = PlaybackLaunch()
+        launch.delivered(1)
+        launch.register()
+        launch.beginPlayback()
+        assertTrue(launch.acceptsAction(false, "A", "A"))
+        assertFalse(launch.acceptsAction(true, "A", "A"))
+        launch.delivered(2)
+        launch.register()
+        launch.delivered(3)
+        assertFalse(launch.acceptsAction(false, "A", "A"))
+        assertFalse(launch.acceptsAction(false, null, "A"))
+        launch.beginPlayback()
+        launch.delivered(4)
+        assertFalse(launch.acceptsAction(false, "B", "A"))
+        assertFalse(launch.acceptsAction(false, "B", null))
+        assertTrue(launch.acceptsAction(false, "B", "B"))
+        assertEquals(4, launch.abort())
+        assertFalse(launch.acceptsAction(false, "B", "B"))
+        assertFalse(PlaybackLaunch().acceptsAction(false, null, null))
+    }
+
     @Test fun expiryOnlyRetiresAnAbandonedConfiguration() {
         val launch = PlaybackLaunch()
         launch.delivered(1)

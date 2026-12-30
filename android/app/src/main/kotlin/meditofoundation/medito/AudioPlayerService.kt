@@ -865,7 +865,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     private val launch = PlaybackLaunch()
-    private var notificationOwner: Any? = null
+    private var notificationOwner: String? = null
 
     private fun clearNotification() {
         notificationOwner = null
@@ -886,25 +886,26 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             if (!startPending && stopSelfResult(startId)) clearNotification()
             return START_NOT_STICKY
         }
-        // Handle media button actions from notification
-        if (isServiceFullyInitialized) when (intent?.action) {
-            ACTION_PLAY_PAUSE -> {
-                Log.d(TAG, "🔊 Handling play/pause action from notification")
-                playPauseAudio()
-                return START_STICKY
+        val action = intent?.action
+        if (action == ACTION_PLAY_PAUSE || action == ACTION_SKIP_FORWARD ||
+            action == ACTION_SKIP_BACKWARD
+        ) {
+            if (isServiceFullyInitialized &&
+                launch.acceptsAction(startPending, notificationOwner, intent.dataString)
+            ) {
+                when (action) {
+                    ACTION_PLAY_PAUSE -> playPauseAudio()
+                    ACTION_SKIP_FORWARD -> skip10SecondsForward()
+                    ACTION_SKIP_BACKWARD -> skip10SecondsBackward()
+                }
+            } else if (notificationOwner == null && launch.canUseQueue(startPending)) {
+                // A stale button alone can recreate a stopped service.
+                if (stopSelfResult(startId)) clearNotification()
+                return START_NOT_STICKY
             }
-            ACTION_SKIP_FORWARD -> {
-                Log.d(TAG, "🔊 Handling skip forward action from notification")
-                skip10SecondsForward()
-                return START_STICKY
-            }
-            ACTION_SKIP_BACKWARD -> {
-                Log.d(TAG, "🔊 Handling skip backward action from notification")
-                skip10SecondsBackward()
-                return START_STICKY
-            }
+            return START_STICKY
         }
-        
+
         // Create and show notification immediately
         try {
             val notification = createInitialNotification()
@@ -963,6 +964,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             if (requested) {
                 handler.removeCallbacks(pendingFinish)
                 stopPositionUpdates()
+                notificationOwner = null
                 val owner = launch.register()
                 // Dart may die while configuring. Bound this hold even if no
                 // abort arrives. Never expire a replacement or a countdown.
@@ -1082,7 +1084,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             // Stop any existing playback
             Log.d(TAG, "🔊 Stopping any existing primary playback")
             resetPrimaryQueue()
-            notificationOwner = Any()
+            notificationOwner = "meditejo-playback:${java.util.UUID.randomUUID()}"
 
             // Apply current repeat mode
             configurePrimaryPlaylist(buildPrimaryMediaItem(audioData), currentRepeatMode)
@@ -1191,15 +1193,15 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 }
 
                 withContext(Dispatchers.Main) {
-                    if (notificationOwner === owner) {
-                        showNotification(createNotificationBuilder(title, artist, artworkBitmap).build())
+                    if (notificationOwner == owner) {
+                        showNotification(createNotificationBuilder(owner, title, artist, artworkBitmap).build())
                     }
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
                 withContext(Dispatchers.Main) {
-                    if (notificationOwner === owner) {
-                        showNotification(createNotificationBuilder(title, artist, null).build())
+                    if (notificationOwner == owner) {
+                        showNotification(createNotificationBuilder(owner, title, artist, null).build())
                     }
                 }
             }
@@ -1220,6 +1222,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     private fun createNotificationBuilder(
+        owner: String,
         title: String,
         artist: String,
         artworkBitmap: Bitmap?
@@ -1252,7 +1255,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             NotificationCompat.Action(
                 R.drawable.ic_skip_backward,
                 "Skip Backward",
-                createMediaButtonPendingIntent(KeyEvent.KEYCODE_MEDIA_PREVIOUS, pendingIntentFlags)
+                createMediaButtonPendingIntent(KeyEvent.KEYCODE_MEDIA_PREVIOUS, pendingIntentFlags, owner)
             )
         )
 
@@ -1263,7 +1266,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             NotificationCompat.Action(
                 playPauseIcon,
                 playPauseTitle,
-                createMediaButtonPendingIntent(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, pendingIntentFlags)
+                createMediaButtonPendingIntent(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, pendingIntentFlags, owner)
             )
         )
 
@@ -1272,7 +1275,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             NotificationCompat.Action(
                 R.drawable.ic_skip_forward,
                 "Skip Forward",
-                createMediaButtonPendingIntent(KeyEvent.KEYCODE_MEDIA_NEXT, pendingIntentFlags)
+                createMediaButtonPendingIntent(KeyEvent.KEYCODE_MEDIA_NEXT, pendingIntentFlags, owner)
             )
         )
 
@@ -1287,7 +1290,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         return builder
     }
 
-    private fun createMediaButtonPendingIntent(keyCode: Int, flags: Int): PendingIntent {
+    private fun createMediaButtonPendingIntent(keyCode: Int, flags: Int, owner: String): PendingIntent {
         val action = when (keyCode) {
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> ACTION_PLAY_PAUSE
             KeyEvent.KEYCODE_MEDIA_PREVIOUS -> ACTION_SKIP_BACKWARD
@@ -1297,6 +1300,9 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
         val intent = Intent(this, AudioPlayerService::class.java).apply {
             this.action = action
+            // Extras do not distinguish PendingIntents. Give each playback
+            // its own identity so UPDATE_CURRENT cannot retarget an old tap.
+            data = Uri.parse(owner)
         }
         return PendingIntent.getService(this, keyCode, intent, flags)
     }
