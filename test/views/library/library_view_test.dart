@@ -12,6 +12,8 @@ import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
 import 'package:medito/widgets/save_button.dart';
 import 'package:medito/views/library/import_view.dart';
+import 'package:medito/views/library/library_actions.dart'
+    show removeFromLibrary;
 import 'package:medito/views/library/library_view.dart';
 import 'package:medito/views/library/library_widgets.dart';
 import 'package:medito/views/pack/pack_view.dart';
@@ -275,6 +277,44 @@ void main() {
         await tester.runAsync(() => store.db.completedOccurrences(playlist)),
         {repeat},
       );
+    });
+
+    testWidgets('the app offers Undo after the source row leaves', (
+      tester,
+    ) async {
+      final app = await LibraryTestApp.create(tester);
+      final store = app.harness.store;
+      const id = 'yt-playlist-PLone';
+      await add(tester, store, id, 'Evening sits');
+      final entry = (await tester.runAsync(() => store.entry(id)))!;
+      var visible = true;
+      await app.pump(
+        tester,
+        Scaffold(
+          body: StatefulBuilder(
+            builder: (_, update) {
+              if (!visible) return const Text('Left');
+              return Consumer(
+                builder: (context, ref, _) => TextButton(
+                  onPressed: () async {
+                    final pending = removeFromLibrary(context, ref, entry);
+                    update(() => visible = false);
+                    await pending;
+                  },
+                  child: const Text('Remove'),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.tap(find.text('Remove'));
+      await tester.pump();
+      expect(find.text('Left'), findsOneWidget);
+      await settle(tester);
+      await tester.tap(find.text('Undo'));
+      await settle(tester);
+      expect(await tester.runAsync(() => store.contains(id)), isTrue);
     });
 
     testWidgets(

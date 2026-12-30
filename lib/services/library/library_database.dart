@@ -563,6 +563,8 @@ class LibraryDatabase extends _$LibraryDatabase {
 
   // A direct start explicitly clears the origin. Checking for a conflicting
   // row on Undo alone would silently reinstate the old course in that case.
+  // These navigation writes must run outside a caller-owned transaction.
+  // Rolling back an outer transaction cannot restore an in-memory snapshot.
   void _forgetRemovedOrigin(String trackId) {
     for (final ref in _removals) {
       ref.target?.origins.remove(trackId);
@@ -627,6 +629,16 @@ class LibraryDatabase extends _$LibraryDatabase {
   )..where((c) => c.trackId.equals(trackId))).getSingleOrNull();
 
   Future<void> saveSessionContext(String trackId, String courseId) async {
+    // Existing route and playback callers also open the first occurrence.
+    if (courseId.startsWith('yt-playlist-') &&
+        trackId.startsWith('yt-video-')) {
+      await saveSessionOccurrence((
+        courseId: courseId,
+        trackId: trackId,
+        ordinal: 0,
+      ));
+      return;
+    }
     await _writeSessionContext(trackId, courseId, 0);
     _forgetRemovedOrigin(trackId);
   }
@@ -680,7 +692,8 @@ class LibraryDatabase extends _$LibraryDatabase {
     };
   }
 
-  /// A late write must not recreate progress after the playlist was removed.
+  /// Reject writes while the playlist is absent. A later re-add needs a
+  /// separate saved-playlist identity before accepting delayed receipts.
   Future<void> setOccurrenceCompleted(
     PlaylistOccurrence key, {
     required bool completed,

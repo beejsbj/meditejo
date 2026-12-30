@@ -96,6 +96,19 @@ void main() {
       },
     );
 
+    test(
+      'a late first occurrence cannot replace a newer origin before Undo',
+      () async {
+        await store.noteSessionOccurrence(_repeat);
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        await store.noteSessionOrigin(_a, _two);
+        await store.noteSessionOrigin(_a, _one);
+        expect(await store.sessionContext(_a), _two);
+        await undo();
+        expect(await store.sessionContext(_a), _two);
+      },
+    );
+
     test('Undo respects both a new origin and a direct start', () async {
       await store.noteSessionOccurrence(_repeat);
       await store.noteSessionOrigin(_b, _one);
