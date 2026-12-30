@@ -416,6 +416,9 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       await ref.read(playerProvider.notifier).play(request);
       // Back can cancel a pending start while this route is still mounted.
       if (!ownsStart() || !_playRequested) return;
+      if (!request.isTimer && ref.read(sleepTimerProvider).endsAt != null) {
+        unawaited(ref.read(sleepTimerProvider.notifier).rearmAfterStart());
+      }
       if (request.isTimer) _timerStateAtLoad = ref.read(audioStateProvider);
       _completionGate.trackLoaded(
         isCompleted: ref.read(audioStateProvider).isCompleted,

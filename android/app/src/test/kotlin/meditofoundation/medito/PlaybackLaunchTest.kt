@@ -69,6 +69,21 @@ class PlaybackLaunchTest {
         assertFalse(PlaybackLaunch().acceptsAction(false, null, null))
     }
 
+    @Test fun overduePlayCannotDisarmTheQueuedWatchdog() {
+        val launch = PlaybackLaunch()
+        val owner = launch.register()
+        assertTrue(launch.canAccept(9_000L, 10_000L))
+        assertFalse(launch.canAccept(10_000L, 10_000L))
+        assertFalse(launch.canAccept(12_000L, 10_000L))
+        assertTrue(launch.shouldExpire(owner, false))
+        launch.abort()
+        assertFalse(launch.canAccept(12_000L, 22_000L))
+        launch.register()
+        assertTrue(launch.canAccept(12_000L, 22_000L))
+        launch.beginPlayback()
+        assertFalse(launch.canAccept(12_000L, 22_000L))
+    }
+
     @Test fun expiryOnlyRetiresAnAbandonedConfiguration() {
         val launch = PlaybackLaunch()
         launch.delivered(1)

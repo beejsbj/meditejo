@@ -11,6 +11,7 @@ import 'package:medito/models/player/playback_request.dart';
 import 'package:medito/providers/background_sounds/background_sounds_notifier.dart';
 import 'package:medito/providers/cues/cue_settings_provider.dart';
 import 'package:medito/providers/player/android_playback_start.dart';
+import 'package:medito/providers/player/sleep_timer_provider.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/providers/review_service_provider.dart';
 import 'package:medito/providers/stats_provider.dart';
@@ -86,6 +87,23 @@ class _FakePlayer extends PlayerProvider {
 
   @override
   void setSpeed(double speed) {}
+}
+
+class _SleepEngine implements SleepTimerEngine {
+  Duration? armed;
+
+  @override
+  Future<void> arm(Duration after) async {
+    armed = after;
+  }
+
+  @override
+  Future<void> cancel() async {
+    armed = null;
+  }
+
+  @override
+  Future<void> expired() async {}
 }
 
 class _RetryPlayer extends _FakePlayer {
@@ -647,6 +665,8 @@ void main() {
               )
             : _welcome;
         final player = _RetryPlayer(request);
+        final sleep = _SleepEngine();
+        var clock = DateTime(2026, 11, 25, 23);
         await tester.pumpWidget(
           PreviewShell(
             prefs: {
@@ -655,6 +675,7 @@ void main() {
             },
             overrides: [
               playerProvider.overrideWith(() => player),
+              sleepTimerEngineProvider.overrideWithValue(sleep),
               cueScopeForRequestProvider.overrideWith(
                 (ref, request) async => const CueScope(CueKind.practice),
               ),
@@ -669,6 +690,14 @@ void main() {
           ),
         );
         await tester.pump();
+        if (scenario == 'recording') {
+          final timer = ProviderScope.containerOf(
+            tester.element(find.byType(PlayerView)),
+          ).read(sleepTimerProvider.notifier);
+          timer.now = () => clock;
+          await timer.setMinutes(5);
+          expect(sleep.armed, const Duration(minutes: 5));
+        }
         if (!pending) {
           await tester.pump(
             timer ? AndroidPlaybackStart.budget : const Duration(seconds: 1),
@@ -700,6 +729,10 @@ void main() {
           expect(player.requests.last.trackId, 'timer-60');
           expect(find.text('Retry'), findsOneWidget);
         }
+        if (scenario == 'recording') {
+          await sleep.cancel(); // Android abortStart stops native Sleep.
+          clock = clock.add(const Duration(minutes: 1));
+        }
         player.accepted = true;
         await tester.tap(find.text('Retry'));
         await tester.pump();
@@ -714,6 +747,9 @@ void main() {
           request,
         ]);
         expect(find.text('Retry'), findsNothing);
+        if (scenario == 'recording') {
+          expect(sleep.armed, const Duration(minutes: 4));
+        }
         expect(find.byType(PlayerScreenLayout), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox());

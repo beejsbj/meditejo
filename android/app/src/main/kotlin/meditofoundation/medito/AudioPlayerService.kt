@@ -524,7 +524,16 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             .setDataSourceFactory(DefaultDataSource.Factory(this, httpDataSourceFactory))
     }
 
-    private fun createMediaSession(): MediaSession {
+    // Closing the session disconnects the old controllers and drops their
+    // queued callbacks. The underlying ExoPlayer still belongs to the service.
+    private fun retireMediaSession() {
+        val previous = primaryMediaSession ?: return
+        primaryMediaSession = null
+        sessionPlayer = null
+        previous.release()
+    }
+
+    private fun createMediaSession(owner: String): MediaSession {
         // The lock screen, notification and headset see the session as Dart
         // does: as if the recording were longer by Extend, playing through its silence.
         val player = SessionPlayer(primaryPlayer, object : SessionPlayer.Session {
@@ -540,7 +549,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         })
         sessionPlayer = player
         return MediaSession.Builder(this, player)
-            .setId("MeditoAudioSession_${System.currentTimeMillis()}")
+            .setId(owner)
             .build()
     }
 
@@ -659,9 +668,6 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 Log.w(TAG, "No unplug receiver: ${e.message}")
             }
 
-            primaryMediaSession = createMediaSession()
-            Log.d(TAG, "🔊 Media session created successfully")
-            
             isServiceFullyInitialized = true
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error initializing players: ${e.message}")
@@ -705,6 +711,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             try {
                 Log.d(TAG, "🔊 Removing callbacks and stopping players")
                 
+                retireMediaSession()
                 if (::sessionBells.isInitialized) sessionBells.release()
                 if (::cues.isInitialized) cues.release()
                 if (::primaryPlayer.isInitialized) {
@@ -716,12 +723,6 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 if (::backgroundMusicPlayer.isInitialized) {
                     backgroundMusicPlayer.stop()
                     backgroundMusicPlayer.release()
-                }
-
-                primaryMediaSession?.run {
-                    player.release()
-                    release()
-                    primaryMediaSession = null
                 }
 
                 Log.d(TAG, "🔊 Service cleanup completed")
@@ -873,18 +874,74 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         publishNotification(null)
     }
 
+    // This service already owns foreground promotion, its MediaStyle
+    // notification and teardown. Media3's default disconnect callback
+    // could otherwise stop the foreground service during the next start.
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) = Unit
+
+    private fun promote(startId: Int): Boolean {
+        // Create and show notification immediately
+        try {
+            val notification = createInitialNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            Log.d(TAG, "🔊 Started foreground service with initial notification")
+        } catch (e: ForegroundServiceStartNotAllowedException) {
+            // This exception only occurs on Android 12+ (API 31+) when trying to start
+            // a foreground service from the background
+            Log.e(TAG, "❌ ForegroundServiceStartNotAllowedException: ${e.message}")
+            Log.w(TAG, "⚠️ Cannot start foreground service from background, stopping service")
+            // Stop the service since we can't run as foreground
+            stopSelf()
+            return false
+        } catch (e: Exception) {
+            Log.e(TAG, "❌ Error starting foreground service: ${e.message}")
+            e.printStackTrace()
+            stopSelfResult(startId)
+            return false
+        }
+        return true
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
-        return primaryMediaSession
+        return primaryMediaSession?.takeIf { launch.canUseQueue(startPending) && it.id == notificationOwner }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "🔊 Service onStartCommand called with action: ${intent?.action}")
-        
+
         launch.delivered(startId)
         val requested = intent?.hasExtra(START_TOKEN) == true
+        // Media3 can use getForegroundService for Play. Even a stale tap
+        // that wakes a stopped service must promote before stopping it.
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON &&
+            notificationOwner == null && launch.canUseQueue(startPending)
+        ) {
+            if (promote(startId) && stopSelfResult(startId)) clearNotification()
+            return START_NOT_STICKY
+        }
         if (launch.retireAction(requested)) {
             if (!startPending && stopSelfResult(startId)) clearNotification()
             return START_NOT_STICKY
+        }
+        // Media3 1.2.1 routes an unrecognized session URI to onGetSession.
+        // A released session's button must never fall back to its successor.
+        // Hardware key events without a URI belong to the current session.
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
+            val owner = notificationOwner
+            val uri = intent.data
+            val target = if (uri == null) owner else uri.pathSegments.firstOrNull()
+            if (launch.acceptsAction(startPending, owner, target)) {
+                return super.onStartCommand(intent, flags, startId)
+            }
+            return START_STICKY
         }
         val action = intent?.action
         if (action == ACTION_PLAY_PAUSE || action == ACTION_SKIP_FORWARD ||
@@ -906,33 +963,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             return START_STICKY
         }
 
-        // Create and show notification immediately
-        try {
-            val notification = createInitialNotification()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-            Log.d(TAG, "🔊 Started foreground service with initial notification")
-        } catch (e: ForegroundServiceStartNotAllowedException) {
-            // This exception only occurs on Android 12+ (API 31+) when trying to start
-            // a foreground service from the background
-            Log.e(TAG, "❌ ForegroundServiceStartNotAllowedException: ${e.message}")
-            Log.w(TAG, "⚠️ Cannot start foreground service from background, stopping service")
-            // Stop the service since we can't run as foreground
-            stopSelf()
-            return START_NOT_STICKY
-        } catch (e: Exception) {
-            Log.e(TAG, "❌ Error starting foreground service: ${e.message}")
-            e.printStackTrace()
-            stopSelfResult(startId)
-            return START_NOT_STICKY
-        }
+        if (!promote(startId)) return START_NOT_STICKY
 
         // A foreground launch must promote even when Back beat delivery or
         // onCreate failed. Stopping before promotion can crash the process.
@@ -965,6 +996,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 handler.removeCallbacks(pendingFinish)
                 stopPositionUpdates()
                 notificationOwner = null
+                retireMediaSession()
                 val owner = launch.register()
                 // Dart may die while configuring. Bound this hold even if no
                 // abort arrives. Never expire a replacement or a countdown.
@@ -1052,16 +1084,9 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         }
     }
 
-    private fun ensureMediaSession() {
-        if (primaryMediaSession != null) return
-
-        Log.w(TAG, "⚠️ MediaSession is null, recreating it")
-        primaryMediaSession = createMediaSession()
-    }
-
     override fun playAudio(audioData: AudioData): Boolean {
         Log.d(TAG, "🔊 playAudio called, trackId: ${audioData.track.id}")
-        if (!isReady()) {
+        if (!isReady() || !launch.canAccept(SystemClock.elapsedRealtime(), startDeadlineMs)) {
             Log.e(TAG, "❌ Players not initialized or service not ready")
             return false
         }
@@ -1105,12 +1130,19 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 Log.w(TAG, "⚠️ Audio focus not granted initially, but continuing with playback attempt")
             }
 
-            // Ensure MediaSession is ready (important for Android 16+)
-            ensureMediaSession()
+            // A rejected attempt may already have installed its own session.
+            retireMediaSession()
+            primaryMediaSession = createMediaSession(checkNotNull(notificationOwner))
             
             // Prepare the player
             primaryPlayer.prepare()
             
+            // Preparing the new queue can itself run past the deadline.
+            if (!launch.canAccept(SystemClock.elapsedRealtime(), startDeadlineMs)) {
+                abortStart()
+                return false
+            }
+
             // Helper function to start playback once ready
             val startPlayback = {
                 // Ensure we still have audio focus or request it again
@@ -1518,7 +1550,8 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         sessionBells.disable()
         cues.stop()
         isCompletionHandled = false
-        primaryPlayer.stop()
+        retireMediaSession()
+        resetPrimaryQueue()
         backgroundMusicPlayer.stop()
         clearNotification()
         stopPositionUpdates()

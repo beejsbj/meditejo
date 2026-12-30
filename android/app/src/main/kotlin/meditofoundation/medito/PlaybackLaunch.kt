@@ -21,6 +21,10 @@ internal class PlaybackLaunch {
         return Any().also { configuring = it }
     }
 
+    // A posted watchdog can be behind an overdue Play on the same looper.
+    fun canAccept(nowMs: Long, deadlineMs: Long) =
+        registered && configuring != null && nowMs < deadlineMs
+
     fun beginPlayback() { configuring = null }
 
     fun canUseQueue(pending: Boolean) = !pending && configuring == null
