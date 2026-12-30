@@ -101,6 +101,7 @@ internal class CueEngine(
     private var spokenCursor = 0
     private val spokenPlayed = HashSet<String>()
     private var spokenLast: String? = null
+    private val spokenRetry = SpokenRetry()
 
     private var interludeReady: Runnable? = null
 
@@ -761,12 +762,15 @@ internal class CueEngine(
         // A decoder callback has no session clock. If a new pack isn't
         // ready, keep the line for the next eligible interval instead of
         // letting it start after a pause or inside the quiet minute.
-        if (!sounds.play(line, cfg.spokenVolume, allowDeferred = false)) return
-        spokenPlayed.add(line)
+        val started = sounds.play(line, cfg.spokenVolume, allowDeferred = false)
+        if (spokenRetry.waitFor(line, !started && sounds.isLoading(line))) return
+        // An unreadable clip must not hold up the rest of a pack.
+        if (started) spokenPlayed.add(line)
         spokenCursor = i + 1
         // The line before finished long ago (intervals are a minute or more).
         spokenLast?.let { sounds.unload(it) }
-        spokenLast = line
+        spokenLast = if (started) line else null
+        if (!started) sounds.unload(line)
         preloadNextSpoken(cfg)
     }
 
@@ -782,6 +786,7 @@ internal class CueEngine(
         spokenCursor = 0
         spokenPlayed.clear()
         spokenLast = null
+        spokenRetry.clear()
     }
 
     private fun scheduleNext(maxDelayMs: Long = Long.MAX_VALUE) {

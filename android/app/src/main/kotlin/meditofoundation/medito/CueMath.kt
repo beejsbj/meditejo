@@ -524,3 +524,17 @@ internal object ListeningReceipts {
         return old + excess
     }
 }
+
+/** At most one more interval for a still decoding Voice clip, even if
+ * SoundPool never calls back. A failed or missing clip yields immediately. */
+internal class SpokenRetry {
+    private var waiting: String? = null
+
+    fun waitFor(line: String, loading: Boolean): Boolean {
+        val retry = loading && line != waiting
+        waiting = if (retry) line else null
+        return retry
+    }
+
+    fun clear() { waiting = null }
+}

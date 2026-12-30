@@ -214,6 +214,18 @@ class CueMathTest {
         }
     }
 
+    @Test fun failedAndStalledClipsCannotStarveTheRestOfAPack() {
+        val retry = SpokenRetry()
+        assertFalse(retry.waitFor("bad", loading = false))
+        assertTrue(retry.waitFor("slow", loading = true))
+        assertFalse(retry.waitFor("slow", loading = false))
+        assertTrue(retry.waitFor("stalled", loading = true))
+        assertFalse(retry.waitFor("stalled", loading = true))
+        assertTrue(retry.waitFor("another", loading = true))
+        retry.clear()
+        assertTrue(retry.waitFor("another", loading = true))
+    }
+
     @Test fun noLineIsSpokenTwiceEvenAfterAReshuffle() {
         val played = HashSet<String>()
         val first = listOf("a", "b", "c")
