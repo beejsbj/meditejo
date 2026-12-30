@@ -254,6 +254,10 @@ internal object CueMath {
     fun spokenAt(intervalMs: Double, bellRang: Boolean): Double =
         intervalMs + if (bellRang) SPOKEN_LEAD_MS else 0.0
 
+    /** A bell exactly one minute from the end has no room for its line. */
+    fun lastSpokenSlot(nextIntervalMs: Double, bell: Boolean, endMs: Double?): Boolean =
+        endMs != null && spokenAt(nextIntervalMs, bell) > endMs - SPOKEN_QUIET_END_MS
+
     /** A late tick may still start a line if the full quiet minute remains at playback time. */
     fun spokenAllowed(dueMs: Double, sessionMs: Double, endMs: Double?): Boolean =
         sessionMs - dueMs in 0.0..SPOKEN_LATE_TOLERANCE_MS &&

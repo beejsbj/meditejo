@@ -782,7 +782,7 @@ internal class CueEngine(
         if (!CueMath.spokenAllowed(due, now, end)) return
         val started = sounds.play(line, cfg.spokenVolume, allowDeferred = false)
         val loading = !started && sounds.isLoading(line)
-        val lastSlot = cfg.hasHalfway || (end != null && intervalAtMs > end - CueMath.SPOKEN_QUIET_END_MS)
+        val lastSlot = cfg.hasHalfway || CueMath.lastSpokenSlot(intervalAtMs, cfg.intervalSound != null, end)
         if (loading && lastSlot) {
             // No later interval. Poll only within the original clock window.
             val deadline = due + CueMath.SPOKEN_LATE_TOLERANCE_MS

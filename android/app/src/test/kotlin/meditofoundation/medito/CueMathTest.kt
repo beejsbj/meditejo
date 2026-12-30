@@ -221,6 +221,13 @@ class CueMathTest {
         }
     }
 
+    @Test fun lastSpokenSlotIncludesTheNextBellLead() {
+        assertTrue(CueMath.lastSpokenSlot(240_000.0, true, 300_000.0))
+        assertFalse(CueMath.lastSpokenSlot(240_000.0, false, 300_000.0))
+        assertFalse(CueMath.lastSpokenSlot(236_000.0, true, 300_000.0))
+        assertFalse(CueMath.lastSpokenSlot(240_000.0, true, null))
+    }
+
     @Test fun pendingVoiceBelongsToTheLiveScheduleEvenWithThePackStillSelected() {
         val halfway = CueConfig(isTimer = true, intervalHalfway = true, spokenLines = listOf("one", "two"))
         val off = halfway.copy(intervalHalfway = false)
