@@ -867,6 +867,79 @@ void main() {
     expect(dates, active);
   });
 
+  test(
+    'a deleted midnight play cannot split a pending legacy session',
+    () async {
+      final shown = DateTime(2026, 10, 14, 23, 55).millisecondsSinceEpoch;
+      final end = shown + 1200000;
+      final deleted = shown + 600000;
+      await manager.addAudioCompleted(
+        LocalAudioCompleted(id: 'new', timestamp: end),
+        1200000,
+      );
+      await prefs.setStringList(completedTracksKey, [
+        jsonEncode(payload(end: end, duration: 1200000)),
+      ]);
+      expect(await handleStats(payload(end: deleted)), isTrue);
+      final rows = (await manager.localAllStats).audioCompleted!;
+      expect(rows, hasLength(2));
+      await manager.removeAudioCompleted(rows.last);
+
+      // Interrupt acknowledgement after the legacy receipt reaches disk.
+      await restart();
+      store.onWrite = (key, value, persist) async =>
+          key == 'flutter.$completedTracksKey' ? false : persist();
+      expect(await processPendingCompletedTracks(prefs), 0);
+      store.onWrite = null;
+      await restart();
+      expect(await processPendingCompletedTracks(prefs), 1);
+      await restart();
+      expect(await handleStats(payload(end: deleted)), isTrue);
+      final stats = await manager.localAllStats;
+      expect(stats.totalTracksCompleted, 1);
+      expect(stats.totalTimeListened, 1200000);
+      final kept = stats.audioCompleted!.single;
+      expect(kept.timestamp, shown);
+      expect(kept.creditTimeMs, end);
+      expect(kept.initialElapsedMs, 1200000);
+      expect(stats.completionReceipts, [
+        for (final time in [deleted, end])
+          jsonEncode(['completion', 'new', time]),
+      ]);
+    },
+  );
+
+  test('an earlier deletion cannot disown a later legacy loop', () async {
+    final shown = DateTime(2026, 10, 14, 23, 55).millisecondsSinceEpoch;
+    final loop = shown + 600000;
+    final end = shown + 1200000;
+    final legacy = LocalAllStats.empty().copyWith(
+      lastSessionDeletionMs: shown - 600000,
+      totalTracksCompleted: 1,
+      totalTimeListened: 1200000,
+      audioCompleted: [
+        LocalAudioCompleted(id: 'new', timestamp: shown, durationMs: 1200000),
+      ],
+      completionReceipts: [
+        jsonEncode(['completion', 'new', loop]),
+        jsonEncode(['repeat', 'new', end]),
+      ],
+    );
+    await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
+    expect(
+      await handleStats(
+        payload(end: end, duration: 1200000),
+        legacyReplay: true,
+      ),
+      isTrue,
+    );
+    await restart();
+    final stats = await manager.localAllStats;
+    expect(stats.totalTracksCompleted, 2);
+    expect(stats.totalTimeListened, 2400000);
+    expect(stats.audioCompleted!.map((row) => row.creditTimeMs), [loop, end]);
+  });
+
   for (final extraLoop in [false, true]) {
     test(
       'a play ending at a legacy loop start earns credit (repeat first: $extraLoop)',

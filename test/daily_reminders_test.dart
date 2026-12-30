@@ -396,6 +396,83 @@ void main() {
       ).retryPendingSeries();
     }
 
+    test(
+      'a persisted disable needs no second write to cancel on launch',
+      () async {
+        await service.enableAt(selected);
+        await prefs.setBool(
+          SharedPreferenceConstants.dailyReminderEnabled,
+          false,
+        );
+        expect(
+          prefs.getString(SharedPreferenceConstants.reminderSeriesPending),
+          isNull,
+        );
+        await relaunch(service.clock());
+        expect(reminders.items, isEmpty);
+        reminders.cancelled.clear();
+        await relaunch(service.clock());
+        expect(reminders.cancelled, isEmpty);
+      },
+    );
+
+    test(
+      'cancel a late refresh on launch after both corrections fail',
+      () async {
+        await service.enableAt(selected);
+        reminders.entered = Completer<void>();
+        reminders.resume = Completer<void>();
+        final refresh = scheduler.rescheduleAfterSession(
+          endMs: service.clock().millisecondsSinceEpoch,
+          durationMs: 0,
+        );
+        await reminders.entered!.future;
+        await service.disable();
+        expect(reminders.items, isEmpty);
+        reminders.failCancel = reminderSeriesBaseId;
+        reminders.resume!.complete();
+        await refresh;
+        expect(reminders.items, hasLength(1));
+        reminders.failCancel = null;
+        await relaunch(service.clock());
+        expect(reminders.items, isEmpty);
+        reminders.cancelled.clear();
+        await relaunch(service.clock());
+        expect(reminders.cancelled, isEmpty);
+      },
+    );
+
+    test(
+      'elapsed ID still belongs to the chosen wall time across a spring gap',
+      () async {
+        await service.enableAt(const TimeOfDay(hour: 3, minute: 30));
+        final slot = reminderSeriesBaseId + 1;
+        reminders.failAlways = slot;
+        await service.enableAt(const TimeOfDay(hour: 2, minute: 30));
+        // Reproduce the equal first instant outside the New York timezone.
+        final current = reminders.items.firstWhere(
+          (item) => item.id == reminderSeriesBaseId,
+        );
+        final old = reminders.items.singleWhere((item) => item.id == slot);
+        final payload = jsonDecode(current.payload) as Map<String, dynamic>;
+        payload['minuteOfDay'] = 3 * 60 + 30;
+        reminders.items[reminders.items.indexOf(old)] = ScheduledReminder(
+          id: slot,
+          scheduledDate: old.scheduledDate,
+          title: old.title,
+          body: old.body,
+          payload: jsonEncode(payload),
+        );
+        reminders.failAlways = null;
+        await relaunch(DateTime(2026, 3, 9, 3));
+        expect(reminders.cancelled, [slot]);
+        expect(reminders.items, contains(same(current)));
+        reminders.cancelled.clear();
+        await relaunch(DateTime(2026, 3, 9, 4));
+        expect(reminders.cancelled, isEmpty);
+      },
+    );
+
     test('disable retries a failed cancellation on launch', () async {
       await service.enableAt(selected);
       reminders.failCancel = reminderSeriesBaseId + 3;

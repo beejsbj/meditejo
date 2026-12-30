@@ -25,7 +25,8 @@ class _ReminderPlan {
   final List<ScheduledReminder> items;
   final DateTime Function() clock;
   final int? endMs;
-  _ReminderPlan(this.items, this.clock, this.endMs);
+  final ReminderSeries series;
+  _ReminderPlan(this.items, this.clock, this.endMs, this.series);
 }
 
 const _pendingSeries = SharedPreferenceConstants.reminderSeriesPending;
@@ -89,7 +90,7 @@ Future<void> _writeSlot(
           if (identical(target, _desired) &&
               expected != null &&
               installed.containsKey(id) &&
-              _firstAlarm(installed[id]) != expected) {
+              _firstAlarm(installed[id], series: target.series) != expected) {
             await reminders.cancelReminder(id);
           }
         }
@@ -214,27 +215,31 @@ class DailyRemindersService {
   Future<void> disable() async {
     final generation = ++_generation;
     _desired = null;
-    await Future.wait<void>([
-      prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, false),
-      _retainSeries(prefs, 'off'),
-    ]);
+    // The disabled preference itself is the durable cancellation request.
+    // A crash between two independent writes must not orphan an alarm.
+    const enabled = SharedPreferenceConstants.dailyReminderEnabled;
+    if (!await prefs.setBool(enabled, false) &&
+        generation == _generation &&
+        !await prefs.setBool(enabled, false)) {
+      throw StateError('Could not disable reminders');
+    }
     if (generation != _generation) return;
     onChoiceSaved?.call();
     await _cancelPending(prefs, reminders);
   }
 }
 
-// Disable uses the same durable work slot as scheduling. A failed
-// cancellation must survive process death without reviving the old time.
+// A stale write can reach the OS even after disable returned successfully.
 Future<void> _cancelPending(
   SharedPreferences prefs,
   ReminderProvider reminders,
 ) async {
   final generation = _generation;
   _desired = null;
-  var complete = true;
-  await _writeSeries(reminders, null, () => complete = false);
-  if (complete && generation == _generation && _desired == null) {
+  await _writeSeries(reminders);
+  if (generation == _generation &&
+      _desired == null &&
+      prefs.getString(_pendingSeries) != null) {
     await prefs.remove(_pendingSeries);
   }
 }
@@ -350,7 +355,7 @@ class DailyRemindersScheduler {
     }
     // Replace the IDs in place. An interrupted refresh must not
     // delete the entire previous schedule before the first write.
-    final plan = _desired = _ReminderPlan(items, clock, endMs);
+    final plan = _desired = _ReminderPlan(items, clock, endMs, series);
     Set<int>? repair;
     if (firstOnly) {
       repair = {0};
@@ -402,12 +407,19 @@ class DailyRemindersScheduler {
   /// Settings can leave work even when there is no completion to replay.
   Future<void> retryPendingSeries({AppLocalizations? l10n}) async {
     final payload = prefs.getString(_pendingSeries);
-    if (payload == null) return;
     if (prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
         false) {
-      await _cancelPending(prefs, reminders);
+      final revision = _generation;
+      final pending = await reminders.pendingSeries().timeout(
+        const Duration(seconds: 2),
+      );
+      if (revision != _generation) return;
+      if (pending.isNotEmpty || payload != null) {
+        await _cancelPending(prefs, reminders);
+      }
       return;
     }
+    if (payload == null) return;
     final now = clock();
     final hour = prefs.getInt(SharedPreferenceConstants.savedHours);
     final minute = prefs.getInt(SharedPreferenceConstants.savedMinutes);

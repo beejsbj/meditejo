@@ -260,7 +260,9 @@ Future<void> retryCompletionReminders() async {
     // Finish a half-written calendar first, even if Settings chose it and
     // there is no session. A newer session can still supersede it below.
     const pending = SharedPreferenceConstants.reminderSeriesPending;
-    if (prefs.getString(pending) != null) {
+    if (prefs.getString(pending) != null ||
+        prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
+            false) {
       final context = navigatorKey.currentContext;
       await DailyRemindersScheduler(
         prefs: prefs,

@@ -270,13 +270,25 @@ class StatsManager {
         if (prior == null || (replay && prior != end)) {
           legacy = -1;
         } else if (!replay && prior != row.timestamp && prior != end) {
-          final rows = [...history];
-          rows[legacy] = row.copyWith(
-            creditTimeMs: prior,
-            initialElapsedMs: prior - row.timestamp,
-          );
-          _allStats = _allStats!.copyWith(audioCompleted: rows);
-          legacy = -1;
+          // A deleted play keeps its receipt. Don't give that inferred
+          // credit to a pending midnight play whose start and elapsed
+          // time match the surviving row. Later credits stay distinct.
+          final deletedAt = _allStats!.lastSessionDeletionMs;
+          final matchesPending =
+              legacyReplay &&
+              audioCompleted.creditTimeMs != null &&
+              (row.initialElapsedMs ?? row.realOrDurationMs) == elapsed &&
+              deletedAt != null &&
+              prior <= deletedAt;
+          if (!matchesPending) {
+            final rows = [...history];
+            rows[legacy] = row.copyWith(
+              creditTimeMs: prior,
+              initialElapsedMs: prior - row.timestamp,
+            );
+            _allStats = _allStats!.copyWith(audioCompleted: rows);
+            legacy = -1;
+          }
         }
       }
       if (replay) {
