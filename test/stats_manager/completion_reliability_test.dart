@@ -741,33 +741,58 @@ void main() {
     },
   );
 
-  test('a loop aggregate cannot claim a deleted midnight receipt', () async {
-    final shown = DateTime(2026, 10, 14, 23, 55).millisecondsSinceEpoch;
-    final actual = shown + 600000;
-    final legacy = LocalAllStats.empty().copyWith(
-      totalTracksCompleted: 1,
-      totalTimeListened: 1200000,
-      audioCompleted: [
-        LocalAudioCompleted(id: 'new', timestamp: shown, durationMs: 1200000),
-      ],
-      completionReceipts: [
-        jsonEncode(['completion', 'new', actual]),
-        jsonEncode(['repeat', 'new', actual + 200000]),
-        jsonEncode(['completion', 'new', shown + 1200000]),
-      ],
-    );
-    await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
-    expect(
-      (await manager.localAllStats).audioCompleted!.single.creditTimeMs,
-      isNull,
-    );
-    expect(await handleStats(payload(end: actual)), isTrue);
-    await restart();
-    final stats = await manager.localAllStats;
-    expect(stats.audioCompleted!.single.creditTimeMs, actual);
-    expect(stats.totalTimeListened, 1200000);
-    expect(stats.completionReceipts, legacy.completionReceipts);
-  });
+  for (final aggregate in [false, true]) {
+    for (final reverse in [false, true]) {
+      test(
+        'ambiguous midnight replay leaves history alone (loop: $aggregate, reversed: $reverse)',
+        () async {
+          final shown = DateTime(2026, 10, 14, 23, 55).millisecondsSinceEpoch;
+          final first = aggregate ? 600000 : 540000;
+          final second = aggregate ? 1200000 : 600000;
+          final legacy = LocalAllStats.empty().copyWith(
+            totalTracksCompleted: 1,
+            totalTimeListened: second,
+            audioCompleted: [
+              LocalAudioCompleted(
+                id: 'new',
+                timestamp: shown,
+                durationMs: second,
+              ),
+            ],
+            completionReceipts: [
+              jsonEncode(['completion', 'new', shown + first]),
+              if (aggregate)
+                jsonEncode(['repeat', 'new', shown + first + 200000]),
+              jsonEncode(['completion', 'new', shown + second]),
+            ],
+          );
+          await prefs.setString(statsKey, jsonEncode(legacy.toJson()));
+          expect(
+            (await manager.localAllStats).audioCompleted!.single.creditTimeMs,
+            isNull,
+          );
+          for (final elapsed in reverse ? [second, first] : [first, second]) {
+            expect(
+              await handleStats(
+                payload(end: shown + elapsed, duration: elapsed),
+              ),
+              isTrue,
+            );
+            await restart();
+            final stats = await manager.localAllStats;
+            final row = stats.audioCompleted!.single;
+            expect(row.creditTimeMs, isNull);
+            expect(row.initialElapsedMs, isNull);
+            expect(row.timestamp, shown);
+            expect(row.durationMs, second);
+            expect(stats.totalTimeListened, second);
+            expect(stats.totalTracksCompleted, 1);
+            expect(stats.completionReceipts, legacy.completionReceipts);
+          }
+        },
+      );
+    }
+  }
 
   test('legacy repeat minutes do not move the replay reminder', () async {
     final end = DateTime(2026, 10, 15, 0, 5).millisecondsSinceEpoch;

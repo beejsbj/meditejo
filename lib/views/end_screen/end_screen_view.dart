@@ -769,8 +769,11 @@ class _EndScreenViewState extends ConsumerState<EndScreenView>
         reminders: ref.read(reminderProvider),
       );
       await service.enableAt(time, l10n: AppLocalizations.of(context));
-      await ref.read(reminderEnabledProvider.notifier).setEnabled(true);
-      await ref.read(reminderTimeProvider.notifier).setTime(time);
+      // The service saved the choice before dispatch. A late reply must
+      // read the winning values rather than write the old choice again.
+      if (!mounted) return;
+      ref.invalidate(reminderEnabledProvider);
+      ref.invalidate(reminderTimeProvider);
 
       // No setState: reminderEnabledProvider flipping to true hides the card.
     } catch (e, s) {

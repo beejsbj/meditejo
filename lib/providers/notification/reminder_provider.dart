@@ -57,10 +57,9 @@ class ReminderProvider {
     }
   }
 
-  // The scheduler already awaited initialization in cancelDailyNotification.
-  // Send immediately in the same turn as its per-ID enabled check.
-  Future<void> scheduleReminder(ScheduledReminder item) {
-    return _flutterLocalNotificationsPlugin.zonedSchedule(
+  Future<void> scheduleReminder(ScheduledReminder item) async {
+    await _initFuture;
+    await _flutterLocalNotificationsPlugin.zonedSchedule(
       id: item.id,
       title: item.title,
       body: item.body,

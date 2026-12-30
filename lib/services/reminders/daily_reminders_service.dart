@@ -41,6 +41,32 @@ Future<void> _writeSlot(ReminderProvider reminders, int index) async {
   } while (!identical(target, _desired));
 }
 
+// The platform can apply one ID but lose its reply. Dispatch the other
+// IDs independently. Bound the UI wait, leaving late writes attached to
+// their reconciliation and retrying just the outstanding IDs once.
+Future<void> _writeSeries(ReminderProvider reminders) async {
+  final target = _desired;
+  final pending = {for (var i = 0; i <= reminderSeriesCount; i++) i};
+  final writes = Future.wait<void>([
+    reminders.cancelDailyNotification(),
+    for (final i in pending)
+      _writeSlot(reminders, i).whenComplete(() => pending.remove(i)),
+  ]);
+  try {
+    await writes.timeout(const Duration(seconds: 2));
+  } on TimeoutException {
+    AppLogger.w(
+      'REMINDER',
+      'Notification reply delayed for ${pending.length} IDs',
+    );
+    if (identical(target, _desired)) {
+      for (final i in pending) {
+        unawaited(_writeSlot(reminders, i));
+      }
+    }
+  }
+}
+
 class DailyRemindersService {
   static int get revision => _generation;
 
@@ -90,7 +116,6 @@ class DailyRemindersService {
     AppLocalizations? l10n,
   ) async {
     final generation = ++_generation;
-    _desired = null;
     await Future.wait<void>([
       prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true),
       prefs.setInt(SharedPreferenceConstants.savedHours, time.hour),
@@ -115,10 +140,7 @@ class DailyRemindersService {
     _desired = null;
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, false);
     if (generation != _generation) return;
-    await Future.wait<void>([
-      reminders.cancelDailyNotification(),
-      for (var i = 0; i <= reminderSeriesCount; i++) _writeSlot(reminders, i),
-    ]);
+    await _writeSeries(reminders);
   }
 }
 
@@ -211,15 +233,7 @@ class DailyRemindersScheduler {
     // Replace the IDs in place. An interrupted refresh must not
     // delete the entire previous schedule before the first write.
     _desired = items;
-    await reminders.cancelDailyNotification();
-    for (var i = 0; i < items.length; i++) {
-      if (!identical(_desired, items) ||
-          prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
-              false) {
-        return;
-      }
-      await _writeSlot(reminders, i);
-    }
+    await _writeSeries(reminders);
   }
 
   Future<void> rescheduleAfterSession({

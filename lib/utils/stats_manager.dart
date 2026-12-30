@@ -266,8 +266,21 @@ class StatsManager {
           legacy = -1;
         }
       }
-      if (replay && legacy < 0) return;
-      if (!replay) {
+      if (replay) {
+        if (legacy < 0) return;
+        final row = history[legacy];
+        // A deleted play can have the same displayed midnight start.
+        // Its replay proves that it happened, not that this row owns it.
+        // Leave ambiguous legacy metadata untouched in either arrival order.
+        if (audioCompleted.creditTimeMs != null) {
+          final credit = AudioCompletionTracker.creditForOrdering(
+            row,
+            receipts.toSet(),
+            history,
+          );
+          if (credit != audioCompleted.creditTimeMs) return;
+        }
+      } else {
         _allStats = _allStats!.copyWith(
           completionReceipts: [...receipts, completionId],
         );

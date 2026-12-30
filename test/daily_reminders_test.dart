@@ -17,6 +17,7 @@ class _Reminders implements ReminderProvider {
   final cancelled = <int>[];
   int? failOnce;
   int schedules = 0;
+  bool holdAfterCommit = false;
   Completer<void>? entered;
   Completer<void>? resume;
 
@@ -38,13 +39,17 @@ class _Reminders implements ReminderProvider {
     }
     if (item.id == reminderSeriesBaseId) {
       schedules++;
-      if (entered != null && !entered!.isCompleted) {
+      if (!holdAfterCommit && entered != null && !entered!.isCompleted) {
         entered!.complete();
         await resume?.future;
       }
     }
     items.removeWhere((old) => old.id == item.id);
     items.add(item);
+    if (holdAfterCommit && entered != null && !entered!.isCompleted) {
+      entered!.complete();
+      await resume?.future;
+    }
   }
 
   @override
@@ -143,7 +148,14 @@ void main() {
           durationMs: 0,
         );
         await reminders.entered!.future;
-        expect(reminders.items, before);
+        expect(
+          reminders.items.map((item) => item.id),
+          unorderedEquals(before.map((item) => item.id)),
+        );
+        expect(
+          reminders.items.firstWhere((item) => item.id == reminderSeriesBaseId),
+          same(before.first),
+        );
         var available = false;
         final off = service.disable().then<void>((_) {
           available = true;
@@ -170,9 +182,55 @@ void main() {
           ...List.generate(16, (i) => reminderSeriesBaseId + i),
           reminderSeriesBaseId,
         ]);
-        expect(reminders.issued, [reminderSeriesBaseId]);
+        expect(
+          reminders.issued,
+          List.generate(16, (i) => reminderSeriesBaseId + i),
+        );
       },
     );
+
+    for (final setting in [true, false]) {
+      test(
+        'one lost reply after commit leaves all 16 dates current (setting: $setting)',
+        () async {
+          await service.enableAt(const TimeOfDay(hour: 20, minute: 0));
+          reminders.holdAfterCommit = true;
+          reminders.entered = Completer<void>();
+          reminders.resume = Completer<void>();
+          final update = setting
+              ? service
+                    .enableAt(const TimeOfDay(hour: 19, minute: 0))
+                    .then<void>((_) {})
+              : scheduler.rescheduleAfterSession(
+                  endMs: service.clock().millisecondsSinceEpoch,
+                  durationMs: 0,
+                );
+          await reminders.entered!.future;
+          try {
+            await update.timeout(const Duration(seconds: 5));
+            expect(reminders.items, hasLength(16));
+            for (final item in reminders.items) {
+              final i = item.id - reminderSeriesBaseId;
+              final day = (setting ? 7 : 8) + (i == 15 ? 29 : i);
+              expect(
+                item.scheduledDate.millisecondsSinceEpoch,
+                DateTime(
+                  2026,
+                  3,
+                  day,
+                  setting ? 19 : 20,
+                ).millisecondsSinceEpoch,
+              );
+            }
+            await service.disable();
+          } finally {
+            reminders.resume!.complete();
+          }
+          await Future<void>.delayed(Duration.zero);
+          expect(reminders.items, isEmpty);
+        },
+      );
+    }
 
     for (final disable in [false, true]) {
       test(
