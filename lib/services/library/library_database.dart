@@ -321,14 +321,32 @@ class LibraryLabels extends Table {
   Set<Column> get primaryKey => {sourceId, label};
 }
 
+/// Redelivery after a lost ACK must not re-tick a manually cleared row.
+@DataClassName('OccurrenceReceiptRow')
+class OccurrenceReceipts extends Table {
+  TextColumn get courseId => text()();
+  TextColumn get receiptId => text()();
+
+  @override
+  Set<Column> get primaryKey => {courseId, receiptId};
+}
+
 /// Owned by the Undo callback until the snackbar expires. A later re-add or
 /// session start can supersede the saved state even if it was cleared again.
 class _PlaylistRemoval {
-  _PlaylistRemoval(this.entry, this.origins, this.checks);
+  _PlaylistRemoval(
+    this.entry,
+    this.origins,
+    this.checks,
+    this.owner,
+    this.receipts,
+  );
 
   final LibraryEntryRow entry;
   final Map<String, SessionContextRow> origins;
   final List<OccurrenceCompletionRow> checks;
+  final String? owner;
+  final List<OccurrenceReceiptRow> receipts;
   bool superseded = false;
 }
 
@@ -346,6 +364,7 @@ class _PlaylistRemoval {
     MyCourseItems,
     SessionContexts,
     OccurrenceCompletions,
+    OccurrenceReceipts,
     LibraryLabels,
   ],
 )
@@ -359,7 +378,7 @@ class LibraryDatabase extends _$LibraryDatabase {
   );
 
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 8;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -433,6 +452,9 @@ class LibraryDatabase extends _$LibraryDatabase {
         if (!await _hasTable(occurrenceCompletions.actualTableName)) {
           await m.createTable(occurrenceCompletions);
         }
+      }
+      if (from < 8 && !await _hasTable(occurrenceReceipts.actualTableName)) {
+        await m.createTable(occurrenceReceipts);
       }
     }),
   );
@@ -513,6 +535,12 @@ class LibraryDatabase extends _$LibraryDatabase {
       await (delete(
         occurrenceCompletions,
       )..where((c) => c.courseId.equals(sourceId))).go();
+      await (delete(
+        occurrenceReceipts,
+      )..where((r) => r.courseId.equals(sourceId))).go();
+      await (delete(
+        libraryMeta,
+      )..where((m) => m.key.equals(_ownerKey(sourceId)))).go();
       await clearSessionContextsOf(sourceId);
     }
     return removed;
@@ -533,10 +561,18 @@ class LibraryDatabase extends _$LibraryDatabase {
       final checks = await (select(
         occurrenceCompletions,
       )..where((c) => c.courseId.equals(id))).get();
+      final owner = await metaValue(_ownerKey(id));
+      final receipts = await (select(
+        occurrenceReceipts,
+      )..where((r) => r.courseId.equals(id))).get();
       if (await _deletePlaylist(id) == 0) return null;
-      return _PlaylistRemoval(entry, {
-        for (final row in origins) row.trackId: row,
-      }, checks);
+      return _PlaylistRemoval(
+        entry,
+        {for (final row in origins) row.trackId: row},
+        checks,
+        owner,
+        receipts,
+      );
     });
     if (removal == null) return null;
     _removals.removeWhere((ref) => ref.target?.superseded ?? true);
@@ -546,6 +582,13 @@ class LibraryDatabase extends _$LibraryDatabase {
         if (removal.superseded || await entryById(id) != null) return false;
         await into(libraryEntries).insert(removal.entry);
         await batch((b) {
+          if (removal.owner case final owner?) {
+            b.insert(
+              libraryMeta,
+              LibraryMetaCompanion.insert(key: _ownerKey(id), value: owner),
+            );
+          }
+          b.insertAll(occurrenceReceipts, removal.receipts);
           b.insertAll(occurrenceCompletions, removal.checks);
           b.insertAll(
             sessionContexts,
@@ -669,6 +712,51 @@ class LibraryDatabase extends _$LibraryDatabase {
       (delete(sessionContexts)..where((c) => c.courseId.equals(courseId))).go();
 
   // --------------------------------------------------- playlist repeats
+
+  String _ownerKey(String courseId) => 'playlist-owner:$courseId';
+
+  /// One identity per saved incarnation. A same-ID remove and re-add in
+  /// the same second cannot be distinguished by the added-at timestamp.
+  Future<String?> playlistOwner(String courseId) => transaction(() async {
+    if (!courseId.startsWith('yt-playlist-') ||
+        (await entryById(courseId))?.kind != 'course') {
+      return null;
+    }
+    final key = _ownerKey(courseId);
+    final existing = await metaValue(key);
+    if (existing != null) return existing;
+    final row = await customSelect(
+      'SELECT hex(randomblob(16)) AS owner',
+    ).getSingle();
+    final owner = row.read<String>('owner');
+    await setMeta(key, owner);
+    return owner;
+  });
+
+  /// Called after the durable stats write, even on a stats replay. If this
+  /// transaction fails the sender retains the receipt for another attempt.
+  Future<void> applyOccurrenceReceipt(
+    PlaylistOccurrence key,
+    String owner,
+    String receiptId,
+  ) => transaction(() async {
+    if (await metaValue(_ownerKey(key.courseId)) != owner) return;
+    final previous =
+        await (select(occurrenceReceipts)..where(
+              (r) =>
+                  r.courseId.equals(key.courseId) &
+                  r.receiptId.equals(receiptId),
+            ))
+            .getSingleOrNull();
+    if (previous != null) return;
+    await setOccurrenceCompleted(key, completed: true);
+    await into(occurrenceReceipts).insert(
+      OccurrenceReceiptsCompanion.insert(
+        courseId: key.courseId,
+        receiptId: receiptId,
+      ),
+    );
+  });
 
   Future<Set<PlaylistOccurrence>> completedOccurrences(String courseId) async {
     final rows = await (select(

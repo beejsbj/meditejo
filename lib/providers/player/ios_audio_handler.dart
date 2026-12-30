@@ -488,7 +488,7 @@ class IosAudioHandler extends BaseAudioHandler {
     try {
       if (duration == null) return;
       await handleRepeatPlaythrough({
-        TypeConstants.trackIdKey: trackState.id,
+        TypeConstants.trackIdKey: trackState.completionTarget ?? trackState.id,
         TypeConstants.durationIdKey: duration!.inMilliseconds,
         TypeConstants.realDurationIdKey: completionRealDurationMs,
         TypeConstants.fileIdKey: trackState.fileId,
@@ -527,7 +527,7 @@ class IosAudioHandler extends BaseAudioHandler {
   /// Creates a payload map with all track completion data
   Future<Map<String, dynamic>> _createTrackCompletionPayload() async {
     return {
-      TypeConstants.trackIdKey: trackState.id,
+      TypeConstants.trackIdKey: trackState.completionTarget ?? trackState.id,
       TypeConstants.durationIdKey: duration?.inMilliseconds ?? 0,
       TypeConstants.realDurationIdKey: completionRealDurationMs,
       TypeConstants.fileIdKey: trackState.fileId,

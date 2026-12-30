@@ -21,6 +21,9 @@ import 'logger.dart';
 import 'pending_end_screen.dart';
 import '../services/home_widget_service.dart';
 import '../services/stats/session_label.dart';
+import '../providers/library/library_providers.dart';
+import '../services/library/library_database.dart';
+import '../services/library/playlist_receipt.dart';
 import '../services/stats/history_import.dart';
 
 export 'consistency_score_history.dart';
@@ -154,17 +157,26 @@ Future<bool> _joinCompletion(String id, Future<bool> Function() operation) {
 Future<bool> handleStats(
   Map<String, dynamic> payload, {
   StatsManager? statsManager,
+  LibraryDatabase? library,
 }) {
   final id = _completionId('completion', payload);
-  return _joinCompletion(id, () => _handleStats(payload, id, statsManager));
+  return _joinCompletion(
+    id,
+    () => _handleStats(payload, id, statsManager, library),
+  );
 }
 
 Future<bool> _handleStats(
   Map<String, dynamic> payload,
   String completionId,
   StatsManager? statsManager,
+  LibraryDatabase? library,
 ) async {
   try {
+    final receipt = PlaylistReceipt.decode(payload[TypeConstants.trackIdKey]);
+    if (receipt != null) {
+      payload = {...payload, TypeConstants.trackIdKey: receipt.row.trackId};
+    }
     statsManager ??= StatsManager();
     await statsManager.initialize();
 
@@ -175,7 +187,10 @@ Future<bool> _handleStats(
 
     var duration = payload[TypeConstants.durationIdKey];
 
-    final label = await labelSessionCompletion(newAudioCompleted.id);
+    final label = await labelSessionCompletion(
+      newAudioCompleted.id,
+      capturedCourse: receipt?.row.courseId,
+    );
     await statsManager.addAudioCompleted(
       newAudioCompleted,
       duration,
@@ -184,7 +199,27 @@ Future<bool> _handleStats(
       kind: label.kind,
       courseId: label.courseId,
       courseTitle: label.courseTitle,
+      checkTrack: receipt == null || receipt.row.ordinal == 0,
+      matchLegacyHistory: receipt == null,
     );
+
+    // ACK only after both idempotent writes. A cold callback before the
+    // app container is mounted remains pending and can safely be replayed.
+    if (receipt != null && receipt.row.ordinal > 0 && receipt.owner != null) {
+      if (library == null) {
+        final context = navigatorKey.currentContext;
+        if (context == null) return false;
+        library = ProviderScope.containerOf(
+          context,
+          listen: false,
+        ).read(libraryStoreProvider).db;
+      }
+      await library.applyOccurrenceReceipt(
+        receipt.row,
+        receipt.owner!,
+        completionId,
+      );
+    }
     AppLogger.d(
       'STATS',
       'Stats updated successfully for track ${newAudioCompleted.id}',
@@ -261,6 +296,10 @@ Future<bool> _handleRepeatPlaythrough(
   try {
     statsManager ??= StatsManager();
     await statsManager.initialize();
+    final receipt = PlaylistReceipt.decode(payload[TypeConstants.trackIdKey]);
+    if (receipt != null) {
+      payload = {...payload, TypeConstants.trackIdKey: receipt.row.trackId};
+    }
     await statsManager.addRepeatListeningTime(
       payload[TypeConstants.durationIdKey] as int,
       realDuration: _realDurationOf(payload),

@@ -137,6 +137,8 @@ class Track {
   String fileId;
   String description;
   String imageUrl;
+  // Only for completion receipts. Playback, downloads and Resume use id.
+  String? completionTarget;
   String? artist;
   String? artistUrl;
 
@@ -146,6 +148,7 @@ class Track {
     required this.fileId,
     required this.description,
     required this.imageUrl,
+    this.completionTarget,
     this.artist,
     this.artistUrl,
   });

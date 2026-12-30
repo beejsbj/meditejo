@@ -200,6 +200,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         return primaryPlayer.currentMediaItem?.let { mediaItem ->
             Track(
                 id = mediaItem.mediaId,
+                completionTarget = mediaItem.mediaMetadata.extras?.getString(KEY_COMPLETION_TARGET),
                 title = mediaItem.mediaMetadata.title?.toString() ?: "",
                 fileId = mediaItem.mediaMetadata.extras?.getString(KEY_FILE_ID) ?: "",
                 description = mediaItem.mediaMetadata.description?.toString() ?: "",
@@ -249,7 +250,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             primaryPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: state.duration
         } else state.duration
         return CompletionData(
-            trackId = state.track.id,
+            trackId = state.track.completionTarget ?: state.track.id,
             duration = recording,
             fileId = state.track.fileId,
             guideId = state.track.artist,
@@ -470,7 +471,9 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         val metadata = mediaItem?.mediaMetadata
         val duration = primaryPlayer.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         return CompletionData(
-            trackId = mediaItem?.mediaId ?: "",
+            // The completion queue transports this row key unchanged until
+            // Dart acknowledges it. The player's media ID stays canonical.
+            trackId = metadata?.extras?.getString(KEY_COMPLETION_TARGET) ?: mediaItem?.mediaId ?: "",
             // The recording's own length; Extend is in the real time beside it.
             duration = duration,
             fileId = metadata?.extras?.getString(KEY_FILE_ID) ?: "",
@@ -1069,6 +1072,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                     .setDescription(audioData.track.description)
                     .setArtworkUri(audioData.track.imageUrl?.takeIf { it.isNotEmpty() }?.let { Uri.parse(it) })
                     .setExtras(android.os.Bundle().apply {
+                        putString(KEY_COMPLETION_TARGET, audioData.track.completionTarget)
                         putString(KEY_ARTIST_URL, audioData.track.artistUrl)
                         putString(KEY_FILE_ID, audioData.track.fileId)
                     })
@@ -1905,6 +1909,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         const val ACTION_SKIP_FORWARD = "io.github.beejsbj.meditejo.ACTION_SKIP_FORWARD"
         const val ACTION_SKIP_BACKWARD = "io.github.beejsbj.meditejo.ACTION_SKIP_BACKWARD"
         private const val KEY_ARTIST_URL = "artistUrl"
+        private const val KEY_COMPLETION_TARGET = "completionTarget"
         private const val KEY_FILE_ID = "fileId"
         private const val SEEK_INTERVAL_MS = 15_000L
     }

@@ -199,6 +199,8 @@ class StatsManager {
     String? kind,
     String? courseId,
     String? courseTitle,
+    bool checkTrack = true,
+    bool matchLegacyHistory = true,
   }) => _mutate(() async {
     // The history keeps how long each session ran, and what it was (Practice
     // or Talks, and which course), for the stats page. Recorded from here on.
@@ -228,11 +230,13 @@ class StatsManager {
       if (_allStats!.completionReceipts.contains(completionId)) return;
       // Upgrade a replay from before receipts existed without counting it
       // twice. Match the attributed history timestamp, including midnight.
-      final alreadyRecorded = (_allStats!.audioCompleted ?? []).any(
-        (entry) =>
-            entry.id == audioCompleted.id &&
-            entry.timestamp == audioCompleted.timestamp,
-      );
+      final alreadyRecorded =
+          matchLegacyHistory &&
+          (_allStats!.audioCompleted ?? []).any(
+            (entry) =>
+                entry.id == audioCompleted.id &&
+                entry.timestamp == audioCompleted.timestamp,
+          );
       _allStats = _allStats!.copyWith(
         completionReceipts: [..._allStats!.completionReceipts, completionId],
       );
@@ -247,6 +251,7 @@ class StatsManager {
       stats: _allStats,
       audioCompleted: audioCompleted,
       duration: duration,
+      checkTrack: checkTrack,
     );
 
     // Calculate streak and consistency score, then save stats

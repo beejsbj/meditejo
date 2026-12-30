@@ -25,6 +25,11 @@ abstract class PlaybackRequest with _$PlaybackRequest {
     TrackArtist? artist,
     SourceAttribution? attribution,
 
+    /// Immutable playlist row selected before the player opens. The file,
+    /// download, resume point and track all retain their shared identities.
+    String? occurrenceCourseId,
+    @Default(0) int occurrenceOrdinal,
+
     /// Where to start, when the user is resuming a session they left. Zero
     /// starts from the beginning.
     @Default(0) int startPositionMs,
@@ -42,8 +47,12 @@ abstract class PlaybackRequest with _$PlaybackRequest {
   factory PlaybackRequest.fromTrack(
     Track track,
     TrackVoice voice,
-    TrackAudioFile file,
-  ) => PlaybackRequest(
+    TrackAudioFile file, {
+    String? occurrenceCourseId,
+    int occurrenceOrdinal = 0,
+  }) => PlaybackRequest(
+    occurrenceCourseId: occurrenceCourseId,
+    occurrenceOrdinal: occurrenceOrdinal,
     trackId: track.id,
     fileId: file.id,
     title: track.title,

@@ -6,6 +6,7 @@ import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
 import 'package:medito/services/library/playlist_occurrence.dart';
+import 'package:medito/services/library/playlist_receipt.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../../helpers/dharma_seed_fake_api.dart';
@@ -36,6 +37,19 @@ void main() {
     expect(playlistOccurrences(_one, ['yt-video-c', _a, _b, _a]).skip(1), rows);
   });
 
+  test('completion transport keeps the file ID and row separate', () {
+    expect(PlaylistReceipt.decode(_a), isNull);
+    expect(PlaylistReceipt.decode(null), isNull);
+    final encoded = const PlaylistReceipt(_repeat, 'owner').encode();
+    final decoded = PlaylistReceipt.decode(encoded)!;
+    expect(decoded.owner, 'owner');
+    expect(decoded.row, _repeat);
+    expect(
+      () => PlaylistReceipt.decode('@playlist-v1:["a","b",-1,null]'),
+      throwsFormatException,
+    );
+  });
+
   group('playlist storage', () {
     late LibraryDatabase db;
     late LibraryStore store;
@@ -46,6 +60,54 @@ void main() {
       await store.add(_course(_one));
       await store.add(_course(_two));
     });
+    test(
+      'late completion has no effect on a new copy after remove and add',
+      () async {
+        final original = (await db.playlistOwner(_one))!;
+        expect(await db.playlistOwner(_one), original);
+        await store.remove(_one);
+        expect(await db.playlistOwner(_one), isNull);
+        await store.add(_course(_one));
+        final added = (await db.playlistOwner(_one))!;
+        expect(added, isNot(original));
+        await db.applyOccurrenceReceipt(_repeat, original, 'old');
+        expect(await db.completedOccurrences(_one), isEmpty);
+        await db.applyOccurrenceReceipt(_repeat, added, 'new');
+        expect(await db.completedOccurrences(_one), {_repeat});
+      },
+    );
+
+    test(
+      'Undo restores owner and ACKs but never rechecks a cleared replay',
+      () async {
+        final owner = (await db.playlistOwner(_one))!;
+        await db.applyOccurrenceReceipt(_repeat, owner, 'once');
+        await db.setOccurrenceCompleted(_repeat, completed: false);
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        await undo();
+        expect(await db.playlistOwner(_one), owner);
+        await db.applyOccurrenceReceipt(_repeat, owner, 'once');
+        expect(await db.completedOccurrences(_one), isEmpty);
+        await db.applyOccurrenceReceipt(_repeat, owner, 'twice');
+        expect(await db.completedOccurrences(_one), {_repeat});
+      },
+    );
+
+    test('failed receipt rolls back the check and retry commits both', () async {
+      final owner = (await db.playlistOwner(_one))!;
+      await db.customStatement(
+        "CREATE TRIGGER fail_ack BEFORE INSERT ON occurrence_receipts BEGIN SELECT RAISE(ABORT, 'injected'); END",
+      );
+      await expectLater(
+        db.applyOccurrenceReceipt(_repeat, owner, 'one'),
+        throwsA(isA<SqliteException>()),
+      );
+      expect(await db.completedOccurrences(_one), isEmpty);
+      await db.customStatement('DROP TRIGGER fail_ack');
+      await db.applyOccurrenceReceipt(_repeat, owner, 'one');
+      expect(await db.completedOccurrences(_one), {_repeat});
+    });
+
     tearDown(() async {
       store.dispose();
       await db.close();
@@ -302,10 +364,27 @@ void main() {
       store.dispose();
       await db.close();
       final old = sqlite3.open(file.path);
+      old.execute('DROP TABLE occurrence_receipts');
       old.execute('DROP TABLE occurrence_completions');
       old.execute('ALTER TABLE session_contexts DROP COLUMN ordinal');
       old.execute('PRAGMA user_version = 6');
       old.dispose();
+    });
+
+    test('v7 checks survive the upgrade to replayable receipts', () async {
+      final first = LibraryDatabase(NativeDatabase(file));
+      await first.setOccurrenceCompleted(_repeat, completed: true);
+      await first.close();
+      final old = sqlite3.open(file.path);
+      old.execute('DROP TABLE occurrence_receipts');
+      old.userVersion = 7;
+      old.dispose();
+      final db = LibraryDatabase(NativeDatabase(file));
+      addTearDown(db.close);
+      expect(await db.completedOccurrences(_one), {_repeat});
+      final owner = (await db.playlistOwner(_one))!;
+      await db.applyOccurrenceReceipt(_repeat, owner, 'receipt');
+      expect(await db.select(db.occurrenceReceipts).get(), hasLength(1));
     });
 
     for (final staleVersion in [1, 3]) {
@@ -329,7 +408,7 @@ void main() {
           final version = await db
               .customSelect('PRAGMA user_version')
               .getSingle();
-          expect(version.read<int>('user_version'), 7);
+          expect(version.read<int>('user_version'), 8);
         },
       );
     }
