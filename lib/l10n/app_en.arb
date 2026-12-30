@@ -3217,6 +3217,120 @@
   "@updateAutoCheckDescription": {
     "description": "Caption under the automatic update check switch"
   },
+  "customizeAllPractice": "All practice",
+  "customizeAllTalks": "All talks",
+  "customizeTimerScope": "Timer · all practice",
+  "customizeOnlyCourse": "Use these only for this course",
+  "customizeOnlyPlaylist": "Use these only for this playlist",
+  "customizeChangesCourse": "Changes apply to this course",
+  "customizeChangesPlaylist": "Changes apply to this playlist",
+  "customizeChangesPractice": "Changes apply to all practice",
+  "customizeChangesTalks": "Changes apply to all talks",
+  "customizeCountdown": "Countdown",
+  "customizeSecondsSpoken": "{seconds, plural, =1{1 second} other{{seconds} seconds}}",
+  "@customizeSecondsSpoken": {
+    "description": "Spoken seconds for the countdown wheel and player countdown",
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "customizeBellVolume": "Bell volume",
+  "customizePulseVolume": "Pulse volume",
+  "customizeFinishesAt": "Finishes at {time}",
+  "@customizeFinishesAt": {
+    "description": "Expected end of this session, using the device clock format",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "customizeMinuteRange": "{low} to {high, plural, =1{1 minute} other{{high} minutes}}",
+  "@customizeMinuteRange": {
+    "description": "Allowed whole minutes in the wheel entry dialog",
+    "placeholders": {
+      "low": {
+        "type": "int"
+      },
+      "high": {
+        "type": "int"
+      }
+    }
+  },
+  "customizeEvery": "Every",
+  "@customizeEvery": {
+    "description": "Heading for the interval between bells"
+  },
+  "customizeHalfwaySpoken": "Halfway, one bell at the midpoint",
+  "customizeRandomWindow": "Random window",
+  "@customizeRandomWindow": {
+    "description": "Maximum variation in the interval bell time"
+  },
+  "customizeExact": "Exact",
+  "@customizeExact": {
+    "description": "Interval bells sound exactly on time"
+  },
+  "customizeBpm": "{rate} BPM",
+  "@customizeBpm": {
+    "description": "Compact pulse rate on a wheel, tile or preset",
+    "placeholders": {
+      "rate": {
+        "type": "int"
+      }
+    }
+  },
+  "customizeBpmSpoken": "{rate} beats a minute",
+  "@customizeBpmSpoken": {
+    "description": "Spoken tempo on the rhythm wheels",
+    "placeholders": {
+      "rate": {
+        "type": "int"
+      }
+    }
+  },
+  "customizeBpmRange": "20 to 120 BPM",
+  "@customizeBpmRange": {
+    "description": "Allowed beats per minute in the wheel entry dialog"
+  },
+  "customizePreviewSpoken": "{name}, plays a preview",
+  "@customizePreviewSpoken": {
+    "description": "Screen reader label when choosing a bell",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "cueSessionBell": "Session bell",
+  "cueBowlSmall": "Singing bowl, small",
+  "cueBowl": "Singing bowl",
+  "cueBowlDeep": "Singing bowl, deep",
+  "cueTempleBell": "Temple bell",
+  "cueHandBell": "Hand bell",
+  "cueWindChimes": "Wind chimes",
+  "cueTingsha": "Tingsha",
+  "cueWoodBlock": "Wood block",
+  "cueWoodenFish": "Wooden fish",
+  "cueGong": "Gong",
+  "cueSoftClick": "Soft click",
+  "cueHeartbeat": "Heartbeat",
+  "cueChirp": "Chirp",
+  "cueFootstep": "Footstep",
+  "wheelTypeValue": "Type a value",
+  "@wheelTypeValue": {
+    "description": "Accessibility action for manual entry on a wheel"
+  },
+  "wheelInvalidValue": "Not a value here",
+  "@wheelInvalidValue": {
+    "description": "Manual wheel entry is outside the allowed range"
+  },
+  "playerSkipCountdown": "Skip countdown",
+  "playerNextSession": "Next session",
+  "@playerNextSession": {
+    "description": "Autoplay is waiting for the next session to start"
+  },
   "customizeSlotSound": "Sound",
   "@customizeSlotSound": {
     "description": "Customize: name of the tile for what plays under a session"

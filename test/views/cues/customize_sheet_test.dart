@@ -22,6 +22,7 @@ import 'package:medito/services/voice_packs/voice_pack.dart';
 import 'package:medito/services/voice_packs/voice_pack_source.dart';
 import 'package:medito/services/voice_packs/voice_pack_store.dart';
 import 'package:medito/views/cues/bell_list.dart';
+import 'package:medito/views/cues/cue_labels.dart';
 import 'package:medito/views/cues/customize_sheet.dart';
 import 'package:medito/views/cues/pulse_preview.dart';
 import 'package:medito/widgets/inputs/wheel_picker.dart';
@@ -1439,6 +1440,110 @@ void main() {
     await _unmount(tester);
   });
 
+  test(
+    'every bundled cue keeps its English name and has a localized label',
+    () {
+      final en = lookupAppLocalizations(const Locale('en'));
+      for (final sound in {...cueBellSounds, ...cuePulseSounds}.entries) {
+        expect(cueSoundLabel(en, sound.value), sound.key);
+        if (sound.value.isEmpty) continue;
+        for (final language in ['de', 'es']) {
+          final words = lookupAppLocalizations(Locale(language));
+          expect(cueSoundLabel(words, sound.value), isNot(words.customizeOff));
+        }
+      }
+    },
+  );
+
+  testWidgets('German timer and rhythm wheels speak their numeric values', (
+    tester,
+  ) async {
+    final container = await _pump(
+      tester,
+      isTimer: true,
+      onStart: () {},
+      locale: const Locale('de'),
+    );
+    expect(find.text('Anpassen'), findsOneWidget);
+    expect(find.text('Timer · alle Praxis-Sitzungen'), findsOneWidget);
+    expect(find.text('Starten'), findsOneWidget);
+    expect(find.textContaining('Endet um'), findsOneWidget);
+    final duration = _wheel('Dauer');
+    expect(
+      tester.widget<WheelPicker<int>>(duration).entryHint,
+      '1 bis 299 Minuten',
+    );
+    await _turn(tester, 'Dauer', '1 Min.');
+    expect(tester.getSemantics(duration).value, '1 Minute');
+    expect(tester.getSemantics(duration).increasedValue, '2 Minuten');
+    expect(_read(container).durationMinutes, 1);
+
+    await _open(tester, 'rhythm');
+    await tapChip(tester, 'Herzschlag');
+    await _turn(tester, 'Tempo', '70 BPM');
+    expect(tester.getSemantics(_wheel('Tempo')).value, '70 Schläge pro Minute');
+    expect(_read(container).pulseSound, cuePulseSounds['Heartbeat']);
+    expect(_read(container).pulseBpm, 70);
+    await _goBack(tester);
+    expect(_says(tester, 'rhythm'), ['Rhythmus', 'Herzschlag', '70 BPM']);
+    expect(
+      find.semantics.byLabel(
+        'Rhythmus, Herzschlag, 70 Schläge pro Minute, geändert',
+      ),
+      findsOne,
+    );
+    await _unmount(tester);
+  });
+
+  testWidgets('Spanish playlist edits and bell previews use the chosen scope', (
+    tester,
+  ) async {
+    const playlist = CueScope(CueKind.practice, courseId: 'my-course-abc');
+    final container = await _pump(
+      tester,
+      scope: playlist,
+      locale: const Locale('es'),
+    );
+    expect(find.text('Personalizar'), findsOneWidget);
+    expect(find.text('Toda la práctica'), findsOneWidget);
+    expect(find.textContaining('Fin previsto · '), findsOneWidget);
+    final toggle = find.byKey(const ValueKey('customize_scope_card'));
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Usar solo para esta lista de reproducción'),
+      findsOneWidget,
+    );
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('Para esta lista de reproducción'), findsOneWidget);
+    expect(
+      find.text('Los cambios se aplican a esta lista de reproducción'),
+      findsOneWidget,
+    );
+
+    await _open(tester, 'startBell');
+    await _turn(tester, 'Cuenta atrás', '5 s');
+    expect(tester.getSemantics(_wheel('Cuenta atrás')).value, '5 segundos');
+    expect(_read(container, playlist).countdownSeconds, 5);
+    expect(_read(container).countdownSeconds, 0);
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('bell_row_$cueDefaultBell')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.semantics.byLabel('Campana de sesión, reproduce una muestra'),
+      findsOne,
+    );
+    await _goBack(tester);
+    expect(_says(tester, 'startBell'), [
+      'Campana inicial',
+      'Campana de sesión',
+      'Cuenta atrás de 5 s',
+    ]);
+    await _unmount(tester);
+  });
+
   testWidgets('the tiles speak the app\'s language', (tester) async {
     await _pump(tester, locale: const Locale('de'));
     expect(_says(tester, 'startBell').first, 'Anfangsglocke');
@@ -1721,6 +1826,10 @@ void main() {
           .update(_read(c).copyWith(pulseRampMinutes: 0));
       await tester.pumpAndSettle();
       expect(_says(tester, 'rhythm'), ['Rhythm', 'Heartbeat', '60 BPM']);
+      expect(
+        find.semantics.byLabel('Rhythm, Heartbeat, 60 beats a minute, changed'),
+        findsOne,
+      );
       semantics.dispose();
       await _unmount(tester);
     });

@@ -5,6 +5,10 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:medito/constants/theme/expressive_typography.dart';
 import 'package:medito/constants/theme/tokens.dart';
+import 'package:medito/l10n/app_localizations.dart';
+
+AppLocalizations _words(BuildContext context) =>
+    AppLocalizations.of(context) ?? lookupAppLocalizations(const Locale('en'));
 
 /// One value a [WheelPicker] can land on, with the words it shows ("6 min",
 /// "Off", "Halfway") and, optionally, longer words for a screen reader.
@@ -365,7 +369,10 @@ class WheelPickerState<T> extends State<WheelPicker<T>> {
       onDecrease: enabled && _selected > 0 ? () => moveTo(_selected - 1) : null,
       customSemanticsActions: !enabled || widget.parseEntry == null
           ? null
-          : {const CustomSemanticsAction(label: 'Type a value'): typeEntry},
+          : {
+              CustomSemanticsAction(label: _words(context).wheelTypeValue):
+                  typeEntry,
+            },
       // The rows are a run of loose labels to a screen reader; the control
       // above says which is chosen and what it sets.
       // The same widgets on or off, so turning it on keeps its scroll
@@ -493,7 +500,9 @@ class _EntryDialogState<T> extends State<_EntryDialog<T>> {
         onChanged: (_) => _invalid ? setState(() => _invalid = false) : null,
         decoration: InputDecoration(
           helperText: _invalid ? null : widget.hint,
-          errorText: _invalid ? (widget.hint ?? 'Not a value here') : null,
+          errorText: _invalid
+              ? (widget.hint ?? _words(context).wheelInvalidValue)
+              : null,
         ),
       ),
       actions: [

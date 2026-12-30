@@ -168,6 +168,7 @@ Map<String, Object> _prefsWith(CueSettings practice) => {
 Widget _player({
   required PlayerProvider player,
   required Map<String, Object> prefs,
+  Locale? locale,
   SessionBellPreview? bell,
   bool legacyBells = false,
   BackgroundSoundsNotifier? sounds,
@@ -175,6 +176,7 @@ Widget _player({
   Widget child = const PlayerView(skipCustomize: true),
 }) => PreviewShell(
   prefs: prefs,
+  locale: locale,
   overrides: [
     playerProvider.overrideWith(() => player),
     audioStateProvider.overrideWith(AudioStateNotifier.new),
@@ -657,6 +659,7 @@ void main() {
       _player(
         player: player,
         prefs: _prefsWith(_autoplay),
+        locale: const Locale('es'),
         overrides: _courseOverrides,
         child: Builder(
           builder: (context) => TextButton(
@@ -690,6 +693,8 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
 
     // Back, with the interlude still running.
+    expect(find.text('Siguiente sesión'), findsOneWidget);
+    expect(find.text('Terminar sesión'), findsOneWidget);
     Navigator.of(tester.element(find.byType(PlayerView))).pop();
     await tester.pump(const Duration(seconds: 10));
     await tester.pumpAndSettle();

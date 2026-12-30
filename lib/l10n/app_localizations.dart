@@ -5002,6 +5002,258 @@ abstract class AppLocalizations {
   /// **'Asks GitHub once a day when Meditejo opens.'**
   String get updateAutoCheckDescription;
 
+  /// No description provided for @customizeAllPractice.
+  ///
+  /// In en, this message translates to:
+  /// **'All practice'**
+  String get customizeAllPractice;
+
+  /// No description provided for @customizeAllTalks.
+  ///
+  /// In en, this message translates to:
+  /// **'All talks'**
+  String get customizeAllTalks;
+
+  /// No description provided for @customizeTimerScope.
+  ///
+  /// In en, this message translates to:
+  /// **'Timer · all practice'**
+  String get customizeTimerScope;
+
+  /// No description provided for @customizeOnlyCourse.
+  ///
+  /// In en, this message translates to:
+  /// **'Use these only for this course'**
+  String get customizeOnlyCourse;
+
+  /// No description provided for @customizeOnlyPlaylist.
+  ///
+  /// In en, this message translates to:
+  /// **'Use these only for this playlist'**
+  String get customizeOnlyPlaylist;
+
+  /// No description provided for @customizeChangesCourse.
+  ///
+  /// In en, this message translates to:
+  /// **'Changes apply to this course'**
+  String get customizeChangesCourse;
+
+  /// No description provided for @customizeChangesPlaylist.
+  ///
+  /// In en, this message translates to:
+  /// **'Changes apply to this playlist'**
+  String get customizeChangesPlaylist;
+
+  /// No description provided for @customizeChangesPractice.
+  ///
+  /// In en, this message translates to:
+  /// **'Changes apply to all practice'**
+  String get customizeChangesPractice;
+
+  /// No description provided for @customizeChangesTalks.
+  ///
+  /// In en, this message translates to:
+  /// **'Changes apply to all talks'**
+  String get customizeChangesTalks;
+
+  /// No description provided for @customizeCountdown.
+  ///
+  /// In en, this message translates to:
+  /// **'Countdown'**
+  String get customizeCountdown;
+
+  /// Spoken seconds for the countdown wheel and player countdown
+  ///
+  /// In en, this message translates to:
+  /// **'{seconds, plural, =1{1 second} other{{seconds} seconds}}'**
+  String customizeSecondsSpoken(int seconds);
+
+  /// No description provided for @customizeBellVolume.
+  ///
+  /// In en, this message translates to:
+  /// **'Bell volume'**
+  String get customizeBellVolume;
+
+  /// No description provided for @customizePulseVolume.
+  ///
+  /// In en, this message translates to:
+  /// **'Pulse volume'**
+  String get customizePulseVolume;
+
+  /// Expected end of this session, using the device clock format
+  ///
+  /// In en, this message translates to:
+  /// **'Finishes at {time}'**
+  String customizeFinishesAt(String time);
+
+  /// Allowed whole minutes in the wheel entry dialog
+  ///
+  /// In en, this message translates to:
+  /// **'{low} to {high, plural, =1{1 minute} other{{high} minutes}}'**
+  String customizeMinuteRange(int low, int high);
+
+  /// Heading for the interval between bells
+  ///
+  /// In en, this message translates to:
+  /// **'Every'**
+  String get customizeEvery;
+
+  /// No description provided for @customizeHalfwaySpoken.
+  ///
+  /// In en, this message translates to:
+  /// **'Halfway, one bell at the midpoint'**
+  String get customizeHalfwaySpoken;
+
+  /// Maximum variation in the interval bell time
+  ///
+  /// In en, this message translates to:
+  /// **'Random window'**
+  String get customizeRandomWindow;
+
+  /// Interval bells sound exactly on time
+  ///
+  /// In en, this message translates to:
+  /// **'Exact'**
+  String get customizeExact;
+
+  /// Compact pulse rate on a wheel, tile or preset
+  ///
+  /// In en, this message translates to:
+  /// **'{rate} BPM'**
+  String customizeBpm(int rate);
+
+  /// Spoken tempo on the rhythm wheels
+  ///
+  /// In en, this message translates to:
+  /// **'{rate} beats a minute'**
+  String customizeBpmSpoken(int rate);
+
+  /// Allowed beats per minute in the wheel entry dialog
+  ///
+  /// In en, this message translates to:
+  /// **'20 to 120 BPM'**
+  String get customizeBpmRange;
+
+  /// Screen reader label when choosing a bell
+  ///
+  /// In en, this message translates to:
+  /// **'{name}, plays a preview'**
+  String customizePreviewSpoken(String name);
+
+  /// No description provided for @cueSessionBell.
+  ///
+  /// In en, this message translates to:
+  /// **'Session bell'**
+  String get cueSessionBell;
+
+  /// No description provided for @cueBowlSmall.
+  ///
+  /// In en, this message translates to:
+  /// **'Singing bowl, small'**
+  String get cueBowlSmall;
+
+  /// No description provided for @cueBowl.
+  ///
+  /// In en, this message translates to:
+  /// **'Singing bowl'**
+  String get cueBowl;
+
+  /// No description provided for @cueBowlDeep.
+  ///
+  /// In en, this message translates to:
+  /// **'Singing bowl, deep'**
+  String get cueBowlDeep;
+
+  /// No description provided for @cueTempleBell.
+  ///
+  /// In en, this message translates to:
+  /// **'Temple bell'**
+  String get cueTempleBell;
+
+  /// No description provided for @cueHandBell.
+  ///
+  /// In en, this message translates to:
+  /// **'Hand bell'**
+  String get cueHandBell;
+
+  /// No description provided for @cueWindChimes.
+  ///
+  /// In en, this message translates to:
+  /// **'Wind chimes'**
+  String get cueWindChimes;
+
+  /// No description provided for @cueTingsha.
+  ///
+  /// In en, this message translates to:
+  /// **'Tingsha'**
+  String get cueTingsha;
+
+  /// No description provided for @cueWoodBlock.
+  ///
+  /// In en, this message translates to:
+  /// **'Wood block'**
+  String get cueWoodBlock;
+
+  /// No description provided for @cueWoodenFish.
+  ///
+  /// In en, this message translates to:
+  /// **'Wooden fish'**
+  String get cueWoodenFish;
+
+  /// No description provided for @cueGong.
+  ///
+  /// In en, this message translates to:
+  /// **'Gong'**
+  String get cueGong;
+
+  /// No description provided for @cueSoftClick.
+  ///
+  /// In en, this message translates to:
+  /// **'Soft click'**
+  String get cueSoftClick;
+
+  /// No description provided for @cueHeartbeat.
+  ///
+  /// In en, this message translates to:
+  /// **'Heartbeat'**
+  String get cueHeartbeat;
+
+  /// No description provided for @cueChirp.
+  ///
+  /// In en, this message translates to:
+  /// **'Chirp'**
+  String get cueChirp;
+
+  /// No description provided for @cueFootstep.
+  ///
+  /// In en, this message translates to:
+  /// **'Footstep'**
+  String get cueFootstep;
+
+  /// Accessibility action for manual entry on a wheel
+  ///
+  /// In en, this message translates to:
+  /// **'Type a value'**
+  String get wheelTypeValue;
+
+  /// Manual wheel entry is outside the allowed range
+  ///
+  /// In en, this message translates to:
+  /// **'Not a value here'**
+  String get wheelInvalidValue;
+
+  /// No description provided for @playerSkipCountdown.
+  ///
+  /// In en, this message translates to:
+  /// **'Skip countdown'**
+  String get playerSkipCountdown;
+
+  /// Autoplay is waiting for the next session to start
+  ///
+  /// In en, this message translates to:
+  /// **'Next session'**
+  String get playerNextSession;
+
   /// Customize: name of the tile for what plays under a session
   ///
   /// In en, this message translates to:
