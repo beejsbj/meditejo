@@ -756,11 +756,14 @@ internal class CueEngine(
         val i = CueMath.nextSpoken(cfg.spokenLines, spokenPlayed, spokenCursor)
         if (i < 0) return
         val line = cfg.spokenLines[i]
-        spokenPlayed.add(line)
-        spokenCursor = i + 1
         val sounds = bank ?: return
         sounds.preload(line) // already loaded, unless the list changed since
-        sounds.play(line, cfg.spokenVolume)
+        // A decoder callback has no session clock. If a new pack isn't
+        // ready, keep the line for the next eligible interval instead of
+        // letting it start after a pause or inside the quiet minute.
+        if (!sounds.play(line, cfg.spokenVolume, allowDeferred = false)) return
+        spokenPlayed.add(line)
+        spokenCursor = i + 1
         // The line before finished long ago (intervals are a minute or more).
         spokenLast?.let { sounds.unload(it) }
         spokenLast = line

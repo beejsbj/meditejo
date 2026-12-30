@@ -65,10 +65,11 @@ internal class CueSoundBank(private val context: Context) {
     }
 
     /** Plays [asset] at [volume] (0..1). Returns false when it has no sound to play. */
-    fun play(asset: String?, volume: Double): Boolean {
+    fun play(asset: String?, volume: Double, allowDeferred: Boolean = true): Boolean {
         val entry = asset?.let { entries[it] } ?: return false
         val v = volume.coerceIn(0.0, 1.0).toFloat()
         if (!entry.loaded) {
+            if (!allowDeferred) return false
             entry.pendingVolume = v
             entry.pendingAt = SystemClock.elapsedRealtime()
             return true
