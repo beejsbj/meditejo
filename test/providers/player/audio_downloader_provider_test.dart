@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/models/player/playback_request.dart';
+import 'package:medito/providers/audiobookshelf/abs_providers.dart'
+    show absSourceProvider;
 import 'package:medito/providers/library/library_providers.dart'
     show youtubeSourceProvider;
 import 'package:medito/providers/meditation/download_track_provider.dart';
@@ -78,6 +80,7 @@ void main() {
         sharedPreferencesProvider.overrideWithValue(
           await SharedPreferences.getInstance(),
         ),
+        absSourceProvider.overrideWith((_) => throw StateError('disconnected')),
         youtubeSourceProvider.overrideWith((_) => throw StateError('offline')),
         downloaderRepositoryProvider.overrideWithValue(files),
         trackRepositoryProvider.overrideWith(
@@ -187,18 +190,23 @@ void main() {
     expect(await container.read(downloadedTracksProvider.future), hasLength(1));
   });
 
-  test('a completed YouTube file can repair metadata offline', () async {
-    final video = _talk.copyWith(trackId: 'yt-video-abc');
-    files.complete.add('yt-video-abc-file-2.audio');
-    store.onWrite = (_, _, _) async => false;
-    await expectLater(downloader.downloadTrackAudio(video), throwsStateError);
-    store.onWrite = null;
-    await downloader.downloadTrackAudio(video);
-    expect(files.transfers, isEmpty);
-    final saved = await container.read(downloadedTracksProvider.future);
-    expect(saved.single.id, video.trackId);
-    expect(saved.single.voices.single.audioFiles.single.path, isEmpty);
-  });
+  for (final id in ['yt-video-abc', 'abs-t-abc']) {
+    test('a completed $id file can repair metadata offline', () async {
+      final request = _talk.copyWith(trackId: id);
+      files.complete.add('$id-file-2.audio');
+      store.onWrite = (_, _, _) async => false;
+      await expectLater(
+        downloader.downloadTrackAudio(request),
+        throwsStateError,
+      );
+      store.onWrite = null;
+      await downloader.downloadTrackAudio(request);
+      expect(files.transfers, isEmpty);
+      final saved = await container.read(downloadedTracksProvider.future);
+      expect(saved.single.id, id);
+      expect(saved.single.voices.single.audioFiles.single.path, isEmpty);
+    });
+  }
 
   test('a failed reload bars rejected rows from subsequent edits', () async {
     store.onWrite = (_, _, _) async {

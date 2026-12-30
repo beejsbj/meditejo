@@ -52,8 +52,9 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
       request.remoteUrl,
     );
     final removal = _removing[fileName];
-    if (removal != null)
+    if (removal != null) {
       return removal.then((_) => downloadTrackAudio(request));
+    }
     final active = _inFlight[fileName];
     if (active != null) return active;
 
@@ -75,17 +76,20 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
         },
       );
       final downloadAudio = ref.read(downloaderRepositoryProvider);
-      if (request.trackId.startsWith('yt-video-') &&
-          await downloadAudio.getDownloadedFile(fileName) == null) {
-        final fresh = await ref
-            .read(youtubeSourceProvider)
-            .resolveTrack(request.trackId);
-        request = request.copyWith(
-          remoteUrl: fresh.voices.single.audioFiles.single.path,
-        );
-      }
-      if (needsFreshAddress(request.trackId)) {
-        final fresh = await ref.read(absSourceProvider).track(request.trackId);
+      final youtube = request.trackId.startsWith('yt-video-');
+      if (youtube || needsFreshAddress(request.trackId)) {
+        if (await downloadAudio.getDownloadedFile(fileName) != null) {
+          if (!ref.mounted) return;
+          await addDownloadedTrack(this, request: request);
+          result = AudioDownloadState.downloaded;
+          return;
+        }
+        if (!ref.mounted) return;
+        final fresh = youtube
+            ? await ref
+                  .read(youtubeSourceProvider)
+                  .resolveTrack(request.trackId)
+            : await ref.read(absSourceProvider).track(request.trackId);
         request = request.copyWith(
           remoteUrl: fresh.voices.single.audioFiles.single.path,
         );
@@ -106,7 +110,7 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
 
       if (!ref.mounted) return;
 
-      await addDownloadedTrack(ref, request: request);
+      await addDownloadedTrack(this, request: request);
       result = AudioDownloadState.downloaded;
     } finally {
       _inFlight.remove(fileName);

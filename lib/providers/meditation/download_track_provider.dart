@@ -58,7 +58,7 @@ String withoutAccessToken(String url) {
 /// stored entry contains only the chosen voice + file so the Downloads list
 /// reflects exactly what was downloaded.
 Future<void> addDownloadedTrack(
-  Ref ref, {
+  AudioDownloaderProvider owner, {
   required PlaybackRequest request,
 }) async {
   final track = Track(
@@ -86,7 +86,7 @@ Future<void> addDownloadedTrack(
     ],
   );
 
-  await ref.read(audioDownloaderProvider.notifier).editDownloads((tracks) {
+  await owner.editDownloads((tracks) {
     tracks.removeWhere((saved) => _containsFile(saved, request.fileId));
     tracks.add(track);
   });
