@@ -624,6 +624,38 @@ void main() {
     },
   );
 
+  test('Back stops the Swift hold while the next source loads', () async {
+    final calls = _mockSwift();
+    final player = _endedPlayer();
+    final handler = _NativeHandler(player);
+    final load = Completer<Duration?>();
+    when(() => player.pause()).thenAnswer((_) async {});
+    when(() => player.stop()).thenAnswer((_) async {});
+    when(() => handler.sessionBells.disable()).thenAnswer((_) async {});
+    when(() => player.setFilePath('/next')).thenAnswer((_) => load.future);
+    await handler.configureCues(const CueSettings(autoplay: true), _guided);
+    await _fromSwift('sessionEnded', {'tailMs': 0, 'interlude': true});
+    final next = handler.setUrl(
+      '/next',
+      _guided,
+      pigeon.Track(
+        id: _guided.trackId,
+        fileId: _guided.fileId,
+        title: _guided.title,
+        description: '',
+        imageUrl: '',
+        artist: '',
+      ),
+    );
+    await _settle();
+    verify(() => player.setFilePath('/next')).called(1);
+    await handler.stop();
+    load.complete(const Duration(minutes: 1));
+    await next;
+    expect(calls.where((call) => call.method == 'stop'), hasLength(1));
+    verify(() => player.stop()).called(1);
+  });
+
   test('with autoplay Swift holds the interlude until Dart ends it', () async {
     final calls = _mockSwift();
     final handler = _NativeHandler(_endedPlayer());

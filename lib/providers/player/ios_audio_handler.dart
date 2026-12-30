@@ -653,7 +653,6 @@ class IosAudioHandler extends BaseAudioHandler {
   Future<void> stop() async {
     _cancelPauseDeactivationTimer();
     _nativeTailRelease?.cancel();
-    final native = _nativeCues;
     final generation = ++_cueGeneration;
     _nativeCues = false;
     _nativeCountdown = false;
@@ -661,7 +660,9 @@ class IosAudioHandler extends BaseAudioHandler {
     // Dispatch all stops before awaiting any platform reply. A missing
     // cue response must not leave the primary player playing.
     await Future.wait<void>([
-      if (native) NativeCueController.stop(),
+      // Swift can still hold the previous interlude while setUrl loads
+      // the next source with transport reporting disabled.
+      if (usesNativeCues) NativeCueController.stop(),
       sessionBells.disable(),
       _player.stop(),
       iosBackgroundPlayer.pause(),

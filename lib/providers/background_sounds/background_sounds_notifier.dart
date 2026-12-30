@@ -203,6 +203,9 @@ class BackgroundSoundsNotifier extends Notifier<BackgroundSoundsState> {
   StreamSubscription<Duration>? _fadeSubscription;
   StreamSubscription<int>? _extensionFadeSubscription;
 
+  int _ambientGeneration = 0;
+  final _downloads = <String, Future<String?>>{};
+
   /// True while a home Timer session owns the player. The ambient sound is
   /// one shared choice; only the bells switch is remembered per scope (on by
   /// default for the Timer, off under tracks).
@@ -228,6 +231,7 @@ class BackgroundSoundsNotifier extends Notifier<BackgroundSoundsState> {
   @override
   BackgroundSoundsState build() {
     ref.onDispose(() {
+      _ambientGeneration++;
       _fadeSubscription?.cancel();
       _extensionFadeSubscription?.cancel();
     });
@@ -339,79 +343,52 @@ class BackgroundSoundsNotifier extends Notifier<BackgroundSoundsState> {
     BackgroundSoundsModel sound, {
     bool forceRedownload = false,
   }) async {
-    var fileName = '${sound.title}.mp3';
-    AppLogger.d('BG_SOUND', 'File name: $fileName');
-    final downloadAudio = ref.read(downloaderRepositoryProvider);
+    final generation = ++_ambientGeneration;
+    bool current() => generation == _ambientGeneration && ref.mounted;
+    final fileName = '${sound.title}.mp3';
+    final files = ref.read(downloaderRepositoryProvider);
+
+    Future<String?> load(bool replace) async {
+      if (replace) await files.deleteDownloadedFile(fileName);
+      final path = await files.getDownloadedFile(fileName);
+      if (path != null) return path;
+      await files.downloadFile(sound.path, fileName: fileName);
+      return files.getDownloadedFile(fileName);
+    }
 
     try {
-      if (forceRedownload) {
-        await downloadAudio.deleteDownloadedFile(fileName);
+      // Only one writer may own the .part file. A new session selecting
+      // the same sound joins the download, never the old play command.
+      for (var attempt = 0; attempt < 2; attempt++) {
+        state = state.copyWith(downloadingBgSound: sound);
+        final path = await _downloads.putIfAbsent(
+          fileName,
+          () => load(forceRedownload || attempt > 0).whenComplete(() {
+            _downloads.remove(fileName);
+          }),
+        );
+        if (!current()) return;
+        state = state.copyWith(downloadingBgSound: null);
+        if (await _play(path, current) || !current()) return;
+        // Retry a cached fragment left by older, non-atomic downloads once.
       }
-
-      var played = await _fetchAndPlay(sound, fileName, downloadAudio);
-
-      if (!played) {
-        // A file that downloaded but won't play is corrupt — most likely a
-        // truncated fragment written by an older build, before downloads
-        // became atomic. Those are cached on devices already and no amount of
-        // re-selecting the sound would ever get past them, so bin the file and
-        // fetch it once more rather than making the user find the retry button.
-        AppLogger.d('BG_SOUND', 'Playback failed, re-fetching $fileName');
-        await downloadAudio.deleteDownloadedFile(fileName);
-        played = await _fetchAndPlay(sound, fileName, downloadAudio);
-      }
-
-      state = state.copyWith(failedBgSound: played ? null : sound);
+      state = state.copyWith(failedBgSound: sound);
     } catch (e, s) {
+      if (!current()) return;
       AppLogger.e(
         'BG_SOUND',
         'Failed to prepare background sound ${sound.title}',
         e,
         s,
       );
-      state = state.copyWith(failedBgSound: sound);
-    } finally {
-      if (state.downloadingBgSound?.id == sound.id) {
-        state = state.copyWith(downloadingBgSound: null);
-      }
+      state = state.copyWith(downloadingBgSound: null, failedBgSound: sound);
     }
-  }
-
-  /// Downloads [sound] if it isn't cached and starts playing it. Returns
-  /// whether the sound is now playing (a superseded selection counts as
-  /// success — nothing failed, the user just moved on).
-  Future<bool> _fetchAndPlay(
-    BackgroundSoundsModel sound,
-    String fileName,
-    DownloaderRepository downloadAudio,
-  ) async {
-    var path = await downloadAudio.getDownloadedFile(fileName);
-
-    if (path == null) {
-      AppLogger.d('BG_SOUND', 'File not downloaded, downloading now');
-      state = state.copyWith(downloadingBgSound: sound);
-      await downloadAudio.downloadFile(sound.path, fileName: fileName);
-      AppLogger.d('BG_SOUND', 'Download completed');
-      path = await downloadAudio.getDownloadedFile(fileName);
-    } else {
-      AppLogger.d('BG_SOUND', 'File already downloaded at: $path');
-    }
-
-    // The user can pick another sound (or None) while this downloads; don't
-    // let a slow download start playing over whatever they chose since.
-    if (state.selectedBgSound?.id != sound.id) {
-      AppLogger.d('BG_SOUND', 'Selection changed during download, not playing');
-
-      return true;
-    }
-
-    return _play(path);
   }
 
   /// Starts playback of [uri], returning whether it actually started. The
   /// result matters: a cached-but-corrupt file fails here, and the caller uses
   /// that to re-fetch it instead of leaving the user with silence.
-  Future<bool> _play(String? uri) async {
+  Future<bool> _play(String? uri, bool Function() current) async {
     if (uri == null) {
       AppLogger.e('BG_SOUND', 'URI is null, cannot play');
       if (Platform.isAndroid) {
@@ -435,7 +412,9 @@ class BackgroundSoundsNotifier extends Notifier<BackgroundSoundsState> {
         // First clear any existing background sound
         AppLogger.d('BG_SOUND', 'Clearing previous background sound');
         await _api.setBackgroundSound(null);
+        if (!current()) return false;
         await _api.stopBackgroundSound();
+        if (!current()) return false;
 
         // Set new background sound
         var formattedUri = isUrl ? uri : 'file://$uri';
@@ -444,10 +423,12 @@ class BackgroundSoundsNotifier extends Notifier<BackgroundSoundsState> {
           'Setting Android background sound: $formattedUri',
         );
         await _api.setBackgroundSound(formattedUri);
+        if (!current()) return false;
 
         // Play the background sound
         AppLogger.d('BG_SOUND', 'Starting background playback');
         await _api.playBackgroundSound();
+        if (!current()) return false;
 
         // Ensure volume is set after playback starts
         _api.setBackgroundSoundVolume(scaledVolume(state.volume));
@@ -470,6 +451,7 @@ class BackgroundSoundsNotifier extends Notifier<BackgroundSoundsState> {
           );
           await iosBackgroundPlayer.setFilePath(uri);
         }
+        if (!current()) return false;
         AppLogger.d('BG_SOUND', 'Playing iOS background sound');
         iosBackgroundPlayer.setVolume(scaledVolume(state.volume));
         iosAmbientActive = true;
@@ -546,6 +528,10 @@ class BackgroundSoundsNotifier extends Notifier<BackgroundSoundsState> {
   /// Stops only the ambient sound (None picked, or switching sounds); the
   /// bells keep their own on/off state.
   void _stopAmbient() {
+    _ambientGeneration++;
+    if (state.downloadingBgSound != null || state.failedBgSound != null) {
+      state = state.copyWith(downloadingBgSound: null, failedBgSound: null);
+    }
     unawaited(ref.read(sessionBellPreviewProvider).stop());
     AppLogger.d('BG_SOUND', 'Stopping background sound');
     iosAmbientActive = false;
