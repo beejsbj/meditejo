@@ -97,6 +97,7 @@ class PlayerView extends ConsumerStatefulWidget {
     PlayerProvider player,
     PlaybackRequest request, {
     required Object expected,
+    bool restart = false,
     bool skipCustomize = false,
   }) {
     if (source?.isCurrent == false ||
@@ -106,7 +107,9 @@ class PlayerView extends ConsumerStatefulWidget {
     // A deep link can open another player above a live recording. Retire
     // it while it still owns stop, even if the next Customize is cancelled.
     _retire[expected]?.call();
-    player.prepare(request);
+    // Only an explicit choice changes the starting point. Opening the route
+    // must never erase a saved place, even if the next attempt fails.
+    player.prepare(restart ? request.copyWith(startPositionMs: 0) : request);
     final owner = player.preparation;
     return MaterialPageRoute<void>(
       builder: (_) =>
@@ -509,7 +512,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     });
   }
 
-  void _retryPlayback() {
+  void _retryPlayback({bool restart = false}) {
     final request = _retryRequest;
     if ((_startError == null && _ownsPreparation) ||
         request == null ||
@@ -519,7 +522,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     }
     // Open Timer can push another player from the error screen. A deliberate
     // Retry after Back belongs to this route's failed recording.
-    if (!_ownsPreparation) {
+    if (restart || !_ownsPreparation) {
       final player = ref.read(playerProvider.notifier);
       // Reusing this State would also reuse its cancelled interlude,
       // polling, completion gate and continuations for the old recording.
@@ -528,6 +531,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         player,
         request,
         expected: player.preparation,
+        restart: restart,
         skipCustomize: widget.skipCustomize || _customized,
       );
       if (route != null) {
@@ -669,7 +673,17 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     if (failure case final error?) {
       return PopScope<void>(
         onPopInvokedWithResult: _onPop,
-        child: MeditoErrorWidget(error: error, onTap: _retryPlayback),
+        child: MeditoErrorWidget(
+          error: error,
+          onTap: _retryPlayback,
+          onStartFromBeginning:
+              error is TimeoutError &&
+                  Theme.of(context).platform == TargetPlatform.android &&
+                  (_retryRequest?.startPositionMs ?? 0) > 0 &&
+                  !_retryRequest!.isTimer
+              ? () => _retryPlayback(restart: true)
+              : null,
+        ),
       );
     }
 
@@ -994,11 +1008,13 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       return;
     }
     _isClosing = true;
+    // A readiness reply can beat the next frame, or the phone can lock.
+    // Cancel the owned start before queuing navigation.
+    _stopAudio();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_ownsPreparation || _popped) return;
       _resetState();
-      _stopAudio();
 
       _endScreenOpened = false;
 

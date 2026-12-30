@@ -19,6 +19,7 @@ import 'package:medito/providers/cues/cue_settings_provider.dart';
 import 'package:medito/providers/dharma_seed/dharma_seed_providers.dart';
 import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/providers/meditation/track_provider.dart';
+import 'package:medito/providers/player/android_playback_start.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/providers/review_service_provider.dart';
 import 'package:medito/providers/soundscape/soundscape_provider.dart';
@@ -72,6 +73,8 @@ class _FakePlayer extends PlayerProvider {
   final PlaybackRequest initial;
   final played = <PlaybackRequest>[];
   int stops = 0;
+  final start = AndroidPlaybackStart();
+  int attempts = 0;
 
   @override
   PlaybackRequest? build() => initial;
@@ -80,11 +83,27 @@ class _FakePlayer extends PlayerProvider {
   Future<void> play(PlaybackRequest request) async {
     played.add(request);
     state = request;
-    if (pending != null) await pending!.future;
+    if (pending != null) {
+      await start.run(
+        startService: () async {},
+        isServiceReady: () async {
+          await pending!.future;
+          return true;
+        },
+        configure: () async {},
+        playAudio: () async {
+          attempts++;
+          return true;
+        },
+      );
+    }
   }
 
   @override
-  void stop() => stops++;
+  void stop() {
+    stops++;
+    start.cancel();
+  }
 
   @override
   void setSpeed(double speed) {}
@@ -306,6 +325,29 @@ void main() {
     );
   });
 
+  for (final close in [true, false]) {
+    testWidgets(
+      '${close ? 'Close' : 'Timer End'} cancels before the next frame',
+      (tester) async {
+        final pending = Completer<void>();
+        final player = _FakePlayer(_timer, pending: pending);
+        await tester.pumpWidget(_player(player: player, prefs: prefsDark));
+        await tester.pump();
+        await tester.pump();
+        expect(player.played, [_timer]);
+        await tester.tap(find.byIcon(close ? Icons.close : Icons.stop_rounded));
+        pending.complete();
+        await tester.idle();
+        expect(player.stops, 1);
+        expect(player.attempts, 0);
+        await tester.pump();
+        expect(player.stops, 1);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 4));
+      },
+    );
+  }
+
   for (final previous in [_first, _timer]) {
     for (final accepted in [false, true]) {
       testWidgets(
@@ -333,6 +375,7 @@ void main() {
           );
           if (accepted) pending.complete();
           await tester.pump();
+          expect(player.attempts, accepted ? 1 : 0);
           await tester.tap(find.byIcon(Icons.stop_rounded));
           await tester.pump();
           await tester.pump(const Duration(seconds: 1));

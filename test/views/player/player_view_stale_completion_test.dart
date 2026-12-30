@@ -122,7 +122,10 @@ class _RetryPlayer extends _FakePlayer {
       startService: () async {},
       isServiceReady: () async => true,
       configure: () async {},
+      resumeReady: () => Completer<bool>().future,
+      resume: request.startPositionMs > 0 ? () async {} : null,
       playAudio: () async {
+        if (request.startPositionMs > 0) return true;
         if (request.trackId == 'timer-60' && !accepted) {
           return Completer<bool>().future;
         }
@@ -642,6 +645,62 @@ void main() {
     expect(find.text('Replacement'), findsOneWidget);
     expect(find.byType(EndScreenView), findsNothing);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('unseekable Resume keeps Retry and offers an explicit start', (
+    tester,
+  ) async {
+    final request = _welcome.copyWith(startPositionMs: 23000);
+    final player = _RetryPlayer(request);
+    await tester.pumpWidget(
+      PreviewShell(
+        prefs: prefsDark,
+        overrides: [
+          playerProvider.overrideWith(() => player),
+          sleepTimerEngineProvider.overrideWithValue(_SleepEngine()),
+          cueScopeForRequestProvider.overrideWith(
+            (ref, request) async => const CueScope(CueKind.practice),
+          ),
+          audioStateProvider.overrideWith(AudioStateNotifier.new),
+          backgroundSoundsNotifierProvider.overrideWith(
+            _SilentBackgroundSounds.new,
+          ),
+          statsProvider.overrideWith(_Stats.new),
+          reviewServiceProvider.overrideWithValue(_Review()),
+        ],
+        child: const PlayerView(skipCustomize: true),
+      ),
+    );
+    await tester.pump();
+    for (var count = 1; count <= 2; count++) {
+      await tester.pump(AndroidPlaybackStart.budget);
+      await tester.pump();
+      expect(player.requests, List.filled(count, request));
+      expect(find.text('Retry'), findsOneWidget);
+      expect(find.text('From the beginning'), findsOneWidget);
+      if (count == 1) {
+        await tester.tap(find.text('Retry'));
+        await tester.pump();
+        await tester.pump();
+      }
+    }
+    await tester.tap(find.text('From the beginning'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(player.requests.last.startPositionMs, 0);
+    expect(player.requests.last.fileId, request.fileId);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.text('From the beginning'), findsNothing);
+    player.accepted = true;
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    await tester.pump();
+    expect(player.requests.map((r) => r.startPositionMs), [23000, 23000, 0, 0]);
+    expect(find.byType(PlayerScreenLayout), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
   });
 
   for (final scenario in ['recording', 'timer', 'replacement', 'pending']) {
