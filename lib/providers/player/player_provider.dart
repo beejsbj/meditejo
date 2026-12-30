@@ -132,22 +132,24 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     if (request == null) return;
     if (Platform.isAndroid || Platform.isIOS) {
       final generation = _generation;
+      bool current() =>
+          generation == _generation &&
+          identical(_cues, settings) &&
+          identical(state, request);
+
       final holds = await _holdsFor(settings, request);
-      // Edits that came while the holds were worked out are newer: theirs
-      // win, and a session that began meanwhile is not configured by this one.
-      if (!identical(_cues, settings) ||
-          generation != _generation ||
-          !identical(state, request)) {
-        return;
-      }
+      if (!current()) return;
       await NativeCueController.configure(
         settings,
         request,
         update: true,
         holds: holds,
       );
-      // iOS shows the session's length from Dart: it follows the edit too.
-      if (Platform.isIOS) iosAudioHandler.updateExtension(settings, request);
+      // A displaced bell lookup completes without sending its edit. Keep
+      // the Dart timeline on the session configured by Swift.
+      if (Platform.isIOS && current()) {
+        iosAudioHandler.updateExtension(settings, request);
+      }
     }
   }
 
