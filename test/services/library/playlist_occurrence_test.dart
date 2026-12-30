@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
+import 'package:medito/services/library/playback_position_tracker.dart';
 import 'package:medito/services/library/playlist_occurrence.dart';
 import 'package:medito/services/library/playlist_receipt.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -38,6 +39,9 @@ void main() {
   });
 
   test('completion transport keeps the file ID and row separate', () {
+    expect(PlaylistReceipt.matchesSelection(_a, _one, _one), isTrue);
+    expect(PlaylistReceipt.matchesSelection(_a, _one, _two), isFalse);
+    expect(PlaylistReceipt.matchesSelection(_a, _one, null), isFalse);
     expect(PlaylistReceipt.decode(_a), isNull);
     expect(PlaylistReceipt.decode(null), isNull);
     final encoded = const PlaylistReceipt(_repeat, 'owner').encode();
@@ -107,6 +111,57 @@ void main() {
       await db.applyOccurrenceReceipt(_repeat, owner, 'one');
       expect(await db.completedOccurrences(_one), {_repeat});
     });
+
+    test(
+      'navigation and a queued pause cannot relabel the saved repeat',
+      () async {
+        final owner = (await db.playlistOwner(_one))!;
+        final target = PlaylistReceipt(_repeat, owner).encode();
+        await store.noteSessionOccurrence(_repeat);
+        await store.savePosition(_a, 20000, 120000, completionTarget: target);
+        await store.noteSessionOrigin(_a, _one);
+        expect((await store.savedPlaces()).single.openedFrom, _repeat);
+        await store.noteSessionOrigin(_a, _two);
+        await store.savePosition(_a, 24000, 120000, completionTarget: target);
+        final place = (await store.savedPlaces()).single;
+        expect(place.openedFrom, _repeat);
+        expect(place.point.positionMs, 24000);
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        expect((await store.savedPlaces()).single.openedFrom, isNull);
+        await undo();
+        expect((await store.savedPlaces()).single.openedFrom, _repeat);
+        await store.savePosition(_a, 25000, 120000, completionTarget: '');
+        expect((await store.savedPlaces()).single.openedFrom, isNull);
+      },
+    );
+
+    test(
+      'a native pause saves the playing copy even after a different row opens',
+      () async {
+        final tracker = PlaybackPositionTracker(
+          store,
+          parentsOf: (_) async => [_one],
+        );
+        final owner = (await db.playlistOwner(_one))!;
+        final target = PlaylistReceipt(_repeat, owner).encode();
+        Future<void> tick(int ms, bool playing) => tracker.onState(
+          trackId: _a,
+          positionMs: ms,
+          durationMs: 120000,
+          fileId: 'file',
+          completionTarget: target,
+          isPlaying: playing,
+          isCompleted: false,
+        );
+        await tick(20000, true);
+        await store.noteSessionOrigin(_a, _one);
+        expect((await store.savedPlaces()).single.openedFrom, _repeat);
+        await tick(21000, false);
+        final saved = (await store.savedPlaces()).single;
+        expect(saved.openedFrom, _repeat);
+        expect(saved.point.positionMs, 21000);
+      },
+    );
 
     tearDown(() async {
       store.dispose();
@@ -365,6 +420,13 @@ void main() {
       await db.close();
       final old = sqlite3.open(file.path);
       old.execute('DROP TABLE occurrence_receipts');
+      for (final column in [
+        'origin_course',
+        'origin_ordinal',
+        'origin_owner',
+      ]) {
+        old.execute('ALTER TABLE playback_positions DROP COLUMN $column');
+      }
       old.execute('DROP TABLE occurrence_completions');
       old.execute('ALTER TABLE session_contexts DROP COLUMN ordinal');
       old.execute('PRAGMA user_version = 6');
@@ -377,6 +439,13 @@ void main() {
       await first.close();
       final old = sqlite3.open(file.path);
       old.execute('DROP TABLE occurrence_receipts');
+      for (final column in [
+        'origin_course',
+        'origin_ordinal',
+        'origin_owner',
+      ]) {
+        old.execute('ALTER TABLE playback_positions DROP COLUMN $column');
+      }
       old.userVersion = 7;
       old.dispose();
       final db = LibraryDatabase(NativeDatabase(file));
@@ -385,6 +454,10 @@ void main() {
       final owner = (await db.playlistOwner(_one))!;
       await db.applyOccurrenceReceipt(_repeat, owner, 'receipt');
       expect(await db.select(db.occurrenceReceipts).get(), hasLength(1));
+      await db.saveSessionOccurrence(_repeat);
+      final saved = (await db.recentPositions()).single;
+      expect(saved.originCourse, _one);
+      expect(saved.originOrdinal, 0);
     });
 
     for (final staleVersion in [1, 3]) {

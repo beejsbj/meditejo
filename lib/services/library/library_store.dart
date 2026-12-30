@@ -276,18 +276,12 @@ class LibraryStore {
   Future<List<SavedPlace>> savedPlaces({int? limit}) async {
     await _ready();
     return [
-      for (final (row, origin) in await db.recentPositions(limit: limit))
+      for (final row in await db.recentPositions(limit: limit))
         SavedPlace(
           trackId: row.trackId,
           point: _resume(row),
           updatedAt: row.updatedAt,
-          openedFrom: origin == null
-              ? null
-              : (
-                  courseId: origin.courseId,
-                  trackId: row.trackId,
-                  ordinal: origin.ordinal,
-                ),
+          openedFrom: await db.positionOrigin(row),
         ),
     ];
   }
@@ -309,6 +303,7 @@ class LibraryStore {
     int durationMs, {
     String fileId = '',
     bool notify = true,
+    String? completionTarget,
   }) async {
     await _ready();
     final nearEnd =
@@ -317,7 +312,13 @@ class LibraryStore {
     if (positionMs < minimumResume.inMilliseconds || nearEnd) {
       await db.clearPosition(trackId);
     } else {
-      await db.savePosition(trackId, positionMs, durationMs, fileId: fileId);
+      await db.savePosition(
+        trackId,
+        positionMs,
+        durationMs,
+        fileId: fileId,
+        completionTarget: completionTarget,
+      );
     }
     if (notify) positionsRevision.value++;
   }

@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:medito/services/library/playlist_occurrence.dart';
+import 'package:medito/services/library/playlist_receipt.dart';
 
 part 'library_database.g.dart';
 
@@ -49,6 +50,11 @@ class LibraryEntries extends Table {
 class PlaybackPositions extends Table {
   TextColumn get trackId => text()();
   IntColumn get positionMs => integer()();
+
+  // Stored with the position so browsing another copy cannot move Resume.
+  TextColumn get originCourse => text().nullable()();
+  IntColumn get originOrdinal => integer().withDefault(const Constant(0))();
+  TextColumn get originOwner => text().nullable()();
 
   /// The audio file the position belongs to (a track can have several
   /// lengths); empty when unknown.
@@ -456,6 +462,27 @@ class LibraryDatabase extends _$LibraryDatabase {
       if (from < 8 && !await _hasTable(occurrenceReceipts.actualTableName)) {
         await m.createTable(occurrenceReceipts);
       }
+      if (from < 8) {
+        final table = playbackPositions.actualTableName;
+        if (!await _hasTable(table)) {
+          await m.createTable(playbackPositions);
+        } else if (!await _hasColumn(
+          table,
+          playbackPositions.originCourse.name,
+        )) {
+          await m.addColumn(playbackPositions, playbackPositions.originCourse);
+          await m.addColumn(playbackPositions, playbackPositions.originOrdinal);
+          await m.addColumn(playbackPositions, playbackPositions.originOwner);
+          // Before v8 only the last-opened origin was available. Snapshot
+          // it once at upgrade. Later navigation never changes the bookmark.
+          await customStatement('''
+            UPDATE playback_positions SET (origin_course, origin_ordinal) =
+              (SELECT course_id, ordinal FROM session_contexts
+               WHERE session_contexts.track_id = playback_positions.track_id)
+            WHERE track_id IN (SELECT track_id FROM session_contexts)
+          ''');
+        }
+      }
     }),
   );
 
@@ -636,24 +663,27 @@ class LibraryDatabase extends _$LibraryDatabase {
 
   /// Resume still has one position per recording. Its opened row tells
   /// Continue which copy to offer, even when the first is already checked.
-  Future<List<(PlaybackPositionRow, SessionContextRow?)>> recentPositions({
-    int? limit,
-  }) {
-    final query = select(playbackPositions).join([
-      leftOuterJoin(
-        sessionContexts,
-        sessionContexts.trackId.equalsExp(playbackPositions.trackId),
-      ),
-    ])..orderBy([OrderingTerm.desc(playbackPositions.updatedAt)]);
+  Future<List<PlaybackPositionRow>> recentPositions({int? limit}) {
+    final query = select(playbackPositions)
+      ..orderBy([(p) => OrderingTerm.desc(p.updatedAt)]);
     if (limit != null) query.limit(limit);
-    return query
-        .map(
-          (row) => (
-            row.readTable(playbackPositions),
-            row.readTableOrNull(sessionContexts),
-          ),
-        )
-        .get();
+    return query.get();
+  }
+
+  Future<PlaylistOccurrence?> positionOrigin(
+    PlaybackPositionRow position,
+  ) async {
+    final course = position.originCourse;
+    if (course == null) return null;
+    if (position.originOwner != null &&
+        await metaValue(_ownerKey(course)) != position.originOwner) {
+      return null;
+    }
+    return (
+      courseId: course,
+      trackId: position.trackId,
+      ordinal: position.originOrdinal,
+    );
   }
 
   Future<List<PlaybackPositionRow>> positionsOf(Iterable<String> trackIds) =>
@@ -664,15 +694,34 @@ class LibraryDatabase extends _$LibraryDatabase {
     int positionMs,
     int durationMs, {
     String fileId = '',
-  }) => into(playbackPositions).insertOnConflictUpdate(
-    PlaybackPositionsCompanion.insert(
-      trackId: trackId,
-      fileId: Value(fileId),
-      positionMs: positionMs,
-      durationMs: Value(durationMs),
-      updatedAt: DateTime.now(),
-    ),
-  );
+    String? completionTarget,
+  }) => transaction(() async {
+    // The native player knows which row is actually playing. An unscoped
+    // video sends an empty target, even if a stale details page is open.
+    final receipt = PlaylistReceipt.decode(completionTarget);
+    final captured = receipt?.row.trackId == trackId ? receipt : null;
+    final origin =
+        (completionTarget == null || !trackId.startsWith('yt-video-'))
+        ? await sessionContextOf(trackId)
+        : null;
+    final course = captured?.row.courseId ?? origin?.courseId;
+    final ordinal = captured?.row.ordinal ?? origin?.ordinal ?? 0;
+    final owner = captured != null
+        ? captured.owner
+        : (course != null && ordinal > 0 ? await playlistOwner(course) : null);
+    await into(playbackPositions).insertOnConflictUpdate(
+      PlaybackPositionsCompanion.insert(
+        trackId: trackId,
+        fileId: Value(fileId),
+        positionMs: positionMs,
+        durationMs: Value(durationMs),
+        updatedAt: DateTime.now(),
+        originCourse: Value(course),
+        originOrdinal: Value(ordinal),
+        originOwner: Value(owner),
+      ),
+    );
+  });
 
   Future<void> clearPosition(String trackId) =>
       (delete(playbackPositions)..where((p) => p.trackId.equals(trackId))).go();

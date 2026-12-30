@@ -227,8 +227,11 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     final course = request.occurrenceCourseId;
     String? target;
     if (course != null &&
-        course.startsWith('yt-playlist-') &&
-        request.trackId.startsWith('yt-video-')) {
+        PlaylistReceipt.matchesSelection(
+          request.trackId,
+          course,
+          scope.courseId,
+        )) {
       final ordinal = request.occurrenceOrdinal;
       final owner = ordinal == 0
           ? null

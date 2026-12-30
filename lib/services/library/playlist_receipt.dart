@@ -15,6 +15,18 @@ class PlaylistReceipt {
   final String? kind;
   static const _prefix = '@playlist-v1:';
 
+  /// A removed course, or one that dropped this video, may have resolved
+  /// to a different parent. Never move its ordinal to the fallback course.
+  static bool matchesSelection(
+    String track,
+    String? requested,
+    String? resolved,
+  ) =>
+      requested != null &&
+      requested == resolved &&
+      requested.startsWith('yt-playlist-') &&
+      track.startsWith('yt-video-');
+
   String encode() =>
       _prefix +
       jsonEncode([
