@@ -346,6 +346,7 @@ class _PlaylistRemoval {
     this.entry,
     this.origins,
     this.checks,
+    this.versions,
     this.owner,
     this.receipts,
   );
@@ -353,6 +354,7 @@ class _PlaylistRemoval {
   final LibraryEntryRow entry;
   final Map<String, SessionContextRow> origins;
   final List<OccurrenceCompletionRow> checks;
+  final Map<String, String> versions;
   final String? owner;
   final List<OccurrenceReceiptRow> receipts;
   // An ACK can arrive while Undo is visible. A missing row consumes
@@ -645,6 +647,7 @@ class LibraryDatabase extends _$LibraryDatabase {
         entry,
         {for (final row in origins) row.trackId: row},
         checks,
+        await _copyVersions(id),
         owner,
         receipts,
       );
@@ -656,6 +659,20 @@ class LibraryDatabase extends _$LibraryDatabase {
     return () => _playlistEdit(() async {
       final restored = await transaction(() async {
         if (removal.superseded || await entryById(id) != null) return false;
+        // A source refresh can replace a copy while Undo holds its check.
+        final versions = await _copyVersions(id);
+        final playlist = await youtubePlaylist(
+          id.substring('yt-playlist-'.length),
+        );
+        final counts = playlist == null
+            ? null
+            : _videoCounts(playlist.videoIds);
+        bool survives(OccurrenceCompletionRow row) {
+          final key = '${row.trackId}:${row.ordinal}';
+          return removal.versions[key] == versions[key] &&
+              (counts == null || row.ordinal < (counts[row.trackId] ?? 0));
+        }
+
         await into(libraryEntries).insert(removal.entry);
         await batch((b) {
           if (removal.owner case final owner?) {
@@ -674,7 +691,7 @@ class LibraryDatabase extends _$LibraryDatabase {
               ),
             );
           }
-          b.insertAll(occurrenceCompletions, removal.checks);
+          b.insertAll(occurrenceCompletions, removal.checks.where(survives));
           b.insertAll(
             sessionContexts,
             removal.origins.values,
@@ -970,6 +987,10 @@ class LibraryDatabase extends _$LibraryDatabase {
     return operation;
   }
 
+  // Settle a pending Mark all before a source write can reuse an ordinal.
+  Future<void> playlistTransaction(Future<void> Function() write) =>
+      _playlistEdit(() => transaction(write));
+
   Future<bool> markPlaylistBatch(
     List<PlaylistOccurrence> rows,
     bool completed,
@@ -1110,15 +1131,22 @@ class LibraryDatabase extends _$LibraryDatabase {
       course,
       videoIds.map((id) => 'yt-video-$id'),
     );
+    // Keep earned listening time and receipt tombstones. Only the check
+    // belongs to the vanished ordinal. The caller commits the list with it.
+    final missing = await completedOccurrences(course);
     String? token;
     for (final row in rows) {
       if (row.ordinal == 0) continue;
       final key = _copyKey(row);
       if (row.ordinal >= (counts[row.trackId] ?? 0)) {
         next[key] = token ??= await _newToken();
-      } else if (versions[key] case final existing?) {
-        next[key] = existing;
+      } else {
+        missing.remove(row);
+        if (versions[key] case final existing?) next[key] = existing;
       }
+    }
+    for (final row in missing) {
+      await setOccurrenceCompleted(row, completed: false);
     }
     if (token != null || next.length != versions.length) {
       await setMeta('playlist-copies:$course', jsonEncode(next));

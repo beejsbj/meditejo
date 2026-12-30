@@ -129,6 +129,95 @@ void main() {
       },
     );
 
+    for (final removed in [false, true]) {
+      test(
+        'a refreshed copy loses only its old check (Undo: $removed)',
+        () async {
+          const sibling = (courseId: _one, trackId: _b, ordinal: 1);
+          Future<void> replace(List<String> ids, {bool abort = false}) =>
+              db.transaction(() async {
+                await db.preparePlaylistRefresh('one', ids);
+                await refresh(jsonEncode(ids));
+                if (abort) throw StateError('refresh failed');
+              });
+          await replace(['a', 'b', 'a', 'b']);
+          await db.setOccurrenceCompleted(_repeat, completed: true);
+          await db.setOccurrenceCompleted(sibling, completed: true);
+          final old = await db.capturePlaylistTarget(_repeat, kind: 'talks');
+          await expectLater(replace(['a', 'b'], abort: true), throwsStateError);
+          expect(await db.completedOccurrences(_one), {_repeat, sibling});
+          expect(await db.capturePlaylistTarget(_repeat, kind: 'talks'), old);
+
+          final undo = removed
+              ? await store.removePlaylistWithUndo(_one)
+              : null;
+          await replace(['b', 'a', 'b']);
+          if (!removed) expect(await db.completedOccurrences(_one), {sibling});
+          await replace(['a', 'b', 'a', 'b']);
+          if (removed) await undo!();
+          expect(await db.completedOccurrences(_one), {sibling});
+          final fresh = await db.capturePlaylistTarget(_repeat, kind: 'talks');
+          expect(fresh, isNot(old));
+          await db.applyOccurrenceReceipt(
+            _repeat,
+            PlaylistReceipt.decode(fresh)!.owner!,
+            'fresh',
+          );
+          expect(await db.completedOccurrences(_one), {sibling, _repeat});
+        },
+      );
+    }
+
+    test(
+      'an interrupted Mark all settles before a repeat is replaced',
+      () async {
+        await db.customStatement(
+          "CREATE TRIGGER interrupt BEFORE DELETE ON library_meta "
+          "WHEN OLD.key='pending-playlist-checks' "
+          "BEGIN SELECT RAISE(ABORT,'interrupted'); END",
+        );
+        await expectLater(
+          store.setOccurrencesCompleted(
+            [(courseId: _one, trackId: _a, ordinal: 0), _repeat],
+            completed: true,
+            beforeCommit: (token) async {
+              savedBatch = token;
+            },
+          ),
+          throwsA(isA<SqliteException>()),
+        );
+        await db.customStatement('DROP TRIGGER interrupt');
+        for (final ids in [
+          ['a', 'b'],
+          ['a', 'b', 'a'],
+        ]) {
+          await db.playlistTransaction(() async {
+            await db.preparePlaylistRefresh('one', ids);
+            await refresh(jsonEncode(ids));
+          });
+        }
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        await undo();
+        expect(await db.completedOccurrences(_one), isEmpty);
+      },
+    );
+
+    test('Undo during a shrink cannot revive a missing repeat', () async {
+      await db.setOccurrenceCompleted(_repeat, completed: true);
+      final undo = (await store.removePlaylistWithUndo(_one))!;
+      await db.transaction(() async {
+        await db.preparePlaylistRefresh('one', ['a', 'b']);
+        await refresh('["a","b"]');
+      });
+      await undo();
+      expect(await db.completedOccurrences(_one), isEmpty);
+      await db.transaction(() async {
+        await db.preparePlaylistRefresh('one', ['a', 'b', 'a']);
+        await refresh('["a","b","a"]');
+      });
+      expect(await db.completedOccurrences(_one), isEmpty);
+    });
+
     test('a replacement repeat cannot inherit a queued completion', () async {
       Future<void> replace(List<String> ids) => db.transaction(() async {
         await db.preparePlaylistRefresh('one', ids);
