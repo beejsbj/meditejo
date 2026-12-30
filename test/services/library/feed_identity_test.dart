@@ -139,7 +139,7 @@ void main() {
     ImportChoice(
       kind: LibraryKind.course,
       group: LibraryGroup.practice,
-      episodeMatches: {if (guid != null) saved: guid},
+      episodeMatches: {saved: ?guid},
     ),
   );
   Future<void> intact({bool confirmed = false}) async {
