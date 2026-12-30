@@ -17,63 +17,22 @@ print_colored() {
     echo -e "${color}${message}${NC}"
 }
 
-# Function to show usage
-show_usage() {
-    echo "Usage: $(basename "$0") [OPTIONS]"
-    echo ""
-    echo "Options:"
-    echo "  --android-only    Build and deploy Android only"
-    echo "  --ios-only        Build and deploy iOS only"
-    echo "  --help           Show this help message"
-    echo ""
-    echo "Without any flags, builds both Android and iOS"
-    echo ""
+if [[ $# == 1 && "$1" == --help ]]; then
+    echo "Usage: ./build_all.sh --ios-only"
+    echo "For Android see docs/fork/BUILD.md and tools/meditejo/build_apk.sh."
     exit 0
-}
-
-# Parse command line arguments
-BUILD_ANDROID=true
-BUILD_IOS=true
-
-while [[ $# -gt 0 ]]; do
-    case $1 in
-        --android-only)
-            BUILD_ANDROID=true
-            BUILD_IOS=false
-            shift
-            ;;
-        --ios-only)
-            BUILD_ANDROID=false
-            BUILD_IOS=true
-            shift
-            ;;
-        --help)
-            show_usage
-            ;;
-        *)
-            print_colored $RED "❌ Unknown option: $1"
-            echo "Use --help for usage information"
-            exit 1
-            ;;
-    esac
-done
-
-if [ "$BUILD_ANDROID" = true ]; then
-    cd "$(dirname "$0")"
-    source ./tools/meditejo/local_apk.sh
-    require_local_signing
+fi
+if [[ $# != 1 || "$1" != --ios-only ]]; then
+    echo "Only --ios-only is supported here." >&2
+    echo "Legacy Android builds are retired. See docs/fork/BUILD.md for tools/meditejo/build_apk.sh." >&2
+    exit 1
 fi
 
+BUILD_IOS=true
 print_colored $GREEN "🚀 Meditejo Build & Deploy Script"
 print_colored $GREEN "==============================="
 
-if [ "$BUILD_ANDROID" = true ] && [ "$BUILD_IOS" = true ]; then
-    print_colored $BLUE "This script will build both Android and iOS apps"
-elif [ "$BUILD_ANDROID" = true ]; then
-    print_colored $BLUE "This script will build Android app only"
-elif [ "$BUILD_IOS" = true ]; then
-    print_colored $BLUE "This script will build iOS app only"
-fi
+print_colored $BLUE "This script will build iOS app only"
 
 echo ""
 
@@ -95,43 +54,6 @@ if [ "$CURRENT_VERSION" = "$LAST_COMMITTED_VERSION" ]; then
     if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
         print_colored $RED "🛑 Build cancelled. Please update the version in pubspec.yaml and commit the change."
         exit 1
-    fi
-fi
-
-# Play Console upload selection (before building)
-UPLOAD_TO_PLAY_STORE=false
-PLAY_STORE_TRACK=""
-
-if [ "$BUILD_ANDROID" = true ]; then
-    echo ""
-    print_colored $BLUE "📤 Play Console Upload Selection"
-    print_colored $BLUE "=================================="
-    echo -n "Do you want to upload the APK to Google Play Console after building? (Y/n): "
-    read upload_choice
-
-    if [[ ! "$upload_choice" =~ ^[Nn]$ ]]; then
-        UPLOAD_TO_PLAY_STORE=true
-
-        echo ""
-        print_colored $BLUE "Select Play Console track:"
-        echo "1) internal (for internal testing)"
-        echo "2) beta (for beta testing)"
-        echo "3) production (for production release)"
-        echo ""
-        echo -n "Select track (1-3, default: 3): "
-        read track_choice
-
-        case $track_choice in
-            1)
-                PLAY_STORE_TRACK="internal"
-                ;;
-            2)
-                PLAY_STORE_TRACK="beta"
-                ;;
-            *)
-                PLAY_STORE_TRACK="production"
-                ;;
-        esac
     fi
 fi
 
@@ -168,102 +90,7 @@ echo ""
 echo "🧪 Running Flutter tests..."
 flutter test
 
-# Generate common variables
-DATED_APKS_DIR="dated_apks"
 DATE_STAMP=$(date +"%d%b%Y")
-ANDROID_LOG="/tmp/meditejo_android_postbuild_$$.log"
-ANDROID_BG_PID=""
-ANDROID_BG_FAILED=false
-
-# --- Optional Play Store upload of the verified copy ---
-android_post_build() {
-    if [ "$UPLOAD_TO_PLAY_STORE" = true ] && [ -n "$PLAY_STORE_TRACK" ]; then
-        echo ""
-        print_colored $BLUE "📤 Uploading APK to Play Console ($PLAY_STORE_TRACK track)..."
-        
-        PLAY_API_KEY=""
-        if [ -f "../play-store-credentials.json" ]; then
-            PLAY_API_KEY="../play-store-credentials.json"
-        elif [ -f "android/fastlane/keys/google-play-api-key.json" ]; then
-            PLAY_API_KEY="android/fastlane/keys/google-play-api-key.json"
-        fi
-        
-        if [ -z "$PLAY_API_KEY" ]; then
-            print_colored $RED "❌ Google Play API key not found"
-            print_colored $YELLOW "Checked locations:"
-            print_colored $YELLOW "  - ../play-store-credentials.json"
-            print_colored $YELLOW "  - android/fastlane/keys/google-play-api-key.json"
-            print_colored $YELLOW "Please ensure the API key file exists before uploading."
-            return 1
-        else
-            print_colored $GREEN "✅ Found Google Play credentials at: $PLAY_API_KEY"
-            
-            ABS_APK_PATH="$(pwd)/$DEST_APK"
-            
-            if [[ "$PLAY_API_KEY" == /* ]]; then
-                ABS_CREDENTIALS_PATH="$PLAY_API_KEY"
-            elif [[ "$PLAY_API_KEY" == ../* ]]; then
-                ABS_CREDENTIALS_PATH="$(cd .. && pwd)/$(basename "$PLAY_API_KEY")"
-            else
-                ABS_CREDENTIALS_PATH="$(pwd)/$PLAY_API_KEY"
-            fi
-            
-            cd android
-            
-            if command -v bundle &> /dev/null; then
-                if [ -f "Gemfile" ]; then
-                    print_colored $BLUE "📦 Installing Fastlane dependencies..."
-                    bundle install
-                fi
-                verify_local_apk "$ABS_APK_PATH" || return 1
-                bundle exec fastlane android upload_apk apk_path:"$ABS_APK_PATH" track:"$PLAY_STORE_TRACK" json_key:"$ABS_CREDENTIALS_PATH"
-            else
-                print_colored $YELLOW "⚠️  bundle not found, trying fastlane directly..."
-                verify_local_apk "$ABS_APK_PATH" || return 1
-                fastlane android upload_apk apk_path:"$ABS_APK_PATH" track:"$PLAY_STORE_TRACK" json_key:"$ABS_CREDENTIALS_PATH"
-            fi
-            
-            UPLOAD_RESULT=$?
-            cd ..
-            
-            if [ $UPLOAD_RESULT -eq 0 ]; then
-                print_colored $GREEN "✅ APK uploaded to Play Console successfully!"
-                print_colored $BLUE "Track: $PLAY_STORE_TRACK"
-            else
-                print_colored $RED "❌ Failed to upload APK to Play Console"
-                print_colored $YELLOW "APK is still available at: $DEST_APK"
-                return 1
-            fi
-        fi
-    fi
-}
-
-# --- Build pipeline ---
-
-if [ "$BUILD_ANDROID" = true ]; then
-    print_colored $BLUE "🚀 Starting Android build..."
-
-    mkdir -p "$DATED_APKS_DIR"
-    DEST_APK="$DATED_APKS_DIR/meditejo-$CURRENT_VERSION-$DATE_STAMP.apk"
-    build_local_apk "$DEST_APK"
-    print_colored $GREEN "✅ Signed APK verified at $DEST_APK"
-
-    if [ "$BUILD_IOS" = true ]; then
-        # Run Android post-build in background while iOS builds
-        print_colored $BLUE "📦 Android post-processing running in background while iOS builds..."
-        android_post_build > "$ANDROID_LOG" 2>&1 &
-        ANDROID_BG_PID=$!
-    else
-        android_post_build
-        verify_local_apk "$DEST_APK"
-
-        echo ""
-        print_colored $BLUE "✅ Android build completed! Opening dated APKs directory..."
-        open "$DATED_APKS_DIR"
-    fi
-else
-    print_colored $YELLOW "⏭️  Skipping Android build (--ios-only flag used)"
-fi
 
 if [ "$BUILD_IOS" = true ]; then
     print_colored $BLUE "🚀 Starting iOS build and upload..."
@@ -316,37 +143,6 @@ if [ "$BUILD_IOS" = true ]; then
     if [ -n "$APP_SPECIFIC_PASSWORD_ENV" ]; then
         unset APP_SPECIFIC_PASSWORD_ENV
     fi
-else
-    print_colored $YELLOW "⏭️  Skipping iOS build (--android-only flag used)"
-fi
-
-# Wait for Android background job if it was started
-if [ -n "$ANDROID_BG_PID" ]; then
-    echo ""
-    print_colored $BLUE "⏳ Waiting for Android post-processing to finish..."
-    set +e
-    wait $ANDROID_BG_PID
-    ANDROID_BG_RESULT=$?
-    set -e
-
-    echo ""
-    print_colored $BLUE "📋 Android post-processing output:"
-    print_colored $BLUE "──────────────────────────────────"
-    cat "$ANDROID_LOG"
-    rm -f "$ANDROID_LOG"
-    print_colored $BLUE "──────────────────────────────────"
-
-    if [ $ANDROID_BG_RESULT -ne 0 ]; then
-        ANDROID_BG_FAILED=true
-        print_colored $RED "❌ Android post-processing encountered errors (see above)"
-    else
-        print_colored $GREEN "✅ Android post-processing completed successfully"
-    fi
-
-    verify_local_apk "$DEST_APK"
-    echo ""
-    print_colored $BLUE "✅ Android build completed! Opening dated APKs directory..."
-    open "$DATED_APKS_DIR"
 fi
 
 # Final summary
@@ -355,23 +151,8 @@ print_colored $GREEN "🎉 Build and Deploy Complete!"
 print_colored $GREEN "============================="
 print_colored $BLUE "Version: $CURRENT_VERSION"
 
-if [ "$BUILD_ANDROID" = true ] && [ "$BUILD_IOS" = true ]; then
-    print_colored $BLUE "Platforms: Android & iOS"
-elif [ "$BUILD_ANDROID" = true ]; then
-    print_colored $BLUE "Platforms: Android only"
-elif [ "$BUILD_IOS" = true ]; then
-    print_colored $BLUE "Platforms: iOS only"
-fi
-
-echo ""
-if [ "$ANDROID_BG_FAILED" = true ]; then
-    echo ""
-    print_colored $RED "⚠️  Android post-processing had errors — check output above"
-fi
-
+print_colored $BLUE "Platforms: iOS only"
 echo ""
 
-if [ "$BUILD_ANDROID" = true ] || [ "$BUILD_IOS" = true ]; then
-    print_colored $BLUE "📤 Opening Telegram for easy sharing..."
-    open -a "Telegram"
-fi
+print_colored $BLUE "📤 Opening Telegram for easy sharing..."
+open -a "Telegram"
