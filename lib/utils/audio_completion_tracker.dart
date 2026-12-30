@@ -28,6 +28,9 @@ class AudioCompletionTracker {
       if (!credited(row.timestamp) &&
           credited(end) &&
           checkTrackCrossedMidnight(endTimestamp: end, duration: elapsed) &&
+          // An aggregate that includes loops can end at a later, deleted
+          // play's receipt. Wait for the original replay when ambiguous.
+          _repeatCredit(row, receipts, rows) == end &&
           claimed.add((row.id, end))) {
         repaired ??= [...rows];
         repaired[i] = row.copyWith(creditTimeMs: end);

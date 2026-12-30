@@ -12,6 +12,15 @@ import 'reminder_series.dart';
 
 export 'reminder_series.dart' show anchorPreferringSavedTime;
 
+// Settings and completion refreshes write the same notification IDs.
+// Keep platform operations ordered across service instances.
+Future<void> _writes = Future<void>.value();
+Future<void> _writeReminders(Future<void> Function() action) {
+  final next = _writes.then((_) => action());
+  _writes = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+  return next;
+}
+
 class DailyRemindersService {
   final SharedPreferences prefs;
   final ReminderProvider reminders;
@@ -72,8 +81,10 @@ class DailyRemindersService {
 
   Future<void> disable() async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, false);
-    await reminders.cancelDailyNotification();
-    await reminders.cancelReminderSeries();
+    await _writeReminders(() async {
+      await reminders.cancelDailyNotification();
+      await reminders.cancelReminderSeries();
+    });
   }
 
   Future<void> _saveTime(TimeOfDay time) async {
@@ -96,6 +107,7 @@ class DailyRemindersScheduler {
 
   Future<void> _scheduleSeries(
     ReminderSeries series, {
+    bool refresh = false,
     AppLocalizations? l10n,
   }) async {
     final localizations = l10n ?? _getFallbackLocalizations();
@@ -160,16 +172,33 @@ class DailyRemindersScheduler {
       'Scheduling daily reminder series from anchor: ${series.onDay(1)}',
     );
 
-    try {
-      await reminders.cancelReminderSeries();
-    } catch (e, s) {
-      AppLogger.e(
-        'REMINDER',
-        'Error cancelling daily reminder series before rescheduling: $e',
-        s,
-      );
-    }
+    await _writeReminders(() => _replaceSeries(items, series, refresh));
+  }
 
+  Future<void> _replaceSeries(
+    List<_SeriesItem> items,
+    ReminderSeries series,
+    bool refresh,
+  ) async {
+    if (prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
+            false ||
+        prefs.getInt(SharedPreferenceConstants.savedHours) != series.hour ||
+        prefs.getInt(SharedPreferenceConstants.savedMinutes) != series.minute) {
+      return;
+    }
+    // A completion may have been acknowledged before this runs. Replace
+    // the same 16 IDs in place so process exit cannot erase the series.
+    if (!refresh) {
+      try {
+        await reminders.cancelReminderSeries();
+      } catch (e, s) {
+        AppLogger.e(
+          'REMINDER',
+          'Error cancelling daily reminder series before rescheduling: $e',
+          s,
+        );
+      }
+    }
     try {
       await reminders.cancelDailyNotification();
     } catch (e, s) {
@@ -223,7 +252,7 @@ class DailyRemindersScheduler {
       await prefs.setInt(SharedPreferenceConstants.savedHours, series.hour);
       await prefs.setInt(SharedPreferenceConstants.savedMinutes, series.minute);
     }
-    await _scheduleSeries(series, l10n: l10n);
+    await _scheduleSeries(series, refresh: true, l10n: l10n);
   }
 
   (String, String) _copyForDay(

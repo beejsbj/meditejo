@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -13,6 +14,9 @@ import 'package:timezone/timezone.dart' as tz;
 class _Reminders implements ReminderProvider {
   late List<ScheduledReminder> items;
   int cancellations = 0;
+  int schedules = 0;
+  Completer<void>? entered;
+  Completer<void>? resume;
 
   @override
   Future<void> cancelDailyNotification() async {}
@@ -25,6 +29,9 @@ class _Reminders implements ReminderProvider {
 
   @override
   Future<void> scheduleReminderSeries(List<ScheduledReminder> items) async {
+    schedules++;
+    entered?.complete();
+    await resume?.future;
     this.items = items;
   }
 
@@ -100,7 +107,8 @@ void main() {
           endMs: now.subtract(Duration(days: days)).millisecondsSinceEpoch,
           durationMs: 600000,
         );
-        expect(reminders.cancellations, 1);
+        expect(reminders.cancellations, 0);
+        expect(reminders.schedules, 1);
         expect(reminders.items, active);
         expect(
           reminders.items.where((e) => e.scheduledDate.isAfter(now)),
@@ -108,6 +116,37 @@ void main() {
         );
       }
     });
+
+    test(
+      'an interrupted refresh leaves the 16 prior IDs in place and disable wins',
+      () async {
+        await service.enable();
+        final before = [...reminders.items];
+        expect(before, hasLength(16));
+        reminders.entered = Completer<void>();
+        reminders.resume = Completer<void>();
+        final refresh = scheduler.rescheduleAfterSession(
+          endMs: service.clock().millisecondsSinceEpoch,
+          durationMs: 0,
+        );
+        await reminders.entered!.future;
+        final off = service.disable();
+        try {
+          await Future<void>.delayed(Duration.zero);
+          expect(
+            prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled),
+            isFalse,
+          );
+          expect(reminders.items, before);
+          expect(reminders.cancellations, 1);
+        } finally {
+          reminders.resume!.complete();
+        }
+        await Future.wait([refresh, off]);
+        expect(reminders.items, isEmpty);
+        expect(reminders.cancellations, 2);
+      },
+    );
 
     test('first enable uses the current clock time tomorrow', () async {
       expect(await service.enable(), const TimeOfDay(hour: 7, minute: 30));
