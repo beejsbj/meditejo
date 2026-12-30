@@ -9,6 +9,7 @@ import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/providers/cues/custom_bell_provider.dart';
 import 'package:medito/services/bells/custom_bell.dart';
 import 'package:medito/views/cues/bell_maker_view.dart';
+import 'package:medito/views/cues/cue_labels.dart';
 import 'package:medito/widgets/art/art_cover.dart';
 import 'package:medito/widgets/art/art_subject.dart';
 
@@ -83,27 +84,26 @@ class _BellListState extends ConsumerState<BellList> {
     await ref.read(customBellsProvider.notifier).rename(bell.id, name);
   }
 
+  AppLocalizations get _l10n =>
+      AppLocalizations.of(context) ??
+      lookupAppLocalizations(const Locale('en'));
+
   Future<void> _delete(CustomBell bell) async {
-    final l10n = AppLocalizations.of(context);
+    final l10n = _l10n;
     final delete = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(
-          l10n?.bellDeleteTitle(bell.name) ?? 'Delete “${bell.name}”?',
-        ),
-        content: Text(
-          l10n?.bellDeleteBody ??
-              'Cues that ring it go back to the Session bell.',
-        ),
+        title: Text(l10n.bellDeleteTitle(bell.name)),
+        content: Text(l10n.bellDeleteBody),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: Text(l10n?.soundsCancel ?? 'Cancel'),
+            child: Text(l10n.soundsCancel),
           ),
           TextButton(
             key: const ValueKey('bell_delete_confirm'),
             onPressed: () => Navigator.pop(context, true),
-            child: Text(l10n?.soundsDelete ?? 'Delete'),
+            child: Text(l10n.soundsDelete),
           ),
         ],
       ),
@@ -117,7 +117,7 @@ class _BellListState extends ConsumerState<BellList> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final l10n = AppLocalizations.of(context);
+    final l10n = _l10n;
     final made = ref.watch(customBellsProvider);
     final selected = _shown(made);
     return Material(
@@ -129,7 +129,7 @@ class _BellListState extends ConsumerState<BellList> {
           for (final e in cueBellSounds.entries)
             _row(
               key: e.value,
-              name: e.key,
+              name: cueSoundLabel(l10n, e.value),
               selected: e.value == selected,
               icon: e.value.isEmpty
                   ? ColoredBox(
@@ -147,7 +147,7 @@ class _BellListState extends ConsumerState<BellList> {
                     ),
               onTap: () => _pick(e.value),
             ),
-          if (made.isNotEmpty) _heading(l10n?.bellYours ?? 'Your bells'),
+          if (made.isNotEmpty) _heading(l10n.bellYours),
           for (final b in made)
             _row(
               key: b.id,
@@ -166,25 +166,22 @@ class _BellListState extends ConsumerState<BellList> {
               onTap: () => _pick(b.id),
               menu: PopupMenuButton<String>(
                 key: ValueKey('bell_menu_${b.id}'),
-                tooltip: l10n?.bellMenu(b.name) ?? 'More about ${b.name}',
+                tooltip: l10n.bellMenu(b.name),
                 onSelected: (v) => v == 'rename'
                     ? unawaited(_rename(b))
                     : unawaited(_delete(b)),
                 itemBuilder: (_) => [
-                  PopupMenuItem(
-                    value: 'rename',
-                    child: Text(l10n?.bellRename ?? 'Rename'),
-                  ),
+                  PopupMenuItem(value: 'rename', child: Text(l10n.bellRename)),
                   PopupMenuItem(
                     value: 'delete',
-                    child: Text(l10n?.soundsDelete ?? 'Delete'),
+                    child: Text(l10n.soundsDelete),
                   ),
                 ],
               ),
             ),
           _row(
             key: 'make',
-            name: l10n?.bellMakerTitle ?? 'Make a bell',
+            name: l10n.bellMakerTitle,
             selected: false,
             icon: ColoredBox(
               color: scheme.secondaryContainer,
@@ -229,7 +226,7 @@ class _BellListState extends ConsumerState<BellList> {
     return Semantics(
       button: true,
       selected: selected,
-      label: action || key.isEmpty ? name : '$name, plays a preview',
+      label: action || key.isEmpty ? name : _l10n.customizePreviewSpoken(name),
       excludeSemantics: true,
       onTap: onTap,
       child: InkWell(
@@ -307,9 +304,11 @@ class _BellNameDialogState extends State<_BellNameDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
+    final l10n =
+        AppLocalizations.of(context) ??
+        lookupAppLocalizations(const Locale('en'));
     return AlertDialog(
-      title: Text(l10n?.bellRenameTitle ?? 'Rename bell'),
+      title: Text(l10n.bellRenameTitle),
       content: TextField(
         key: const ValueKey('bell_rename_field'),
         controller: _controller,
@@ -321,12 +320,12 @@ class _BellNameDialogState extends State<_BellNameDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: Text(l10n?.soundsCancel ?? 'Cancel'),
+          child: Text(l10n.soundsCancel),
         ),
         TextButton(
           key: const ValueKey('bell_rename_confirm'),
           onPressed: () => Navigator.pop(context, _controller.text),
-          child: Text(l10n?.bellMakerSave ?? 'Save'),
+          child: Text(l10n.bellMakerSave),
         ),
       ],
     );

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:medito/services/categories/entry_labels.dart';
 import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
 
 /// The user's library: what they keep, how it is classified, and where they
 /// stopped in each session. Everything here is on the device and nothing is
@@ -62,26 +63,75 @@ class LibraryStore {
   Future<bool> add(LibraryDraft draft) async {
     await _ready();
     if (await db.entryById(draft.sourceId) != null) return false;
-    await db.insertEntry(
-      LibraryEntriesCompanion.insert(
-        sourceId: draft.sourceId,
-        kind: draft.kind.name,
-        detectedGroup: Value(draft.group.name),
-        title: draft.title,
-        subtitle: Value(draft.subtitle),
-        coverUrl: Value(draft.coverUrl),
-        itemCount: Value(draft.itemCount),
-        durationMs: Value(draft.durationMs),
-        addedAt: draft.addedAt ?? _clock(),
-      ),
-    );
+    await db.insertEntry(_newEntry(draft));
     _changed();
     return true;
+  }
+
+  LibraryEntriesCompanion _newEntry(
+    LibraryDraft draft, {
+    LibraryGroup? groupOverride,
+    String? titleOverride,
+  }) => LibraryEntriesCompanion.insert(
+    sourceId: draft.sourceId,
+    kind: draft.kind.name,
+    detectedGroup: Value(draft.group.name),
+    groupOverride: Value(groupOverride?.name),
+    title: draft.title,
+    titleOverride: Value(titleOverride),
+    subtitle: Value(draft.subtitle),
+    coverUrl: Value(draft.coverUrl),
+    itemCount: Value(draft.itemCount),
+    durationMs: Value(draft.durationMs),
+    addedAt: draft.addedAt ?? _clock(),
+  );
+
+  /// Commits newly imported content and its library entries together. Finish
+  /// first-use preparation before opening the transaction, and notify readers
+  /// once, only after every entry is visible.
+  Future<void> addImport({
+    required Future<void> Function(LibraryDatabase db) storeContent,
+    required List<LibraryDraft> drafts,
+    required LibraryGroup group,
+    String? title,
+  }) async {
+    await _ready();
+    final wanted = title?.trim();
+    await db.transaction(() async {
+      await storeContent(db);
+      for (final draft in drafts) {
+        final entry = _newEntry(
+          draft,
+          groupOverride: group == draft.group ? null : group,
+          titleOverride:
+              wanted == null || wanted.isEmpty || wanted == draft.title
+              ? null
+              : wanted,
+        );
+        // Local imports have fresh IDs. A conflict must abort the import.
+        await db.into(db.libraryEntries).insert(entry);
+      }
+    });
+    _changed();
   }
 
   Future<void> remove(String sourceId) async {
     await _ready();
     if (await db.deleteEntry(sourceId) > 0) _changed();
+  }
+
+  /// Library's Undo restores the saved playlist and its progress together.
+  /// Ordinary removals have no undo state.
+  Future<Future<void> Function()?> removePlaylistWithUndo(
+    String sourceId,
+  ) async {
+    await _ready();
+    final restore = await db.deletePlaylistWithUndo(sourceId);
+    if (restore == null) return null;
+    _changed();
+    return () async {
+      if (await restore()) _changed();
+    };
   }
 
   /// Overrides the Practice/Talks classification; null returns to what the
@@ -315,6 +365,18 @@ class LibraryStore {
     await db.saveSessionContext(trackId, courseId);
   }
 
+  /// A new start on an unsaved page must also forget any earlier origin.
+  Future<void> startPlaylistOccurrence(PlaylistOccurrence key) async {
+    await _ready();
+    await db.saveSessionOccurrence(key, freshStart: true);
+  }
+
+  /// Record a particular playlist row when the caller knows the occurrence.
+  Future<void> noteSessionOccurrence(PlaylistOccurrence key) async {
+    await _ready();
+    await db.saveSessionOccurrence(key);
+  }
+
   /// Forgets the course [trackId] was opened from, so a session started from
   /// a surface with no course does not carry that course's autoplay and cue
   /// defaults.
@@ -331,9 +393,17 @@ class LibraryStore {
       : noteSessionContext(trackId, courseId);
 
   /// The course [trackId] was last opened from, if any.
-  Future<String?> sessionContext(String trackId) async {
+  Future<String?> sessionContext(String trackId) async =>
+      (await sessionOccurrence(trackId))?.courseId;
+
+  /// Last opened row for navigation. A delayed playback receipt needs its
+  /// own original key, since a subsequent open replaces this context.
+  Future<PlaylistOccurrence?> sessionOccurrence(String trackId) async {
     await _ready();
-    return (await db.sessionContextOf(trackId))?.courseId;
+    final row = await db.sessionContextOf(trackId);
+    return row == null
+        ? null
+        : (courseId: row.courseId, trackId: trackId, ordinal: row.ordinal);
   }
 
   void dispose() {

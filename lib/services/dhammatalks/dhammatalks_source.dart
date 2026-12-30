@@ -322,7 +322,7 @@ class DhammatalksSource
         }
         if (segments.length == 3) {
           final year = int.tryParse(segments[2]);
-          return year == null || cat.yearTalks(channel, year).isEmpty
+          return year == null || cat.yearTalkCount(channel, year) == 0
               ? null
               : dtYearId(channel, year);
         }
@@ -553,7 +553,7 @@ class DhammatalksSource
             CatalogueArchiveGroup(
               id: dtYearId(channel, year),
               title: '$year',
-              talkCount: cat.yearTalks(channel, year).length,
+              talkCount: cat.yearTalkCount(channel, year),
             ),
         ],
       ),

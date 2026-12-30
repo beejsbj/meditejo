@@ -79,17 +79,27 @@ double soloudWave(OscillatorWave wave, double p) => switch (wave) {
 /// frequencies, so over a long listen their powers add: each is rendered
 /// and measured on its own (a short window of the sum would catch the
 /// drone's slow beating at one point in its cycle).
-double renderedLufs(List<OscillatorPartial> partials) {
+double renderedLufs(
+  List<OscillatorPartial> partials, {
+  Map<(double, OscillatorWave), double>? unitPowers,
+}) {
   const n = 48000; // one second at the K-weighting filters' rate
   var power = 0.0;
   for (final p in partials) {
     final (l, r) = channelGains(p);
-    final x = Float64List(n);
-    for (var i = 0; i < n; i++) {
-      final phase = (p.hz * i / n) % 1.0;
-      x[i] = p.gain * soloudWave(p.wave, phase);
+    // Filtering is linear. Render each waveform at unit gain once when
+    // comparing many chords, then scale its measured power by gain squared.
+    double measure() {
+      final x = Float64List(n);
+      for (var i = 0; i < n; i++) {
+        final phase = (p.hz * i / n) % 1.0;
+        x[i] = soloudWave(p.wave, phase);
+      }
+      return weightedPower(x);
     }
-    power += weightedPower(x) * (l * l + r * r);
+
+    final unit = unitPowers?.putIfAbsent((p.hz, p.wave), measure) ?? measure();
+    power += unit * p.gain * p.gain * (l * l + r * r);
   }
   return lufsOf(power);
 }
@@ -365,6 +375,36 @@ void main() {
             lessThan(kSynthPeakBound),
             reason: '$roots ${timbre.name}',
           );
+        }
+      }
+    });
+
+    test('every selectable chord matches one root unless peak limited', () {
+      final chips = DroneParams.roots.values.toList();
+      final powers = <(double, OscillatorWave), double>{};
+      for (var mask = 1; mask < (1 << chips.length); mask++) {
+        final roots = [
+          for (var i = 0; i < chips.length; i++)
+            if (mask & (1 << i) != 0) chips[i],
+        ];
+        if (roots.length > DroneParams.maxRoots) continue;
+        for (final timbre in DroneTimbre.values) {
+          final voices = DroneParams(rootsHz: roots, timbre: timbre).partials();
+          final level = renderedLufs(voices, unitPowers: powers);
+          final peak = worstChannelPeak(voices);
+          final reason = '$roots ${timbre.name}';
+          expect(peak, lessThan(kSynthPeakBound), reason: reason);
+          expect(
+            level,
+            lessThanOrEqualTo(kSynthTargetLufs + 0.2),
+            reason: reason,
+          );
+          // The quietest five-note bright chord loses 1.52 dB here.
+          // Quieter chords must be close to the guard, never a blanket cut.
+          if (level < kSynthTargetLufs - 0.2) {
+            expect(peak, greaterThan(0.97 * kSynthPeakBound), reason: reason);
+            expect(level, greaterThan(kSynthTargetLufs - 1.7), reason: reason);
+          }
         }
       }
     });

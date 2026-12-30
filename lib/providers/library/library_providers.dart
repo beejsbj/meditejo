@@ -67,10 +67,16 @@ final libraryStoreProvider = Provider<LibraryStore>((ref) {
 });
 
 /// Imported courses and singles, served as a content source.
-final libSourceProvider = Provider<LibSource>((ref) {
+final Provider<LibSource> libSourceProvider = Provider((ref) {
   final source = LibSource(
     db: ref.watch(libraryDatabaseProvider),
     library: ref.watch(libraryStoreProvider),
+    onCourseAvailabilityChanged: (id) {
+      // The page that requested removal or import may already have closed.
+      if (!ref.mounted) return;
+      ref.invalidate(packDataProvider(packId: id), asReload: true);
+      ref.invalidate(packTrackIdsProvider);
+    },
   );
   ref.onDispose(source.dispose);
   return source;

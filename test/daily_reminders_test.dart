@@ -1,97 +1,136 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:medito/constants/strings/shared_preference_constants.dart';
 import 'package:medito/providers/notification/reminder_provider.dart';
 import 'package:medito/services/reminders/daily_reminders_service.dart';
+import 'package:medito/utils/stats_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tz;
 
-class _Reminders extends Fake implements ReminderProvider {
-  final future = <DateTime>[];
+class _Reminders implements ReminderProvider {
+  late List<ScheduledReminder> items;
   int cancellations = 0;
-
-  @override
-  Future<void> cancelReminderSeries() async {
-    cancellations++;
-    future.clear();
-  }
 
   @override
   Future<void> cancelDailyNotification() async {}
 
   @override
-  Future<void> scheduleReminderSeries(List<ScheduledReminder> items) async {
-    future.addAll(
-      items
-          .map((item) => item.scheduledDate)
-          .where((d) => d.isAfter(DateTime.now())),
-    );
+  Future<void> cancelReminderSeries() async {
+    cancellations++;
+    items = [];
   }
+
+  @override
+  Future<void> scheduleReminderSeries(List<ScheduledReminder> items) async {
+    this.items = items;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('DailyRemindersScheduler', () {
-    test(
-      'replay after deletion cannot replace a live series with expired dates',
-      () async {
-        tzdata.initializeTimeZones();
-        SharedPreferences.setMockInitialValues({});
-        final reminders = _Reminders();
-        final scheduler = DailyRemindersScheduler(
-          prefs: await SharedPreferences.getInstance(),
-          reminders: reminders,
+  test('New York spring gap and repeated autumn hour', () async {
+    final result = await Process.run(
+      'dart',
+      ['--enable-asserts', 'test/helpers/reminder_dst.dart'],
+      environment: {'TZ': 'America/New_York'},
+    );
+    expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
+  }, skip: Platform.isWindows); // Windows does not honor the TZ override.
+
+  group('daily reminder schedule', () {
+    late SharedPreferences prefs;
+    late _Reminders reminders;
+    late DailyRemindersService service;
+    late DailyRemindersScheduler scheduler;
+    const selected = TimeOfDay(hour: 2, minute: 30);
+
+    setUpAll(() {
+      tzdata.initializeTimeZones();
+      tz.setLocalLocation(tz.UTC);
+    });
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      prefs = await SharedPreferences.getInstance();
+      reminders = _Reminders();
+      service = DailyRemindersService(
+        prefs: prefs,
+        reminders: reminders,
+        clock: () => DateTime(2026, 3, 7, 7, 30, 10),
+      );
+      scheduler = DailyRemindersScheduler(
+        prefs: prefs,
+        reminders: reminders,
+        clock: service.clock,
+      );
+      addTearDown(StatsManager().resetForTesting);
+    });
+
+    void checkSeries(int hour, int minute) {
+      expect(reminders.items, hasLength(16));
+      for (final (i, item) in reminders.items.indexed) {
+        expect(item.id, reminderSeriesBaseId + i);
+        final date = DateTime(2026, 3, 8 + (i == 15 ? 29 : i), hour, minute);
+        expect(
+          item.scheduledDate.millisecondsSinceEpoch,
+          date.millisecondsSinceEpoch,
         );
-        final now = DateTime.now();
+      }
+      expect(service.getSavedTime(), TimeOfDay(hour: hour, minute: minute));
+    }
+
+    test(
+      'a deleted completion replay cannot cancel every future date',
+      () async {
+        final now = service.clock();
         await scheduler.rescheduleAfterSession(
           endMs: now.millisecondsSinceEpoch,
           durationMs: 0,
         );
-        final active = [...reminders.future];
-        expect(active, isNotEmpty);
+        final active = [...reminders.items];
+        expect(active, hasLength(16));
+        expect(active.first.scheduledDate.isAfter(now), isTrue);
         await scheduler.rescheduleAfterSession(
           endMs: now.subtract(const Duration(days: 60)).millisecondsSinceEpoch,
           durationMs: 600000,
         );
         expect(reminders.cancellations, 1);
-        expect(reminders.future, active);
+        expect(reminders.items, active);
       },
     );
 
-    test('rescheduleAfterSession calculates correct anchor time', () {
-      final endMs = DateTime(
-        2025,
-        10,
-        24,
-        10,
-        15,
-      ).millisecondsSinceEpoch; // End at 10:15 AM
-      const durationMs = 300000; // 5 minutes
-
-      // Expected anchor: (end - duration) + 24h - 10m
-      // end - duration = 10:15 - 5m = 10:10 AM
-      // + 24h = Oct 25, 10:10 AM
-      // - 10m = Oct 25, 10:00 AM
-      final expectedAnchor = DateTime(2025, 10, 25, 10, 0);
-
-      final end = DateTime.fromMillisecondsSinceEpoch(endMs);
-      final start = end.subtract(Duration(milliseconds: durationMs));
-      final actualAnchor = start
-          .add(const Duration(days: 1))
-          .subtract(const Duration(minutes: 10));
-
-      expect(actualAnchor, expectedAnchor);
+    test('first enable uses the current clock time tomorrow', () async {
+      expect(await service.enable(), const TimeOfDay(hour: 7, minute: 30));
+      expect(
+        prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled),
+        isTrue,
+      );
+      checkSeries(7, 30);
     });
 
-    test('series timing calculation works correctly', () {
-      final anchor = DateTime(2025, 10, 24, 9, 30);
-      final expectedDates = List.generate(
-        15,
-        (i) => anchor.add(Duration(days: i)),
+    test('a skipped time stays chosen on enable and after a session', () async {
+      expect(await service.enableAt(selected), DateTime(2026, 3, 8, 2, 30));
+      checkSeries(2, 30);
+      await scheduler.rescheduleAfterSession(
+        endMs: DateTime(2026, 3, 7, 20, 15).millisecondsSinceEpoch,
+        durationMs: const Duration(minutes: 5).inMilliseconds,
       );
+      checkSeries(2, 30);
+    });
 
-      expect(expectedDates.length, 15);
-      expect(expectedDates[0], anchor);
-      expect(expectedDates[14], anchor.add(const Duration(days: 14)));
+    test('no saved time uses the next start minus ten minutes', () async {
+      await scheduler.rescheduleAfterSession(
+        endMs: DateTime(2026, 3, 7, 2, 45).millisecondsSinceEpoch,
+        durationMs: const Duration(minutes: 5).inMilliseconds,
+      );
+      checkSeries(2, 30);
     });
   });
 
@@ -121,15 +160,6 @@ void main() {
       );
       expect(anchorPreferringSavedTime(sessionAnchor, 7, null), sessionAnchor);
       expect(anchorPreferringSavedTime(sessionAnchor, null, 0), sessionAnchor);
-    });
-  });
-
-  group('DailyRemindersService (legacy)', () {
-    test('service can be instantiated', () {
-      // Basic smoke test that the service class exists and can be instantiated
-      // (would need proper mocking for full testing)
-      expect(DailyRemindersService, isNotNull);
-      expect(DailyRemindersScheduler, isNotNull);
     });
   });
 }

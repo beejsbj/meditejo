@@ -8,36 +8,20 @@ import '../../l10n/app_localizations_en.dart';
 import '../../providers/notification/reminder_provider.dart';
 import '../../utils/logger.dart';
 import '../../utils/stats_manager.dart';
+import 'reminder_series.dart';
 
-/// The series re-anchors after every session so the streak and consistency
-/// numbers baked into each day's copy stay current. That part is deliberate.
-/// Moving the TIME OF DAY was not: it overwrote an hour the user had chosen at
-/// onboarding with whenever they last happened to meditate, and then showed
-/// that new time back to them in Settings as if they had picked it.
-///
-/// Keep the date arithmetic, keep their hour. Falls back to the session-derived
-/// anchor only when the user has never chosen a time.
-DateTime anchorPreferringSavedTime(
-  DateTime sessionAnchor,
-  int? savedHour,
-  int? savedMinute,
-) {
-  if (savedHour == null || savedMinute == null) return sessionAnchor;
-
-  return DateTime(
-    sessionAnchor.year,
-    sessionAnchor.month,
-    sessionAnchor.day,
-    savedHour,
-    savedMinute,
-  );
-}
+export 'reminder_series.dart' show anchorPreferringSavedTime;
 
 class DailyRemindersService {
   final SharedPreferences prefs;
   final ReminderProvider reminders;
+  final DateTime Function() clock;
 
-  DailyRemindersService({required this.prefs, required this.reminders});
+  DailyRemindersService({
+    required this.prefs,
+    required this.reminders,
+    this.clock = DateTime.now,
+  });
 
   TimeOfDay? getSavedTime() {
     final savedHour = prefs.getInt(SharedPreferenceConstants.savedHours);
@@ -53,48 +37,43 @@ class DailyRemindersService {
   /// ever saved does it fall back to "same time tomorrow". Returns the hour
   /// used.
   Future<TimeOfDay> enable({AppLocalizations? l10n}) async {
-    final time = getSavedTime() ?? _computeDefaultTimeFromNow();
-    await enableAt(time, l10n: l10n);
+    final saved = getSavedTime();
+    final now = clock();
+    final time = saved ?? TimeOfDay.fromDateTime(now);
+    final series = saved == null
+        ? ReminderSeries.tomorrow(now)
+        : ReminderSeries.next(now, saved.hour, saved.minute);
+    await _enable(time, series, l10n);
     return time;
   }
 
   /// Turn reminders on at a time the user chose (Settings bottom sheet /
   /// end-screen card), instead of the silent "same time tomorrow" default of
   /// [enable]. The series is anchored to the next occurrence of [time].
-  Future<DateTime> enableAt(TimeOfDay time, {AppLocalizations? l10n}) async {
+  Future<DateTime> enableAt(TimeOfDay time, {AppLocalizations? l10n}) =>
+      _enable(time, ReminderSeries.next(clock(), time.hour, time.minute), l10n);
+
+  Future<DateTime> _enable(
+    TimeOfDay time,
+    ReminderSeries series,
+    AppLocalizations? l10n,
+  ) async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
     await _saveTime(time);
-
-    final now = DateTime.now();
-    final candidate = DateTime(
-      now.year,
-      now.month,
-      now.day,
-      time.hour,
-      time.minute,
-    );
-    final anchor = candidate.isBefore(now)
-        ? candidate.add(const Duration(days: 1))
-        : candidate;
 
     final scheduler = DailyRemindersScheduler(
       prefs: prefs,
       reminders: reminders,
     );
-    await scheduler.scheduleSeriesFromAnchor(anchor, l10n: l10n);
+    await scheduler._scheduleSeries(series, l10n: l10n);
 
-    return anchor;
+    return series.onDay(1);
   }
 
   Future<void> disable() async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, false);
     await reminders.cancelDailyNotification();
     await reminders.cancelReminderSeries();
-  }
-
-  TimeOfDay _computeDefaultTimeFromNow() {
-    final nowPlus24 = DateTime.now().add(const Duration(days: 1));
-    return TimeOfDay(hour: nowPlus24.hour, minute: nowPlus24.minute);
   }
 
   Future<void> _saveTime(TimeOfDay time) async {
@@ -107,10 +86,16 @@ class DailyRemindersScheduler {
   final SharedPreferences prefs;
   final ReminderProvider reminders;
 
-  DailyRemindersScheduler({required this.prefs, required this.reminders});
+  final DateTime Function() clock;
 
-  Future<void> scheduleSeriesFromAnchor(
-    DateTime anchorLocal, {
+  DailyRemindersScheduler({
+    required this.prefs,
+    required this.reminders,
+    this.clock = DateTime.now,
+  });
+
+  Future<void> _scheduleSeries(
+    ReminderSeries series, {
     AppLocalizations? l10n,
   }) async {
     final localizations = l10n ?? _getFallbackLocalizations();
@@ -132,8 +117,8 @@ class DailyRemindersScheduler {
       );
     }
 
-    for (var i = 0; i < 15; i++) {
-      final when = anchorLocal.add(Duration(days: i));
+    for (var i = 0; i < reminderSeriesCount; i++) {
+      final when = series.onDay(i + 1);
       final tzWhen = tz.TZDateTime.from(when, tz.local);
       final copy = _copyForDay(
         i + 1,
@@ -152,7 +137,7 @@ class DailyRemindersScheduler {
       );
     }
 
-    final day30When = anchorLocal.add(Duration(days: 29));
+    final day30When = series.onDay(30);
     final day30TzWhen = tz.TZDateTime.from(day30When, tz.local);
     final day30Copy = _copyForDay(
       30,
@@ -162,7 +147,7 @@ class DailyRemindersScheduler {
     );
     items.add(
       _SeriesItem(
-        id: reminderSeriesBaseId + 15,
+        id: reminderSeriesBaseId + reminderSeriesCount,
         when: day30TzWhen,
         title: day30Copy.$1,
         body: day30Copy.$2,
@@ -170,13 +155,9 @@ class DailyRemindersScheduler {
       ),
     );
 
-    // A replay after deletion can leave only very old history. None of
-    // these expired dates can replace a still-active reminder series.
-    if (!day30When.isAfter(DateTime.now())) return;
-
     AppLogger.d(
       'REMINDER',
-      'Scheduling daily reminder series from anchor: $anchorLocal',
+      'Scheduling daily reminder series from anchor: ${series.onDay(1)}',
     );
 
     try {
@@ -220,10 +201,6 @@ class DailyRemindersScheduler {
     } catch (e, s) {
       AppLogger.e('REMINDER', 'Error scheduling daily reminder series: $e', s);
     }
-
-    final first = TimeOfDay(hour: anchorLocal.hour, minute: anchorLocal.minute);
-    await prefs.setInt(SharedPreferenceConstants.savedHours, first.hour);
-    await prefs.setInt(SharedPreferenceConstants.savedMinutes, first.minute);
   }
 
   Future<void> rescheduleAfterSession({
@@ -231,17 +208,22 @@ class DailyRemindersScheduler {
     required int durationMs,
     AppLocalizations? l10n,
   }) async {
-    final end = DateTime.fromMillisecondsSinceEpoch(endMs);
-    final start = end.subtract(Duration(milliseconds: durationMs));
-    final sessionAnchor = start
-        .add(const Duration(days: 1))
-        .subtract(const Duration(minutes: 10));
-    final anchor = anchorPreferringSavedTime(
-      sessionAnchor,
-      prefs.getInt(SharedPreferenceConstants.savedHours),
-      prefs.getInt(SharedPreferenceConstants.savedMinutes),
+    final savedHour = prefs.getInt(SharedPreferenceConstants.savedHours);
+    final savedMinute = prefs.getInt(SharedPreferenceConstants.savedMinutes);
+    final series = ReminderSeries.afterSession(
+      endMs: endMs,
+      durationMs: durationMs,
+      savedHour: savedHour,
+      savedMinute: savedMinute,
     );
-    await scheduleSeriesFromAnchor(anchor, l10n: l10n);
+    // Replaying a deleted completion can leave only very old history.
+    // Do not replace an active notification series with expired dates.
+    if (!series.onDay(30).isAfter(clock())) return;
+    if (savedHour == null || savedMinute == null) {
+      await prefs.setInt(SharedPreferenceConstants.savedHours, series.hour);
+      await prefs.setInt(SharedPreferenceConstants.savedMinutes, series.minute);
+    }
+    await _scheduleSeries(series, l10n: l10n);
   }
 
   (String, String) _copyForDay(

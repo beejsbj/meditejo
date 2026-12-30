@@ -93,7 +93,7 @@ class _DurationIndicatorWidgetState
                 min: 0.0,
                 max: totalDuration > 0.0 ? totalDuration : 1.0,
                 activeColor: ColorConstants.white,
-                inactiveColor: ColorConstants.onyx,
+                inactiveColor: ColorConstants.inactiveSeekRail,
                 value: _isSeekbarBeingDragged
                     ? _dragSeekbarValue
                     : currentDuration.clamp(

@@ -18,6 +18,11 @@ import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
+// Extractors can include the entire stream address, even as a fragment.
+// Keep only the exception type for both logcat and the Flutter channel.
+internal fun analysisFailure(error: Throwable): String =
+    "Analysis failed: ${error.javaClass.simpleName}"
+
 /** What reading a recording found: its length, and its quiet stretches. */
 internal data class PauseMap(val durationMs: Long, val silences: List<SilentSpan>)
 
@@ -214,8 +219,9 @@ internal object PauseMapChannel {
                         } catch (e: AnalysisCancelledException) {
                             main.post { result.error("CANCELLED", "Cancelled", null) }
                         } catch (e: Throwable) {
-                            Log.w(TAG, "Analysis failed: ${e.message}")
-                            main.post { result.error("ANALYSIS_FAILED", e.message, null) }
+                            val message = analysisFailure(e)
+                            Log.w(TAG, message)
+                            main.post { result.error("ANALYSIS_FAILED", message, null) }
                         }
                     }
                 }

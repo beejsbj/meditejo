@@ -25,6 +25,16 @@ Future<void> noteSessionOrigin(
     st,
   );
   try {
+    if (courseId != null &&
+        courseId.startsWith('yt-playlist-') &&
+        trackId.startsWith('yt-video-')) {
+      await store.startPlaylistOccurrence((
+        courseId: courseId,
+        trackId: trackId,
+        ordinal: 0,
+      ));
+      return;
+    }
     final noted = store.noteSessionOrigin(trackId, courseId);
     if (courseId == null) {
       unawaited(noted.catchError(failed));

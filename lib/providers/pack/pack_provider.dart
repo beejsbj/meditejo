@@ -6,6 +6,8 @@ import 'package:medito/services/dharma_seed/dharma_seed_ids.dart';
 import 'package:medito/models/models.dart';
 import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/repositories/repositories.dart';
+import 'package:medito/services/library/lib_ids.dart';
+import 'package:medito/services/local_catalogue.dart';
 import 'package:medito/services/my_courses/my_course_models.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -51,10 +53,22 @@ Set<String> completedPackIds(Ref ref) {
   };
 }
 
+// A removed import cannot return until an explicit reimport invalidates
+// its cache. Preserve the normal backoff for transient source failures.
+Duration? retryPackLookup(int attempt, Object error) {
+  if (error is CatalogueEntryUnavailable &&
+      error is! CatalogueEntryUnreachable &&
+      error.kind == 'pack' &&
+      isLibCourseId(error.id)) {
+    return null;
+  }
+  return ProviderContainer.defaultRetry(attempt, error);
+}
+
 /// Raw pack read from the content repository. Refresh this provider for pull-to-refresh
 /// or error-retry; it doesn't watch stats, so completion changes don't
 /// trigger a re-fetch.
-@Riverpod(keepAlive: true)
+@Riverpod(keepAlive: true, retry: retryPackLookup)
 Future<PackModel> packData(Ref ref, {required String packId}) {
   if (packId.startsWith('yt-playlist-')) {
     ref.watch(youtubeContentRevisionProvider);
@@ -76,6 +90,18 @@ Future<PackModel> packData(Ref ref, {required String packId}) {
   return ref.read(packRepositoryProvider).fetchPacks(packId);
 }
 
+/// Riverpod keeps the previous value during reloads and retries. When an
+/// import is removed, both its page and autoplay must drop those sessions.
+AsyncValue<PackModel> packForDisplay(
+  String packId,
+  AsyncValue<PackModel> data,
+) {
+  if (isLibCourseId(packId) && (data.isReloading || data.hasError)) {
+    return data.unwrapPrevious();
+  }
+  return data;
+}
+
 /// View-facing pack with per-item completion derived from local stats.
 /// `build` returns an `AsyncValue` directly (synchronous notifier), so when
 /// [statsProvider] fires the provider rebuilds without dropping into
@@ -85,7 +111,10 @@ Future<PackModel> packData(Ref ref, {required String packId}) {
 class Pack extends _$Pack {
   @override
   AsyncValue<PackModel> build({required String packId}) {
-    final rawPack = ref.watch(packDataProvider(packId: packId));
+    final rawPack = packForDisplay(
+      packId,
+      ref.watch(packDataProvider(packId: packId)),
+    );
     final stats = ref.watch(statsProvider);
     final completed = stats.value?.tracksChecked ?? const <String>[];
     final completedPacks = ref.watch(completedPackIdsProvider);

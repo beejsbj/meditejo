@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:medito/services/library/feed_refresher.dart';
 import 'package:medito/services/library/import_models.dart';
 import 'package:medito/services/library/import_http.dart';
@@ -73,6 +74,30 @@ void main() {
       (await h.store.entries()).single.sourceId,
     ))!;
     expect(course.lastCheckedAt!.toUtc(), DateTime.utc(2026, 10, 18, 9));
+  });
+
+  test('a response after removal cannot recreate the feed', () async {
+    final id = (await h.store.entries()).single.sourceId;
+    final client = MockClient((request) async {
+      await h.lib.remove(id);
+      return xmlResponse(withExtraEpisode());
+    });
+    addTearDown(client.close);
+    final refresh = FeedRefresher(
+      db: h.db,
+      lib: h.lib,
+      library: h.store,
+      http: ImportHttp(client: client),
+    );
+
+    final report = await refresh.refreshAll(force: true);
+
+    expect(report.checked, 1);
+    expect(report.failed, 0);
+    expect(report.newEpisodes, 0);
+    expect(await h.store.contains(id), isFalse);
+    expect(await h.db.courseById(id), isNull);
+    expect(await h.db.allTracks(), isEmpty);
   });
 
   test('new episodes are added and the library entry follows', () async {
