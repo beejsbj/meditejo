@@ -526,6 +526,19 @@ void main() {
           [for (final i in pack.items) i.id],
           [ytVideoId(videoA), ytVideoId(videoB), ytVideoId(videoA)],
         );
+        expect(pack.items.map((i) => i.occurrenceOrdinal), [0, 0, 1]);
+        expect(pack.items.last.path, pack.items.first.path);
+        expect(
+          pack.items.reversed
+              .where((i) => i.id == ytVideoId(videoA))
+              .map((i) => i.occurrenceOrdinal),
+          [1, 0],
+        );
+        expect((await source.packTrackIds())[pack.id], [
+          ytVideoId(videoA),
+          ytVideoId(videoB),
+          ytVideoId(videoA),
+        ]);
         expect(
           [for (final i in pack.items) i.title],
           ['First sit', 'Second sit', 'First sit'],
@@ -1380,6 +1393,17 @@ void main() {
 
       await store.noteSessionContext(shared, two);
       expect((await source.track(shared)).hasBackgroundSound, isTrue);
+    });
+
+    test('Undo restores the shared video’s original group and sound', () async {
+      await played(two, DateTime(2031));
+      await store.noteSessionOrigin(shared, one);
+      expect((await source.track(shared)).hasBackgroundSound, isFalse);
+      final undo = (await store.removePlaylistWithUndo(one))!;
+      expect((await source.track(shared)).hasBackgroundSound, isTrue);
+      await undo();
+      expect(await source.parentOf(shared), two);
+      expect((await source.track(shared)).hasBackgroundSound, isFalse);
     });
 
     test('with no context, the most recently active course decides', () async {
