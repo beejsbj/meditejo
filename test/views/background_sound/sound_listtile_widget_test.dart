@@ -62,9 +62,9 @@ class _FakeNotifier extends BackgroundSoundsNotifier {
 class _Files extends Mock implements DownloaderRepository {}
 
 void main() {
-  test(
+  testWidgets(
     'a replacement Rain request shares the in-flight file and result',
-    () async {
+    (tester) async {
       final files = _Files();
       final pending = Completer<void>();
       when(
@@ -84,16 +84,16 @@ void main() {
         backgroundSoundsNotifierProvider.notifier,
       );
       notifier.retryDownload(_rain);
-      await Future<void>.delayed(Duration.zero);
+      await tester.pump();
       notifier.setTimerScope(true);
       notifier.retryDownload(_rain);
-      await Future<void>.delayed(Duration.zero);
+      await tester.pump();
       expect(
         container.read(backgroundSoundsNotifierProvider).downloadingBgSound,
         _rain,
       );
       pending.completeError(StateError('offline'));
-      await Future<void>.delayed(Duration.zero);
+      await tester.pump();
       verify(
         () => files.downloadFile(_rain.path, fileName: 'Rain.mp3'),
       ).called(1);
