@@ -177,5 +177,14 @@ class _PulseAuditionState extends ConsumerState<PulseAudition>
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) {
+    // A native playback update can reach Dart after the resume callback.
+    ref.listen(audioStateProvider.select((state) => state.isPlaying), (
+      _,
+      playing,
+    ) {
+      if (playing) _stop();
+    });
+    return widget.child;
+  }
 }
