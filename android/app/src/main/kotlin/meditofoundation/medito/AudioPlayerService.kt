@@ -147,7 +147,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             applyBackgroundSoundVolume(state.duration, state.position)
             // Keep the buffering update, but a catalog estimate can be
             // shorter than the recording whose listening ranges we loaded.
-            if (launch.canControl(startPending)) recordThresholdCompletionIfEarned()
+            if (launch.canCredit(startPending, primaryPlayer.duration)) recordThresholdCompletionIfEarned()
             meditoAudioApi?.updatePlaybackState(state) { /* no reply needed */ }
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error updating playback state: ${e.message}")
@@ -550,10 +550,10 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             override fun seekTo(positionMs: Long) = seekSession(positionMs)
             override fun seekBy(deltaMs: Long) = this@AudioPlayerService.seekBy(deltaMs)
         })
-        sessionPlayer = player
         return MediaSession.Builder(this, player)
             .setId(owner)
             .build()
+            .also { sessionPlayer = player }
     }
 
     override fun onCreate() {
@@ -981,7 +981,8 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
         // A foreground launch must promote even when Back beat delivery or
         // onCreate failed. Stopping before promotion can crash the process.
-        val stale = requested && intent?.getLongExtra(START_TOKEN, 0L) != startToken
+        // A sticky restart has no request to prepare or watch.
+        val stale = intent == null || (requested && intent.getLongExtra(START_TOKEN, 0L) != startToken)
         if (requested && !stale) startPending = false
         if (!isServiceFullyInitialized || stale) {
             // Leave the foreground request in place for a newer queued start.
@@ -1144,10 +1145,6 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 Log.w(TAG, "⚠️ Audio focus not granted initially, but continuing with playback attempt")
             }
 
-            // A rejected attempt may already have installed its own session.
-            retireMediaSession()
-            primaryMediaSession = createMediaSession(checkNotNull(notificationOwner))
-            
             // Prepare the player
             primaryPlayer.prepare()
             
@@ -1159,6 +1156,16 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
             // Helper function to start playback once ready
             val startPlayback = {
+                // Building MediaSession immediately exposes Stop and default
+                // seeks to framework controllers, even before onGetSession.
+                // Publish only at first READY, after any Resume seek.
+                primaryMediaSession = try {
+                    createMediaSession(checkNotNull(notificationOwner))
+                } catch (e: RuntimeException) {
+                    // Keep the app and plain notification controls usable.
+                    Log.w(TAG, "Could not attach media controls: ${e.javaClass.simpleName}")
+                    null
+                }
                 // Ensure we still have audio focus or request it again
                 if (!hasAudioFocus) {
                     requestAudioFocus()
@@ -1194,7 +1201,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
     private fun updateNotification() {
         val owner = notificationOwner ?: return
-        if (!launch.acceptsAction(startPending, owner, primaryMediaSession?.id)) return
+        if (!launch.canControl(startPending)) return
         val mediaItem = primaryPlayer.currentMediaItem ?: return
         val title = mediaItem.mediaMetadata?.title?.toString() ?: "Meditejo"
         val artist = mediaItem.mediaMetadata?.artist?.toString() ?: "Meditejo"

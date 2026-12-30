@@ -67,6 +67,10 @@ internal class PlaybackLaunch {
 
     fun canControl(pending: Boolean) = registered && canUseQueue(pending) && onReady == null
 
+    // READY may still have no duration. An estimate cannot turn a saved
+    // listening range into credit for a longer recording.
+    fun canCredit(pending: Boolean, durationMs: Long) = canControl(pending) && durationMs > 0L
+
     fun canUseQueue(pending: Boolean) = !pending && configuring == null
 
     // A notification tap can be delivered after registration or even after

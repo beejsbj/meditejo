@@ -87,6 +87,23 @@ class PlaybackLaunchTest {
         assertEquals(1, starts)
     }
 
+    @Test fun freshStartExposesControlsOnceAtReadyAndCreditOnlyAtKnownLength() {
+        val launch = PlaybackLaunch()
+        launch.register()
+        var controllers = 0
+        launch.beginPlayback { controllers++ }
+        assertEquals(0, controllers)
+        assertFalse(launch.canCredit(false, 120_000L))
+        launch.playerReady(false)
+        assertEquals(1, controllers)
+        assertFalse(launch.canCredit(false, Long.MIN_VALUE + 1L))
+        assertFalse(launch.canCredit(false, 0L))
+        launch.playerReady(false)
+        assertEquals(1, controllers)
+        assertTrue(launch.canCredit(false, 300_000L))
+        assertFalse(launch.canCredit(true, 300_000L))
+    }
+
     @Test fun firstReadyCannotExposeZeroWhileTheResumeSeekIsInFlight() {
         val launch = PlaybackLaunch()
         val owner = launch.register()
