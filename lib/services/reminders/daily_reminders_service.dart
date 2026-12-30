@@ -265,6 +265,7 @@ class DailyRemindersScheduler {
     bool Function()? stillCurrent,
     Map<int, String?>? installed,
     bool firstOnly = false,
+    bool refreshFirstCopy = false,
     int? endMs,
   }) async {
     final generation = _generation;
@@ -365,7 +366,11 @@ class DailyRemindersScheduler {
         // A clock correction can strand future alarms on IDs already
         // elapsed in this calendar. Recheck ownership before cancelling.
         final prior = installed[item.id];
-        if ((!installed.containsKey(item.id) &&
+        // A pending completion can change streak or consistency without
+        // moving the calendar. Only day one uses that text. Leave an
+        // elapsed inexact notification alone even if its text is older.
+        if (((!installed.containsKey(item.id) ||
+                    (refreshFirstCopy && index == 0)) &&
                 item.scheduledDate.isAfter(now)) ||
             (installed.containsKey(item.id) &&
                 _firstAlarm(prior, series: series) != first)) {
@@ -600,6 +605,7 @@ class DailyRemindersScheduler {
         l10n: l10n,
         stillCurrent: stillCurrent,
         installed: installed,
+        refreshFirstCopy: recovering,
         endMs: endMs,
       );
     }

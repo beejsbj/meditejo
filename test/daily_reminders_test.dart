@@ -473,6 +473,38 @@ void main() {
       },
     );
 
+    test('recover a failed first copy without moving the calendar', () async {
+      await service.enableAt(selected);
+      final first = reminders.items.first;
+      final scheduled = first.scheduledDate;
+      final now = service.clock();
+      Future<void> refresh({bool recovering = false}) =>
+          scheduler.rescheduleAfterSession(
+            endMs: now.millisecondsSinceEpoch,
+            durationMs: 0,
+            recovering: recovering,
+          );
+      // Stats can change the first notification without moving any date.
+      reminders.failAlways = first.id;
+      reminders.issued.clear();
+      await refresh();
+      expect(reminders.issued.where((id) => id == first.id), hasLength(2));
+      expect(reminders.items, contains(same(first)));
+      reminders.failAlways = null;
+      reminders.issued.clear();
+      await relaunch(now);
+      await refresh(recovering: true);
+      expect(reminders.issued, [first.id]);
+      final repaired = reminders.items.singleWhere(
+        (item) => item.id == first.id,
+      );
+      expect(repaired, isNot(same(first)));
+      expect(repaired.scheduledDate, scheduled);
+      reminders.issued.clear();
+      await relaunch(now);
+      expect(reminders.issued, isEmpty);
+    });
+
     test('disable retries a failed cancellation on launch', () async {
       await service.enableAt(selected);
       reminders.failCancel = reminderSeriesBaseId + 3;
