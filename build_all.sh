@@ -255,6 +255,7 @@ if [ "$BUILD_ANDROID" = true ]; then
         ANDROID_BG_PID=$!
     else
         android_post_build
+        verify_local_apk "$DEST_APK"
 
         echo ""
         print_colored $BLUE "✅ Android build completed! Opening dated APKs directory..."

@@ -44,6 +44,10 @@ case "$tool" in
     adb)
         if [ "$CASE" = changed ]; then echo unsigned > "$APK"; fi
         printf 'List of devices attached\nstub\tdevice\n' ;;
+    fastlane)
+        if [ "$CASE" = changed_after_upload ]; then
+            for file in ../dated_apks/*.apk; do echo unsigned > "$file"; done
+        fi ;;
     bundle)
         if [ "$1" = install ]; then
             for file in ../dated_apks/*.apk; do echo unsigned > "$file"; done
@@ -125,6 +129,13 @@ class LocalApkTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, calls)
                 self.assertIn('unsigned or invalid', result.stderr)
                 self.assertNotRegex(calls, r'install-app|upload_apk')
+
+    def test_android_only_rechecks_after_the_uploader_returns(self):
+        result, calls = self.invoke('build_all.sh', 'changed_after_upload')
+        self.assertIn('fastlane android upload_apk', calls)
+        self.assertNotEqual(result.returncode, 0, calls)
+        self.assertIn('unsigned or invalid', result.stderr)
+        self.assertNotRegex(calls, r'(?m)^open ')
 
     def test_only_verified_paths_are_handed_off(self):
         for script in SCRIPTS:
