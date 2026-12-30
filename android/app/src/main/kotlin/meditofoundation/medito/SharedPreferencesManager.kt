@@ -2,6 +2,7 @@ package meditofoundation.medito
 
 import meditofoundation.medito.pigeon.CompletionData
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONException
@@ -29,6 +30,18 @@ object SharedPreferencesManager {
             // Recovery is best effort. Never prevent live teardown.
             Log.w(TAG, "Could not persist the session end", e)
         }
+    }
+
+    // A replacement engine may be on Home before the service finishes.
+    // Listen to the committed session slot independently of the service's
+    // original playback client. The returned closure retains the weak listener.
+    fun observeTerminal(context: Context, changed: () -> Unit): () -> Unit {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == KEY_TERMINAL_SESSION) changed()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
     // The matching Dart record is consumed once. Keep the evidence until

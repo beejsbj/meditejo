@@ -27,6 +27,7 @@ import 'package:medito/services/content/content_source.dart';
 import 'package:medito/services/review_service.dart';
 import 'package:medito/src/audio_pigeon.g.dart' hide Track;
 import 'package:medito/src/audio_pigeon.g.dart' as pigeon show Track;
+import 'package:medito/utils/pending_end_screen.dart';
 import 'package:medito/views/end_screen/end_screen_view.dart';
 import 'package:medito/views/home/previews/stats_fixtures.dart';
 import 'package:medito/views/player/player_view.dart';
@@ -414,6 +415,52 @@ void main() {
       expect(bell.rung, isEmpty);
     },
   );
+
+  testWidgets('a surviving player recovers a missed end once on resume', (
+    tester,
+  ) async {
+    final player = _FakePlayer(_first);
+    await tester.pumpWidget(
+      _player(
+        player: player,
+        prefs: _prefsWith(const CueSettings()),
+        overrides: _courseOverrides,
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final id = PendingEndScreen.sessionIdFor(_first)!;
+    final audio = ProviderScope.containerOf(
+      tester.element(find.byType(PlayerView)),
+    ).read(audioStateProvider.notifier);
+    PendingEndScreen.readTerminal = (key) async =>
+        key == id ? DateTime.now().millisecondsSinceEpoch : null;
+    addTearDown(() => PendingEndScreen.readTerminal = null);
+    _setLifecycle(tester, [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]);
+    // No completed PlaybackState. Recovery must still schedule a frame
+    // and leave the native bell tail alone.
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(EndScreenView, skipOffstage: false), findsOneWidget);
+    expect(player.stops, 0);
+    audio.updatePlaybackState(
+      _state(completed: true, positionMs: 60000, durationMs: 60000),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(EndScreenView, skipOffstage: false), findsOneWidget);
+    expect(player.stops, 0);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 4));
+  });
 
   testWidgets('autoplay starts the next session while the screen is locked', (
     tester,

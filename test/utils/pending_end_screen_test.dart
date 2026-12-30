@@ -7,6 +7,8 @@ import 'package:medito/models/player/playback_request.dart';
 import 'package:medito/utils/pending_end_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../helpers/stats_preferences_store.dart';
+
 void main() {
   const request = PlaybackRequest(
     trackId: 'track1',
@@ -31,6 +33,11 @@ void main() {
     prefs = await SharedPreferences.getInstance();
   });
 
+  tearDown(() async {
+    PendingEndScreen.readTerminal = null;
+    await PendingEndScreen.clear(prefs);
+  });
+
   test('a completed session is returned once, with its prior stats', () async {
     final prior = LocalAllStats.empty();
     await PendingEndScreen.start(prefs, request, prior, now: started);
@@ -40,20 +47,23 @@ void main() {
       timestampMs: finishedMs,
     );
 
-    final entry = await PendingEndScreen.takeCompleted(
+    final entry = await PendingEndScreen.claimCompleted(
       prefs,
       now: started.add(const Duration(hours: 8)),
     );
     expect(entry?.request, request);
     expect(entry?.priorStats?.toJson(), prior.toJson());
     expect(entry?.completedAt, DateTime.fromMillisecondsSinceEpoch(finishedMs));
-    expect(await PendingEndScreen.takeCompleted(prefs), isNull);
+    expect(prefs.getString(PendingEndScreen.prefsKey), isNotNull);
+    await entry!.presented();
+    expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
+    expect(await PendingEndScreen.claimCompleted(prefs), isNull);
   });
 
   test('a session that never completed is not shown', () async {
     await PendingEndScreen.start(prefs, request, null, now: started);
     expect(
-      await PendingEndScreen.takeCompleted(
+      await PendingEndScreen.claimCompleted(
         prefs,
         now: started.add(const Duration(minutes: 5)),
       ),
@@ -78,7 +88,7 @@ void main() {
           .millisecondsSinceEpoch,
     );
     expect(
-      await PendingEndScreen.takeCompleted(
+      await PendingEndScreen.claimCompleted(
         prefs,
         now: started.add(const Duration(hours: 2)),
       ),
@@ -94,7 +104,7 @@ void main() {
       timestampMs: finishedMs,
     );
     expect(
-      await PendingEndScreen.takeCompleted(
+      await PendingEndScreen.claimCompleted(
         prefs,
         now: started.add(const Duration(days: 2)),
       ),
@@ -130,7 +140,7 @@ void main() {
     });
     prefs = await SharedPreferences.getInstance();
     expect(PendingEndScreen.sessionIdFor(request), isNull);
-    Future<PendingEndScreenEntry?> take() => PendingEndScreen.takeCompleted(
+    Future<PendingEndScreenEntry?> take() => PendingEndScreen.claimCompleted(
       prefs,
       now: started.add(const Duration(hours: 2)),
       readTerminal: (session) async => session == id ? finishedMs : null,
@@ -142,12 +152,121 @@ void main() {
     expect(await take(), isNull);
   });
 
+  test('abandoning a claim before its first frame keeps the request', () async {
+    await PendingEndScreen.start(prefs, request, null, now: started);
+    final original = prefs.getString(PendingEndScreen.prefsKey)!;
+    final now = started.add(const Duration(hours: 2));
+    Future<PendingEndScreenEntry?> claim() => PendingEndScreen.claimCompleted(
+      prefs,
+      now: now,
+      readTerminal: (_) async => finishedMs,
+    );
+    final first = (await claim())!;
+    await prefs.reload();
+    expect(prefs.getString(PendingEndScreen.prefsKey), original);
+    expect(await claim(), isNull);
+    first.release();
+    final retry = (await claim())!;
+    await first.presented();
+    expect(retry.current, isTrue);
+    await retry.presented();
+    await prefs.reload();
+    expect(await claim(), isNull);
+  });
+
+  test('a player replacing a claim owns the next same-file record', () async {
+    await PendingEndScreen.start(prefs, request, null, now: started);
+    final first = (await PendingEndScreen.claimCompleted(
+      prefs,
+      now: started.add(const Duration(hours: 2)),
+      readTerminal: (_) async => finishedMs,
+    ))!;
+    PendingEndScreen.playerMounted();
+    addTearDown(PendingEndScreen.playerUnmounted);
+    expect(first.current, isFalse);
+    await PendingEndScreen.start(prefs, request, null, now: started);
+    final replacement = prefs.getString(PendingEndScreen.prefsKey);
+    await first.presented();
+    await prefs.reload();
+    expect(prefs.getString(PendingEndScreen.prefsKey), replacement);
+  });
+
+  for (final replace in [false, true]) {
+    test(
+      'failed presentation acknowledgement with replacement=$replace',
+      () async {
+        final store = StatsPreferencesStore.install({});
+        prefs = await SharedPreferences.getInstance();
+        await PendingEndScreen.start(prefs, request, null, now: started);
+        final pending = (await PendingEndScreen.claimCompleted(
+          prefs,
+          now: started.add(const Duration(hours: 2)),
+          readTerminal: (_) async => finishedMs,
+        ))!;
+        final first = Completer<bool>();
+        var attempts = 0;
+        store.onRemove = (key, persist) =>
+            ++attempts == 1 ? first.future : persist();
+        final ack = pending.presented();
+        expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
+        if (replace) {
+          await PendingEndScreen.start(prefs, request, null, now: started);
+        }
+        final replacement = prefs.getString(PendingEndScreen.prefsKey);
+        first.complete(false);
+        await ack;
+        expect(attempts, replace ? 1 : 2);
+        await prefs.reload();
+        expect(prefs.getString(PendingEndScreen.prefsKey), replacement);
+      },
+    );
+  }
+
+  test('a live terminal reply is valid only for the same session', () async {
+    await PendingEndScreen.start(prefs, request, null, now: started);
+    final id = PendingEndScreen.sessionIdFor(request)!;
+    final reply = Completer<int?>();
+    PendingEndScreen.readTerminal = (key) => reply.future;
+    final pending = PendingEndScreen.endedNatively(prefs, id);
+    await PendingEndScreen.start(prefs, request, null, now: started);
+    reply.complete(finishedMs);
+    expect(await pending, isFalse);
+    final next = PendingEndScreen.sessionIdFor(request)!;
+    PendingEndScreen.readTerminal = (key) async =>
+        key == next ? started.millisecondsSinceEpoch - 1 : null;
+    expect(await PendingEndScreen.endedNatively(prefs, next), isFalse);
+    PendingEndScreen.readTerminal = (key) async =>
+        key == next ? finishedMs : null;
+    expect(await PendingEndScreen.endedNatively(prefs, next), isTrue);
+  });
+
+  test('a late end can win before the first foreground read returns', () async {
+    await PendingEndScreen.start(prefs, request, null, now: started);
+    final now = started.add(const Duration(hours: 2));
+    final reply = Completer<int?>();
+    final first = PendingEndScreen.claimCompleted(
+      prefs,
+      now: now,
+      readTerminal: (_) => reply.future,
+    );
+    final late = (await PendingEndScreen.claimCompleted(
+      prefs,
+      now: now,
+      readTerminal: (_) async => finishedMs,
+    ))!;
+    reply.complete(null);
+    expect(await first, isNull);
+    expect(late.current, isTrue);
+    await late.presented();
+    expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
+  });
+
   test('a delayed terminal reply cannot consume a same-file retry', () async {
     await PendingEndScreen.start(prefs, request, null, now: started);
     final first = PendingEndScreen.sessionIdFor(request)!;
     final reply = Completer<int?>();
     final now = started.add(const Duration(hours: 2));
-    final pending = PendingEndScreen.takeCompleted(
+    final pending = PendingEndScreen.claimCompleted(
       prefs,
       now: now,
       readTerminal: (_) => reply.future,
@@ -158,7 +277,7 @@ void main() {
     reply.complete(finishedMs);
     expect(await pending, isNull);
     expect(
-      await PendingEndScreen.takeCompleted(
+      await PendingEndScreen.claimCompleted(
         prefs,
         now: now,
         readTerminal: (id) async => id == first ? finishedMs : null,
@@ -167,7 +286,7 @@ void main() {
     );
     expect(PendingEndScreen.sessionIdFor(request), second);
     expect(
-      await PendingEndScreen.takeCompleted(
+      await PendingEndScreen.claimCompleted(
         prefs,
         now: now,
         readTerminal: (id) async => id == second ? finishedMs : null,
@@ -181,7 +300,7 @@ void main() {
     () async {
       await PendingEndScreen.start(prefs, request, null, now: started);
       expect(
-        await PendingEndScreen.takeCompleted(
+        await PendingEndScreen.claimCompleted(
           prefs,
           now: started.add(const Duration(hours: 2)),
           readTerminal: (_) async => throw StateError('service unavailable'),
@@ -190,7 +309,7 @@ void main() {
       );
       expect(prefs.getString(PendingEndScreen.prefsKey), isNotNull);
       expect(
-        await PendingEndScreen.takeCompleted(
+        await PendingEndScreen.claimCompleted(
           prefs,
           now: started.add(const Duration(days: 2)),
           readTerminal: (_) async => finishedMs,
@@ -212,13 +331,14 @@ void main() {
           'completedAt': finishedMs,
         }),
       );
-      final entry = await PendingEndScreen.takeCompleted(
+      final entry = await PendingEndScreen.claimCompleted(
         prefs,
         now: started.add(const Duration(hours: 2)),
         readTerminal: (_) async => fail('No session ID before the upgrade'),
       );
       expect(entry?.request, request);
-      expect(await PendingEndScreen.takeCompleted(prefs), isNull);
+      await entry!.presented();
+      expect(await PendingEndScreen.claimCompleted(prefs), isNull);
     },
   );
 }

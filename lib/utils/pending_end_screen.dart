@@ -16,11 +16,42 @@ class PendingEndScreenEntry {
   /// When the session finished, so the screen can say it was a while ago.
   final DateTime completedAt;
 
-  const PendingEndScreenEntry({
+  final SharedPreferences _prefs;
+  final String _saved;
+
+  PendingEndScreenEntry._(
+    this._prefs,
+    this._saved, {
     required this.request,
     required this.completedAt,
     this.priorStats,
   });
+
+  bool get current =>
+      identical(PendingEndScreen._claim, this) &&
+      !PendingEndScreen.hasLivePlayer &&
+      _prefs.getString(PendingEndScreen.prefsKey) == _saved;
+
+  /// If navigation was abandoned, a later attempt can still show the screen.
+  void release() {
+    if (identical(PendingEndScreen._claim, this)) {
+      PendingEndScreen._claim = null;
+    }
+  }
+
+  /// Only the recovered route's first foreground frame consumes the request.
+  Future<void> presented() async {
+    if (!current) return;
+    final removed = await PendingEndScreen._remove(_prefs);
+    // SharedPreferences evicts its cache even when the platform write fails.
+    // Retry once without reloading unrelated preferences or erasing a retry.
+    if (!removed &&
+        identical(PendingEndScreen._claim, this) &&
+        _prefs.getString(PendingEndScreen.prefsKey) == null) {
+      await PendingEndScreen._remove(_prefs);
+    }
+    release();
+  }
 }
 
 /// Remembers the session the player is running so its end screen can be
@@ -64,7 +95,40 @@ class PendingEndScreen {
         : null;
   }
 
-  /// Bumped whenever the running session is marked completed.
+  static PendingEndScreenEntry? _claim;
+
+  /// Installed only on Android. A signal prompts a fresh ID check even when
+  /// the first launch read happened while the service was still playing.
+  static Future<int?> Function(String sessionId)? readTerminal;
+
+  static bool ownsSession(String? id) => id != null && _running?.id == id;
+
+  /// A surviving player can miss the final playback state while locked.
+  /// A same-file replacement during the platform call must win.
+  static Future<bool> endedNatively(SharedPreferences prefs, String id) async {
+    final read = readTerminal;
+    if (read == null || !ownsSession(id)) return false;
+    final time = await _terminalTime(read, id);
+    if (time == null || !ownsSession(id)) return false;
+    final record = _read(prefs);
+    return record != null &&
+        record[_sessionIdKey] == id &&
+        time >= (record[_startedAtKey] as int);
+  }
+
+  static Future<int?> _terminalTime(
+    Future<int?> Function(String) read,
+    String id,
+  ) async {
+    try {
+      return await read(id);
+    } catch (e) {
+      AppLogger.w('END_SCREEN', 'Could not check for a terminal event: $e');
+      return null;
+    }
+  }
+
+  /// Bumped whenever a terminal event may be available.
   static final completions = ValueNotifier<int>(0);
 
   static int _livePlayers = 0;
@@ -89,6 +153,7 @@ class PendingEndScreen {
       final id = base64Url.encode(
         List.generate(16, (_) => random.nextInt(256)),
       );
+      _claim = null;
       _running = (id: id, track: request.trackId, file: request.fileId);
       await prefs.setString(
         prefsKey,
@@ -114,6 +179,7 @@ class PendingEndScreen {
   }
 
   static Future<void> clear(SharedPreferences prefs) async {
+    _claim = null;
     await _remove(prefs);
   }
 
@@ -154,30 +220,32 @@ class PendingEndScreen {
     completions.value++;
   }
 
-  /// Returns and clears a completed session whose end screen never showed.
-  /// Drops records older than [maxAge].
-  static Future<PendingEndScreenEntry?> takeCompleted(
+  /// Claim in memory only. Process death before presentation leaves the
+  /// request and the independently persisted terminal evidence intact.
+  static Future<PendingEndScreenEntry?> claimCompleted(
     SharedPreferences prefs, {
     DateTime? now,
     Future<int?> Function(String sessionId)? readTerminal,
   }) async {
+    if (hasLivePlayer || _claim != null) return null;
     final record = _read(prefs);
     if (record == null) return null;
+    final saved = prefs.getString(prefsKey)!;
     final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
     // Older installations have completedAt but no session ID. Preserve a
     // screen already marked on upgrade, never infer one from replayed stats.
     var completedAt = record[_completedAtKey] as int?;
     final startedAt = record[_startedAtKey] as int;
     final id = record[_sessionIdKey];
-    if (completedAt == null && id is String && readTerminal != null) {
-      try {
-        completedAt = await readTerminal(id);
-      } catch (e) {
-        AppLogger.w('END_SCREEN', 'Could not check for a terminal event: $e');
+    final read = readTerminal ?? PendingEndScreen.readTerminal;
+    if (completedAt == null && id is String && read != null) {
+      completedAt = await _terminalTime(read, id);
+      // Playback or another restore may have won while the channel replied.
+      if (hasLivePlayer ||
+          _claim != null ||
+          prefs.getString(prefsKey) != saved) {
         return null;
       }
-      // Playback or another restore may have won while the channel replied.
-      if (hasLivePlayer || _read(prefs)?[_sessionIdKey] != id) return null;
     }
 
     if (completedAt == null || completedAt < startedAt) {
@@ -185,16 +253,16 @@ class PendingEndScreen {
       if (nowMs - startedAt > maxAge.inMilliseconds) await clear(prefs);
       return null;
     }
-    // A failed removal could otherwise show the same screen again after
-    // the next launch. Leave the persistent record eligible for retry.
-    if (!await _remove(prefs)) return null;
-    // A new player can mount while the platform acknowledges removal.
-    if (hasLivePlayer || _running != null) return null;
-    if (nowMs - completedAt > maxAge.inMilliseconds) return null;
+    if (nowMs - completedAt > maxAge.inMilliseconds) {
+      await clear(prefs);
+      return null;
+    }
 
     try {
       final stats = record[_priorStatsKey] as Map<String, dynamic>?;
-      return PendingEndScreenEntry(
+      return _claim = PendingEndScreenEntry._(
+        prefs,
+        saved,
         request: PlaybackRequest.fromJson(
           record[_requestKey] as Map<String, dynamic>,
         ),

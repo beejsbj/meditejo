@@ -27,6 +27,7 @@ import 'package:medito/routes/routes.dart';
 import 'package:medito/constants/strings/shared_preference_constants.dart';
 import 'package:medito/utils/notification_permission_flow.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:medito/services/audio/native_cue_controller.dart';
 import 'package:medito/services/history/app_history_service.dart';
 import 'package:medito/services/home/favourites_migration.dart';
 import 'package:medito/services/intro/first_run_intro.dart';
@@ -181,6 +182,7 @@ void setupAudioCallback() {
 
 Future<void> initializeAudioService() async {
   if (Platform.isAndroid) {
+    NativeCueController.listenForTerminalChanges();
     setupAudioCallback();
   } else if (Platform.isIOS) {
     iosAudioHandler = await AudioService.init(

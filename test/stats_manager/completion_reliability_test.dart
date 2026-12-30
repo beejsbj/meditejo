@@ -81,17 +81,18 @@ void main() {
       }
       return result;
     };
-    final restoring = PendingEndScreen.takeCompleted(
+    final entry = await PendingEndScreen.claimCompleted(
       prefs,
       now: now,
       readTerminal: (_) async => now.millisecondsSinceEpoch,
     );
+    final acknowledgement = entry!.presented();
     await removed.future;
     PendingEndScreen.playerMounted();
     addTearDown(PendingEndScreen.playerUnmounted);
     await PendingEndScreen.start(prefs, request, null, now: now);
     release.complete();
-    expect(await restoring, isNull);
+    await acknowledgement;
     final newId = PendingEndScreen.sessionIdFor(request);
     expect(newId, isNotNull);
     expect(newId, isNot(oldId));
@@ -144,7 +145,7 @@ void main() {
         request,
       );
       expect(configured, isNotNull);
-      Future<PendingEndScreenEntry?> take() => PendingEndScreen.takeCompleted(
+      Future<PendingEndScreenEntry?> take() => PendingEndScreen.claimCompleted(
         prefs,
         now: now.add(const Duration(minutes: 3)),
         readTerminal: NativeCueController.terminalTime,
@@ -165,15 +166,13 @@ void main() {
       // Only the native end of the silence supplies a terminal time.
       terminal = now.add(const Duration(minutes: 2)).millisecondsSinceEpoch;
       await restart();
-      // Do not show a screen until the pending record is consumed on disk.
-      store.onRemove = (key, persist) async {
-        if (key == 'flutter.${PendingEndScreen.prefsKey}') return false;
-        return persist();
-      };
+      final entry = (await take())!;
+      expect(entry.completedAt.millisecondsSinceEpoch, terminal);
       expect(await take(), isNull);
-      store.onRemove = null;
+      expect(prefs.getString(PendingEndScreen.prefsKey), isNotNull);
+      await entry.presented();
       await restart();
-      expect((await take())?.completedAt.millisecondsSinceEpoch, terminal);
+      expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
       expect(await take(), isNull);
       final stats = await manager.localAllStats;
       expect(stats.totalTracksCompleted, 1);

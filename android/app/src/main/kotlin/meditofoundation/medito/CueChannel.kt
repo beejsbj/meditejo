@@ -26,8 +26,9 @@ import io.flutter.plugin.common.MethodChannel
 internal object CueChannel {
     const val NAME = "meditejo/cues"
 
-    fun attach(context: Context, messenger: BinaryMessenger) {
-        MethodChannel(messenger, NAME).setMethodCallHandler { call, result ->
+    fun attach(context: Context, messenger: BinaryMessenger): () -> Unit {
+        val channel = MethodChannel(messenger, NAME)
+        channel.setMethodCallHandler { call, result ->
             val service = AudioPlayerService.instance
             if (call.method == "terminalTime") {
                 val id = call.arguments as? String
@@ -75,6 +76,10 @@ internal object CueChannel {
             } catch (e: Exception) {
                 result.error("CUES_FAILED", e.message, null)
             }
+        }
+        return SharedPreferencesManager.observeTerminal(context) {
+            // A hint only. On launch/resume Dart also reads the persisted ID.
+            channel.invokeMethod("terminalChanged", null)
         }
     }
 }

@@ -823,9 +823,13 @@ Android receives the ID with the initial cue configuration. At the true end
 `AudioPlayerService` commits that ID and the terminal time in
 `MeditoAudioPrefs` before contacting Dart, even when no engine is connected.
 On launch or resume, the app can read that time through `meditejo/cues`
-after the service has stopped. Only the matching pending request can use it.
-A live iOS player records its gated terminal event in Dart. Restoring a
-screen consumes the pending record once, and closing a player clears it.
+after the service has stopped. Each Android activity also watches the terminal
+preference so a new engine can recheck an end committed after launch. A live
+player checks its own ID and uses the usual finish or autoplay path. Without
+a player, Home claims the matching request in memory. The first foreground
+frame of the restored route acknowledges it on disk. A death before that frame
+leaves the request recoverable. A live iOS player records its gated terminal
+event in Dart. Closing a player clears only its own request.
 On upgrade, an older pending record remains eligible for 24 hours after
 its stored `completedAt`. Older versions used that field for both early
 credit and a true end, so an early credit from an older version may still

@@ -51,12 +51,14 @@ class EndScreenView extends ConsumerStatefulWidget {
   /// before it could open): when the session finished. The screen then says
   /// which session it is about and offers one plain way back to Home.
   final DateTime? restoredFrom;
+  final VoidCallback? onPresented;
 
   const EndScreenView({
     super.key,
     required this.request,
     this.priorStats,
     this.restoredFrom,
+    this.onPresented,
   });
 
   @override
@@ -66,6 +68,24 @@ class EndScreenView extends ConsumerStatefulWidget {
 class _EndScreenViewState extends ConsumerState<EndScreenView>
     with TickerProviderStateMixin {
   final _animatedSwitcherKey = GlobalKey();
+  AppLifecycleListener? _presentation;
+
+  // Pushing the route does not guarantee a frame. If the app went inactive
+  // before this one, wait for a visible frame on resume.
+  void _afterFrame() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _presentation == null ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      _presentation?.dispose();
+      _presentation = null;
+      widget.onPresented?.call();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   // While true, render stats from widget.priorStats. Flipped to false after
   // the entrance slide finishes — that frame change is what triggers the
@@ -92,6 +112,9 @@ class _EndScreenViewState extends ConsumerState<EndScreenView>
   @override
   void initState() {
     super.initState();
+    if (widget.onPresented != null) {
+      _presentation = AppLifecycleListener(onResume: _afterFrame);
+    }
     _checkNotificationPermission();
 
     _statsAnimationController = AnimationController(
@@ -160,6 +183,7 @@ class _EndScreenViewState extends ConsumerState<EndScreenView>
 
   @override
   void dispose() {
+    _presentation?.dispose();
     _statsAnimationController.dispose();
     _reminderAnimationController.dispose();
     super.dispose();
@@ -177,6 +201,9 @@ class _EndScreenViewState extends ConsumerState<EndScreenView>
 
   @override
   Widget build(BuildContext context) {
+    if (_presentation != null && ModalRoute.isCurrentOf(context) == true) {
+      _afterFrame();
+    }
     return Scaffold(
       bottomNavigationBar: widget.restoredFrom != null
           ? _buildRestoredDoneBar()

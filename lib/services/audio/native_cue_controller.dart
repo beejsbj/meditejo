@@ -85,6 +85,17 @@ class NativeCueController {
     });
   }
 
+  /// Install once per Android engine. The original playback callback may go
+  /// to an old engine. Always verify the persisted ID after this signal.
+  static void listenForTerminalChanges() {
+    channel.setMethodCallHandler((call) async {
+      if (call.method == 'terminalChanged') {
+        PendingEndScreen.completions.value++;
+      }
+    });
+    PendingEndScreen.readTerminal = terminalTime;
+  }
+
   /// A true Android session end survives service teardown even when the
   /// Flutter engine was asleep. Reads never replay a stats receipt.
   static Future<int?> terminalTime(String sessionId) =>

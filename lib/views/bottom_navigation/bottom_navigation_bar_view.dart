@@ -3,7 +3,6 @@ import 'package:medito/views/bottom_navigation/widgets/medito_sidebar.dart';
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:medito/constants/strings/shared_preference_constants.dart';
@@ -21,7 +20,6 @@ import 'package:medito/providers/providers.dart';
 import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/utils/logger.dart';
 import 'package:medito/utils/pending_end_screen.dart';
-import 'package:medito/services/audio/native_cue_controller.dart';
 import 'package:medito/views/end_screen/end_screen_view.dart';
 import 'package:medito/views/bottom_navigation/widgets/medito_nav_bar.dart';
 import 'package:medito/views/bottom_navigation/widgets/sounds_button.dart';
@@ -48,7 +46,6 @@ class _BottomNavigationBarViewState
   // sheet over any of them, opened from the floating SoundsButton.
   final _exploreViewKey = GlobalKey<ExploreViewState>();
   late final List<Widget> _pages;
-  bool _restoringEndScreen = false;
   late final AppLifecycleListener _lifecycle;
 
   @override
@@ -93,36 +90,36 @@ class _BottomNavigationBarViewState
   /// background and was killed before that end screen could open. Rebuilt in
   /// place, without a route transition, as if it had been there all along.
   Future<void> _restorePendingEndScreen() async {
-    if (_restoringEndScreen || PendingEndScreen.hasLivePlayer) return;
-    _restoringEndScreen = true;
+    bool foreground() =>
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    if (!mounted || !foreground()) return;
+    // Let a terminal signal race a launch read that may still return null.
+    // Only the matching request can hold a presentation claim.
+    final pending = await PendingEndScreen.claimCompleted(
+      ref.read(sharedPreferencesProvider),
+    );
+    if (pending == null) return;
     try {
-      final pending = await PendingEndScreen.takeCompleted(
-        ref.read(sharedPreferencesProvider),
-        readTerminal: Platform.isAndroid
-            ? NativeCueController.terminalTime
-            : null,
-      );
-      if (pending == null || !mounted || PendingEndScreen.hasLivePlayer) return;
+      if (!mounted || !foreground() || !pending.current) return;
       AppLogger.d(
         'END_SCREEN',
         'Restoring end screen: ${pending.request.fileId}',
       );
 
-      unawaited(
-        Navigator.of(context).push(
-          PageRouteBuilder<void>(
-            transitionDuration: Duration.zero,
-            reverseTransitionDuration: Duration.zero,
-            pageBuilder: (_, _, _) => EndScreenView(
-              request: pending.request,
-              priorStats: pending.priorStats,
-              restoredFrom: pending.completedAt,
-            ),
+      await Navigator.of(context).push(
+        PageRouteBuilder<void>(
+          transitionDuration: Duration.zero,
+          reverseTransitionDuration: Duration.zero,
+          pageBuilder: (_, _, _) => EndScreenView(
+            request: pending.request,
+            priorStats: pending.priorStats,
+            restoredFrom: pending.completedAt,
+            onPresented: pending.presented,
           ),
         ),
       );
     } finally {
-      _restoringEndScreen = false;
+      pending.release();
     }
   }
 
