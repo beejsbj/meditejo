@@ -469,7 +469,12 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         _playRequested = false;
         // Android aborted the players, but a failed autoplay can still
         // own the Dart mixer from the previous session.
-        if (ref.exists(soundscapeProvider)) {
+        if (Platform.isAndroid &&
+            ref.exists(backgroundSoundsNotifierProvider)) {
+          ref
+              .read(backgroundSoundsNotifierProvider.notifier)
+              .stopBackgroundSound();
+        } else if (ref.exists(soundscapeProvider)) {
           ref.read(soundscapeProvider.notifier).endSession();
         }
       }

@@ -87,7 +87,14 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     _cancelStart();
     final generation = _generation;
     ref.read(audioStateProvider.notifier).resetState();
-    await _playTrack(request, generation);
+    try {
+      await _playTrack(request, generation);
+    } catch (_) {
+      // A failed source lookup can leave the previous autoplay interlude
+      // running. A lost service reply may also have left a player preparing.
+      if (Platform.isAndroid && generation == _generation) _abortAndroidStart();
+      rethrow;
+    }
     if (generation != _generation) return;
     if (!Platform.isAndroid && request.startPositionMs > 0) {
       await seekToPosition(request.startPositionMs);
@@ -291,10 +298,6 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
               ? () => seekToPosition(request.startPositionMs)
               : null,
         );
-      } catch (_) {
-        // A lost reply may have left the engine preparing this track.
-        if (generation == _generation) _abortAndroidStart();
-        rethrow;
       } finally {
         if (identical(_androidStart, start)) _androidStart = null;
       }
@@ -360,10 +363,12 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     final starting = _androidStart != null;
     _cancelStart();
     if (starting) return;
-    if (Platform.isAndroid || Platform.isIOS) {
-      NativeCueController.stop();
-    }
     if (Platform.isAndroid) {
+      unawaited(
+        NativeCueController.stop().catchError((Object e) {
+          AppLogger.w('PLAYER', 'Could not stop Android cues: $e');
+        }),
+      );
       _stopAndroidAudio();
     } else {
       _stopIosAudio();

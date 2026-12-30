@@ -2,6 +2,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:medito/models/timer/timer_session.dart';
+import 'package:medito/providers/player/playback_source.dart';
 import 'package:medito/services/audio/timer_audio_file.dart';
 
 void main() {
@@ -52,6 +54,34 @@ void main() {
       final second = await TimerAudioFile.prepare(fiveHours, directory: dir);
       expect(second, first);
       expect(File(second).lastModifiedSync(), modified);
+    },
+  );
+
+  test(
+    'Retry restores the old duration without deleting the new file',
+    () async {
+      const first = Duration(minutes: 5);
+      final path = await TimerAudioFile.prepare(first, directory: dir);
+      final request = timerPlaybackRequest(
+        mode: TimerMode.countdown,
+        duration: first,
+        filePath: path,
+        title: 'Timer',
+      );
+      final other = await TimerAudioFile.prepare(
+        const Duration(minutes: 10),
+        directory: dir,
+      );
+      expect(File(path).existsSync(), isFalse);
+      final source = await playbackSource(
+        request,
+        downloadPath: null,
+        timerDirectory: dir,
+        resolve: (_) => throw StateError('Timer attempted network lookup'),
+      );
+      expect(source, request.remoteUrl);
+      expect(File.fromUri(Uri.parse(source)).lengthSync(), 44 + 300 * 8000 * 2);
+      expect(File(other).lengthSync(), 44 + 600 * 8000 * 2);
     },
   );
 

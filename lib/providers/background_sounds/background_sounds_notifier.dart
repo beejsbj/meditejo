@@ -518,12 +518,26 @@ class BackgroundSoundsNotifier extends Notifier<BackgroundSoundsState> {
     }
   }
 
+  // Back can precede registration of the Android audio handlers.
+  void _stopOnAndroid(Future<void> request) {
+    unawaited(
+      request.catchError((Object e) {
+        AppLogger.w('BG_SOUND', 'Could not stop Android background audio: $e');
+      }),
+    );
+  }
+
   /// Session over: stops the ambient sound, the soundscape and the bells.
   void stopBackgroundSound() {
     ref.read(soundscapeProvider.notifier).endSession();
+    // The URI is about to be cleared. A replacement with the same saved
+    // selection must load it again, even if the cue scope is unchanged.
+    if (state.selectedBgSound != null) {
+      state = state.copyWith(selectedBgSound: null);
+    }
     _stopAmbient();
     if (Platform.isAndroid) {
-      unawaited(_api.setSessionBells(false));
+      _stopOnAndroid(_api.setSessionBells(false));
     } else {
       unawaited(iosAudioHandler.sessionBells.disable());
     }
@@ -540,8 +554,8 @@ class BackgroundSoundsNotifier extends Notifier<BackgroundSoundsState> {
     _extensionFadeSubscription?.cancel();
     _extensionFadeSubscription = null;
     if (Platform.isAndroid) {
-      _api.setBackgroundSound(null);
-      _api.stopBackgroundSound();
+      _stopOnAndroid(_api.setBackgroundSound(null));
+      _stopOnAndroid(_api.stopBackgroundSound());
     } else {
       iosBackgroundPlayer.stop();
     }
