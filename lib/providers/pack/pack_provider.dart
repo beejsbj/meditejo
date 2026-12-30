@@ -7,6 +7,7 @@ import 'package:medito/models/models.dart';
 import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/repositories/repositories.dart';
 import 'package:medito/services/library/lib_ids.dart';
+import 'package:medito/services/local_catalogue.dart';
 import 'package:medito/services/my_courses/my_course_models.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -52,10 +53,22 @@ Set<String> completedPackIds(Ref ref) {
   };
 }
 
+// A removed import cannot return until an explicit reimport invalidates
+// its cache. Preserve the normal backoff for transient source failures.
+Duration? retryPackLookup(int attempt, Object error) {
+  if (error is CatalogueEntryUnavailable &&
+      error is! CatalogueEntryUnreachable &&
+      error.kind == 'pack' &&
+      isLibCourseId(error.id)) {
+    return null;
+  }
+  return ProviderContainer.defaultRetry(attempt, error);
+}
+
 /// Raw pack read from the content repository. Refresh this provider for pull-to-refresh
 /// or error-retry; it doesn't watch stats, so completion changes don't
 /// trigger a re-fetch.
-@Riverpod(keepAlive: true)
+@Riverpod(keepAlive: true, retry: retryPackLookup)
 Future<PackModel> packData(Ref ref, {required String packId}) {
   if (packId.startsWith('yt-playlist-')) {
     ref.watch(youtubeContentRevisionProvider);

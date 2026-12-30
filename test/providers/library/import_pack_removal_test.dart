@@ -39,7 +39,6 @@ void main() {
     final store = LibraryStore(db);
     addTearDown(store.dispose);
     container = ProviderContainer(
-      retry: (_, _) => null,
       overrides: [
         libraryDatabaseProvider.overrideWithValue(db),
         libraryStoreProvider.overrideWithValue(store),
@@ -68,6 +67,23 @@ void main() {
     );
     await source.setSaved(_course, saved: true);
     await container.read(statsProvider.future);
+  });
+
+  test('only a definitively missing local course skips retries', () {
+    expect(
+      retryPackLookup(0, CatalogueEntryUnavailable('pack', _course)),
+      isNull,
+    );
+    for (final error in [
+      CatalogueEntryUnreachable('pack', _course),
+      const CatalogueEntryUnavailable('pack', 'yt-playlist-1'),
+      Exception('transient'),
+    ]) {
+      expect(
+        retryPackLookup(0, error),
+        ProviderContainer.defaultRetry(0, error),
+      );
+    }
   });
 
   test(
@@ -102,53 +118,70 @@ void main() {
     },
   );
 
-  test(
-    'reimporting a missing feed replaces the cached error and membership',
-    () async {
-      expect((await container.read(raw.future)).items.single.id, _track);
-      await source.remove(_course);
-      await expectLater(
-        container.read(raw.future),
-        throwsA(isA<CatalogueEntryUnavailable>()),
-      );
-      expect(container.read(page).hasError, isTrue);
-      expect(await container.read(packTrackIdsProvider.future), isEmpty);
+  for (final retry in [false, true]) {
+    test(
+      'reimporting a missing feed replaces the cached error and membership (retry=$retry)',
+      () async {
+        expect((await container.read(raw.future)).items.single.id, _track);
+        await source.remove(_course);
+        await expectLater(
+          container.read(raw.future),
+          throwsA(isA<CatalogueEntryUnavailable>()),
+        );
+        expect(container.read(page).hasError, isTrue);
+        expect(await container.read(packTrackIdsProvider.future), isEmpty);
 
-      final web = FakeWeb({
-        _url: xmlResponse(libraryFixture('rss_serial.xml')),
-      });
-      final http = ImportHttp(client: web.client);
-      addTearDown(http.close);
-      final service = ImportService(
-        http: http,
-        lib: source,
-        library: source.library,
-        storageDirectory: () => fail('A feed needs no file storage'),
-      );
-      final restored = await service.add(
-        await service.resolve(_url),
-        const ImportChoice(
+        final web = FakeWeb({
+          _url: xmlResponse(libraryFixture('rss_serial.xml')),
+        });
+        final http = ImportHttp(client: web.client);
+        addTearDown(http.close);
+        final service = ImportService(
+          http: http,
+          lib: source,
+          library: source.library,
+          storageDirectory: () => fail('A feed needs no file storage'),
+        );
+        final preview = await service.resolve(_url);
+        const choice = ImportChoice(
           kind: LibraryKind.course,
           group: LibraryGroup.practice,
-        ),
-      );
+        );
+        if (retry) {
+          await source.db.customStatement('''
+        CREATE TRIGGER fail_episode BEFORE INSERT ON lib_tracks
+        BEGIN
+          SELECT RAISE(ABORT, 'injected episode failure');
+        END
+      ''');
+          await expectLater(
+            service.add(preview, choice),
+            throwsA(
+              predicate((e) => '$e'.contains('injected episode failure')),
+            ),
+          );
+          expect(await source.db.courseById(_course), isNotNull);
+          await source.db.customStatement('DROP TRIGGER fail_episode');
+        }
+        final restored = await service.add(preview, choice);
 
-      expect(restored.entryId, _course);
-      expect(restored.alreadyPresent, isFalse);
-      final sessions = [
-        for (final guid in ['s1', 's2', 's3']) libEpisodeId(_url, guid),
-      ];
-      expect(
-        (await container.read(raw.future)).items.map((item) => item.id),
-        sessions,
-      );
-      expect(
-        (await container.read(packTrackIdsProvider.future))[_course],
-        sessions,
-      );
-      expect(container.read(page).requireValue.title, 'Foundations Course');
-    },
-  );
+        expect(restored.entryId, _course);
+        expect(restored.alreadyPresent, isFalse);
+        final sessions = [
+          for (final guid in ['s1', 's2', 's3']) libEpisodeId(_url, guid),
+        ];
+        expect(
+          (await container.read(raw.future)).items.map((item) => item.id),
+          sessions,
+        );
+        expect(
+          (await container.read(packTrackIdsProvider.future))[_course],
+          sessions,
+        );
+        expect(container.read(page).requireValue.title, 'Foundations Course');
+      },
+    );
+  }
 
   test('unsaving an empty course refreshes only the removed pack', () async {
     const url = 'https://example.org/empty';

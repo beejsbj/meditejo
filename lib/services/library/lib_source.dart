@@ -363,6 +363,7 @@ class LibSource
     required String courseId,
     required String feedUrl,
     required ParsedFeed feed,
+    bool explicitImport = false,
     String episodeOrder = 'oldest',
     String? etag,
     String? lastModified,
@@ -408,7 +409,11 @@ class LibSource
     });
     // A feed keeps its ID across deletion and reimport. Wait for all its
     // sessions before clearing a cached "unavailable" result.
-    if (existing == null) onCourseAvailabilityChanged?.call(courseId);
+    // A failed import can already have written the course row. The next
+    // explicit import must still publish once all episodes are present.
+    if (explicitImport || existing == null) {
+      onCourseAvailabilityChanged?.call(courseId);
+    }
     return added;
   }
 
