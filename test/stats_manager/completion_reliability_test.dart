@@ -373,9 +373,22 @@ void main() {
               .toJson()
             ..remove('completionReceipts');
       await prefs.setString(statsKey, jsonEncode(legacy));
+      await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);
+      final anchors = <(int, int)>[];
+      reminderReschedulerOverride =
+          ({required int endMs, required int durationMs}) async {
+            anchors.add((endMs, durationMs));
+          };
+      addTearDown(() => reminderReschedulerOverride = null);
       expect(await handleStats(payload(end: end)), isTrue);
+      await pendingCompletionReminders;
       await restart();
+      expect(await handleStats(payload(end: end)), isTrue);
+      await pendingCompletionReminders;
+      expect(anchors, [(end, 600000), (end, 600000)]);
       final stats = await manager.localAllStats;
+      expect(stats.audioCompleted!.single.durationMs, isNull);
+      expect(stats.audioCompleted!.single.realMs, isNull);
       expect(stats.totalTracksCompleted, 12);
       expect(stats.totalTimeListened, 9000000);
       expect(stats.completionReceipts, hasLength(1));

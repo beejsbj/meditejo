@@ -230,7 +230,8 @@ class StatsManager {
       if (_allStats!.completionReceipts.contains(completionId)) return;
       // Upgrade a replay from before receipts existed without counting it
       // twice. Match the attributed history timestamp, including midnight.
-      final alreadyRecorded = (_allStats!.audioCompleted ?? []).any(
+      final history = _allStats!.audioCompleted ?? <LocalAudioCompleted>[];
+      final legacy = history.indexWhere(
         (entry) =>
             entry.id == audioCompleted.id &&
             entry.timestamp == audioCompleted.timestamp &&
@@ -242,7 +243,15 @@ class StatsManager {
       _allStats = _allStats!.copyWith(
         completionReceipts: [..._allStats!.completionReceipts, completionId],
       );
-      if (alreadyRecorded) {
+      if (legacy >= 0) {
+        // Preserve the replay's reminder anchor alongside the receipt.
+        // A legacy row with unknown minutes must still display as unknown.
+        final rows = [...history];
+        rows[legacy] = rows[legacy].copyWith(
+          creditTimeMs: audioCompleted.creditTimeMs,
+          initialElapsedMs: elapsed,
+        );
+        _allStats = _allStats!.copyWith(audioCompleted: rows);
         await _saveLocalAllStatsToSharedPrefs();
         return;
       }
