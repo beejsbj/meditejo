@@ -147,7 +147,9 @@ class LibraryTestApp {
     /// Open [page] on top of an empty root, so it can close itself.
     bool asRoute = false,
     List<String> played = const [],
-    Set<String> downloaded = const {},
+
+    /// Pass null to read the current IDs from the download repository.
+    Set<String>? downloaded = const {},
     List<Override> overrides = const [],
     ImportService? importService,
   }) async {
@@ -168,7 +170,8 @@ class LibraryTestApp {
           shareIntakeProvider.overrideWithValue(share),
           clipboardLinkReaderProvider.overrideWithValue(() async => clipboard),
           statsProvider.overrideWith(() => _Stats(played)),
-          downloadedTrackIdsProvider.overrideWithValue(downloaded),
+          if (downloaded != null)
+            downloadedTrackIdsProvider.overrideWithValue(downloaded),
           // An empty catalogue stands in for Dharma Seed.
           dharmaSeedSourceProvider.overrideWithValue(harness.dharmaSeed),
           dharmaSeedDatabaseProvider.overrideWithValue(harness.dsDb),

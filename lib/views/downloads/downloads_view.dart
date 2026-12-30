@@ -9,7 +9,6 @@ import 'package:medito/models/models.dart';
 import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/providers/library/session_origin.dart';
 import 'package:medito/providers/providers.dart';
-import 'package:medito/repositories/repositories.dart';
 import 'package:medito/utils/duration_extensions.dart';
 import 'package:medito/utils/resume_request.dart';
 import 'package:medito/utils/utils.dart';
@@ -40,6 +39,7 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
   /// Matches the snackbar's display time, so Undo works while it's visible.
   static const _undoWindow = Duration(seconds: 4);
   _PendingDelete? _pendingDelete;
+  bool _errorPending = false;
 
   @override
   Widget build(BuildContext context) {
@@ -92,9 +92,16 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
 
   Widget _getDownloadList(List<Track> tracks) {
     final pending = _pendingDelete;
-    final visible = pending == null
-        ? tracks
-        : tracks.where((t) => _fileId(t) != _fileId(pending.track)).toList();
+    final removing = ref.watch(
+      audioDownloaderProvider.select((s) => s.removing),
+    );
+    // A committed swipe no longer has an Undo. Keep it hidden through
+    // the whole queued edit, including any rollback after a failed save.
+    final visible = tracks.where((track) {
+      final id = _fileId(track);
+      return !removing.contains(id) &&
+          (pending == null || id != _fileId(pending.track));
+    }).toList();
     if (visible.isEmpty) return _getEmptyWidget();
 
     return ReorderableListView(
@@ -130,14 +137,20 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
       ),
       buildDefaultDragHandles: false,
       onReorderItem: (int oldIndex, int newIndex) {
-        // Saving the order while a removal is pending would drop that track
-        // from preferences, leaving nothing for Undo to restore.
+        // A drag commits the swipe. Dismiss its action along with it.
+        if (_pendingDelete?.timer != null) {
+          scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
+        }
         _commitPendingDelete();
         final reordered = List.of(visible);
         final item = reordered.removeAt(oldIndex);
         reordered.insert(newIndex, item);
-        ref.read(addTrackListInPreferenceProvider(tracks: reordered));
-        ref.invalidate(downloadedTracksProvider);
+        unawaited(
+          ref
+              .read(audioDownloaderProvider.notifier)
+              .reorderDownloads(reordered.map(_fileId).toList())
+              .catchError(_saveFailed),
+        );
       },
       children: [
         for (var i = 0; i < visible.length; i++) _getSlidingItem(visible[i], i),
@@ -281,13 +294,11 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
   void _removeWithUndo(Track item) {
     _commitPendingDelete();
     final container = ProviderScope.containerOf(context, listen: false);
-    setState(() {
-      _pendingDelete = _PendingDelete(
-        track: item,
-        timer: Timer(_undoWindow, _commitPendingDelete),
-        commit: () => _deleteDownload(container, item),
-      );
-    });
+    final pending = _PendingDelete(
+      track: item,
+      commit: () => _deleteDownload(container, item),
+    );
+    setState(() => _pendingDelete = pending);
 
     scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
     final l10n = AppLocalizations.of(context)!;
@@ -295,11 +306,30 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
       context,
       '"${item.title}" ${l10n.removed.toLowerCase()}',
       actionLabel: l10n.undo,
+      // The messenger may still be animating an earlier dismissal or error.
+      // Count only time with this action visible and usable.
+      onVisible: () {
+        if (_pendingDelete != pending) {
+          // A later swipe committed this queued action before it was shown.
+          scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
+          return;
+        }
+        pending.timer ??= Timer(_undoWindow, _commitPendingDelete);
+      },
+      onClosed: () {
+        // Another message can dismiss the bar before the entrance animation
+        // completes. With no chance to Undo, restore the row instead.
+        if (!mounted || _pendingDelete != pending || pending.timer != null) {
+          return;
+        }
+        setState(() => _pendingDelete = null);
+        _reportSaveError();
+      },
       onActionPressed: () {
-        final pending = _pendingDelete;
-        if (pending == null || pending.track != item) return;
-        pending.timer.cancel();
+        if (_pendingDelete != pending) return;
+        pending.timer?.cancel();
         if (mounted) setState(() => _pendingDelete = null);
+        _reportSaveError();
       },
     );
   }
@@ -307,10 +337,29 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
   void _commitPendingDelete() {
     final pending = _pendingDelete;
     if (pending == null) return;
-    pending.timer.cancel();
+    pending.timer?.cancel();
     _pendingDelete = null;
-    if (mounted) setState(() {});
-    unawaited(pending.commit());
+    // The notifier publishes the committed removal. This also runs from
+    // dispose, when this element can no longer be marked for rebuilding.
+    unawaited(
+      pending.commit().catchError(_saveFailed).whenComplete(_reportSaveError),
+    );
+  }
+
+  void _saveFailed(Object error) {
+    if (!mounted) return;
+    ref.invalidate(downloadedTracksProvider);
+    _errorPending = true;
+    _reportSaveError();
+  }
+
+  void _reportSaveError() {
+    // Never queue an error between two timed Undo actions. Report it once
+    // the last swipe is either undone or committed.
+    if (!mounted || !_errorPending || _pendingDelete != null) return;
+    _errorPending = false;
+    scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
+    showSnackBar(context, AppLocalizations.of(context)!.errorUnknownMessage);
   }
 
   // Uses the container rather than ref so a removal still completes if the
@@ -322,23 +371,9 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
     final firstFile = item.voices.first.audioFiles.first;
     final fileName = audioFileName(item.id, firstFile.id, firstFile.path);
 
-    final isDownloaded = await container
-        .read(downloaderRepositoryProvider)
-        .isFileDownloaded(fileName);
-    if (isDownloaded) {
-      await container
-          .read(audioDownloaderProvider.notifier)
-          .deleteTrackAudio(fileName);
-    }
-
-    final trackRepository = container.read(trackRepositoryProvider);
-    final trackList = await trackRepository.fetchTrackFromPreference();
-    trackList.removeWhere(
-      (t) => t.voices.first.audioFiles.any((f) => f.id == firstFile.id),
-    );
-    await trackRepository.addTrackInPreference(trackList);
-
-    container.invalidate(downloadedTracksProvider);
+    await container
+        .read(audioDownloaderProvider.notifier)
+        .deleteTrackAudio(fileName, firstFile.id);
   }
 
   @override
@@ -352,13 +387,9 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
 }
 
 class _PendingDelete {
-  _PendingDelete({
-    required this.track,
-    required this.timer,
-    required this.commit,
-  });
+  _PendingDelete({required this.track, required this.commit});
 
   final Track track;
-  final Timer timer;
+  Timer? timer;
   final Future<void> Function() commit;
 }

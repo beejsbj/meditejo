@@ -1,11 +1,9 @@
 import 'dart:async';
 
 import 'package:medito/models/models.dart';
-import 'package:medito/repositories/downloader/downloader_repository.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../repositories/track/track_repository.dart';
-import '../../utils/logger.dart';
 import '../../utils/utils.dart';
 import '../player/download/audio_downloader_provider.dart';
 
@@ -28,53 +26,23 @@ Future<void> removeDownloadedTrack(
 }) async {
   final fileName = audioFileName(trackId, fileId, fileUrl);
 
-  AppLogger.d('DOWNLOAD', 'removeDownloadedTrack: checking file $fileName');
-  final isDownloaded = await ref
-      .read(downloaderRepositoryProvider)
-      .isFileDownloaded(fileName);
-
-  AppLogger.d('DOWNLOAD', 'removeDownloadedTrack: isDownloaded=$isDownloaded');
-  if (isDownloaded) {
-    await ref.read(audioDownloaderProvider.notifier).deleteTrackAudio(fileName);
-    AppLogger.d('DOWNLOAD', 'removeDownloadedTrack: audio file deleted');
-  }
-  await ref.read(deleteDownloadedTrackByIdProvider(fileId: fileId).future);
+  await ref
+      .read(audioDownloaderProvider.notifier)
+      .deleteTrackAudio(fileName, fileId);
 }
 
-/// Removes any persisted download entry referencing [fileId].
-@riverpod
-Future<void> deleteDownloadedTrackById(
-  Ref ref, {
-  required String fileId,
-}) async {
-  try {
-    final downloadedTrackList = await ref.read(downloadedTracksProvider.future);
-    if (!ref.mounted) return;
+bool _containsFile(Track track, String fileId) => track.voices.any(
+  (voice) => voice.audioFiles.any((file) => file.id == fileId),
+);
 
-    downloadedTrackList.removeWhere(
-      (track) => track.voices.any(
-        (voice) => voice.audioFiles.any((f) => f.id == fileId),
-      ),
-    );
-
-    await ref.read(
-      addTrackListInPreferenceProvider(tracks: downloadedTrackList).future,
-    );
-    if (!ref.mounted) return;
-
-    ref.invalidate(downloadedTracksProvider);
-  } catch (e) {
-    AppLogger.e('DOWNLOAD', 'Error in deleteDownloadedTrackById: $e');
-  }
-}
-
-@riverpod
-Future<void> addTrackListInPreference(
-  Ref ref, {
-  required List<Track> tracks,
-}) async {
-  await ref.read(trackRepositoryProvider).addTrackInPreference(tracks);
-}
+/// A file can survive an interrupted metadata write. Keep playback local
+/// while offering the download action to repair its missing row.
+bool downloadIsListed(List<Track>? tracks, PlaybackRequest request) =>
+    tracks?.any(
+      (track) =>
+          track.id == request.trackId && _containsFile(track, request.fileId),
+    ) ??
+    false;
 
 /// [url] without a `token` query parameter: the downloads list is kept in
 /// plain preferences, and a server key does not belong there. The address
@@ -98,9 +66,8 @@ String withoutAccessToken(String url) {
 /// Persists a single downloaded track distilled from a [PlaybackRequest]. The
 /// stored entry contains only the chosen voice + file so the Downloads list
 /// reflects exactly what was downloaded.
-@riverpod
 Future<void> addDownloadedTrack(
-  Ref ref, {
+  AudioDownloaderProvider owner, {
   required PlaybackRequest request,
 }) async {
   final track = Track(
@@ -128,14 +95,8 @@ Future<void> addDownloadedTrack(
     ],
   );
 
-  final downloadedTrackList = await ref.read(downloadedTracksProvider.future);
-  if (!ref.mounted) return;
-
-  downloadedTrackList.add(track);
-  await ref.read(
-    addTrackListInPreferenceProvider(tracks: downloadedTrackList).future,
-  );
-  if (!ref.mounted) return;
-
-  ref.invalidate(downloadedTracksProvider);
+  await owner.editDownloads((tracks) {
+    tracks.removeWhere((saved) => _containsFile(saved, request.fileId));
+    tracks.add(track);
+  });
 }

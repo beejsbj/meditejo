@@ -28,10 +28,18 @@ import 'package:path/path.dart' as p;
 /// copied into app storage.
 class LibSource
     implements ContentSource, SavableContentSource, ParentedContentSource {
-  LibSource({required this.db, required this.library});
+  LibSource({
+    required this.db,
+    required this.library,
+    this.onCourseAvailabilityChanged,
+  });
 
   final LibraryDatabase db;
   final LibraryStore library;
+
+  /// A deleted course, or a newly stored feed whose URL may have been
+  /// imported before. Either can change the answer to a cached pack lookup.
+  final void Function(String id)? onCourseAvailabilityChanged;
 
   final _removals = StreamController<List<String>>.broadcast();
 
@@ -60,9 +68,8 @@ class LibSource
     if (course == null) throw CatalogueEntryUnavailable('pack', id);
     var tracks = await db.tracksOfCourse(id);
     if (course.episodeOrder == 'newest') tracks = tracks.reversed.toList();
-    return _packSummary(
-      course,
-    ).copyWith(items: [for (final track in tracks) _item(track, course)]);
+    return _packSummary(course)
+        .copyWith(items: [for (final track in tracks) _item(track, course)]);
   }
 
   @override
@@ -321,6 +328,7 @@ class LibSource
         await library.remove(child);
       }
       paths.addAll(await db.deleteCourse(id));
+      onCourseAvailabilityChanged?.call(id);
       removed.addAll(children);
       deleted.add(id);
     } else if (isLibTrackId(id)) {
@@ -354,6 +362,7 @@ class LibSource
     required String courseId,
     required String feedUrl,
     required ParsedFeed feed,
+    bool explicitImport = false,
     String episodeOrder = 'oldest',
     String? etag,
     String? lastModified,
@@ -397,6 +406,13 @@ class LibSource
     await _renumber(courseId, {
       for (final e in feed.episodes) libEpisodeId(feedUrl, e.guid): e.ordinal,
     });
+    // A feed keeps its ID across deletion and reimport. Wait for all its
+    // sessions before clearing a cached "unavailable" result.
+    // A failed import can already have written the course row. The next
+    // explicit import must still publish once all episodes are present.
+    if (explicitImport || existing == null) {
+      onCourseAvailabilityChanged?.call(courseId);
+    }
     return added;
   }
 
@@ -492,40 +508,77 @@ class LibSource
     );
   }
 
-  /// Stores local files as one course; each [files] entry is already copied
-  /// into app storage.
-  Future<void> storeFileCourse({
-    required String courseId,
-    required String title,
+  /// Adds the staged files as one course or as separate singles. The files
+  /// already have their final paths, so the transaction only writes rows.
+  Future<String> storeFiles({
     required List<StoredFile> files,
-    DateTime? now,
+    required LibraryGroup detectedGroup,
+    required LibraryGroup group,
+    required DateTime now,
+    String? courseTitle,
+    String? singleTitle,
   }) async {
-    final stamp = now ?? DateTime.now();
-    await db.upsertCourse(
-      LibCoursesCompanion.insert(
-        id: courseId,
-        origin: 'files',
-        title: title,
-        autoRefresh: const Value(false),
-        createdAt: stamp,
-      ),
+    final courseId = courseTitle == null ? null : newLibCourseId();
+    final firstId = courseId ?? files.first.id;
+    await library.addImport(
+      group: group,
+      title: files.length == 1 ? singleTitle : null,
+      drafts: [
+        if (courseId != null)
+          LibraryDraft(
+            sourceId: courseId,
+            kind: LibraryKind.course,
+            title: courseTitle!,
+            group: detectedGroup,
+            subtitle: _entrySubtitle('', files.length),
+            itemCount: files.length,
+            durationMs: files.fold(0, (sum, file) => sum + file.durationMs),
+          )
+        else
+          for (final file in files)
+            LibraryDraft(
+              sourceId: file.id,
+              kind: LibraryKind.single,
+              title: file.title,
+              group: detectedGroup,
+              durationMs: file.durationMs,
+            ),
+      ],
+      storeContent: (db) async {
+        if (courseId != null) {
+          await db
+              .into(db.libCourses)
+              .insert(
+                LibCoursesCompanion.insert(
+                  id: courseId,
+                  origin: 'files',
+                  title: courseTitle!,
+                  autoRefresh: const Value(false),
+                  createdAt: now,
+                ),
+              );
+        }
+        for (var i = 0; i < files.length; i++) {
+          final file = files[i];
+          await db
+              .into(db.libTracks)
+              .insert(
+                LibTracksCompanion.insert(
+                  id: file.id,
+                  courseId: Value(courseId),
+                  title: file.title,
+                  audioUrl: file.path,
+                  isLocalFile: const Value(true),
+                  mimeType: Value(file.mimeType),
+                  durationMs: Value(file.durationMs),
+                  ordinal: Value(courseId == null ? 0 : i),
+                  createdAt: now,
+                ),
+              );
+        }
+      },
     );
-    for (var i = 0; i < files.length; i++) {
-      final file = files[i];
-      await db.upsertTrack(
-        LibTracksCompanion.insert(
-          id: file.id,
-          courseId: Value(courseId),
-          title: file.title,
-          audioUrl: file.path,
-          isLocalFile: const Value(true),
-          mimeType: Value(file.mimeType),
-          durationMs: Value(file.durationMs),
-          ordinal: Value(i),
-          createdAt: stamp,
-        ),
-      );
-    }
+    return firstId;
   }
 
   /// Sets how a feed course lists its episodes and whether it refreshes.

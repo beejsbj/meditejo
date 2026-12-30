@@ -555,6 +555,17 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     final isAudioLoading =
         !audioState.isCompleted &&
         (!_playbackStarted || audioState.isBuffering);
+    final l10n = AppLocalizations.of(context)!;
+    final countdown =
+        showCountdownCover(
+          countdownMs: _countdownMs,
+          countdownExpected: _countdownExpected,
+        )
+        ? countdownCoverSeconds(
+            countdownMs: _countdownMs,
+            configuredSeconds: _countdownSeconds,
+          )
+        : null;
 
     return PopScope<void>(
       onPopInvokedWithResult: (didPop, result) {
@@ -582,10 +593,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
                 : null,
             extraMs: _extraMs(currentlyPlayingTrack),
           ),
-          if (showCountdownCover(
-            countdownMs: _countdownMs,
-            countdownExpected: _countdownExpected,
-          ))
+          if (countdown != null)
             Positioned.fill(
               child: Material(
                 color: Theme.of(context).scaffoldBackgroundColor,
@@ -595,13 +603,16 @@ class _PlayerViewState extends ConsumerState<PlayerView>
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          '${countdownCoverSeconds(countdownMs: _countdownMs, configuredSeconds: _countdownSeconds)}',
+                          '$countdown',
+                          semanticsLabel: l10n.customizeSecondsSpoken(
+                            countdown,
+                          ),
                           style: Theme.of(context).textTheme.displayLarge,
                         ),
                         const SizedBox(height: 24),
                         TextButton(
                           onPressed: _skipCountdown,
-                          child: const Text('Skip countdown'),
+                          child: Text(l10n.playerSkipCountdown),
                         ),
                       ],
                     ),
@@ -617,7 +628,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Text('Next session'),
+                      Text(l10n.playerNextSession),
                       const SizedBox(height: 16),
                       TextButton(
                         onPressed: () {
@@ -625,7 +636,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
                           _stopAudio();
                           _openEndScreen();
                         },
-                        child: const Text('End session'),
+                        child: Text(l10n.timerEndSession),
                       ),
                     ],
                   ),

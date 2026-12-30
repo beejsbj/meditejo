@@ -52,7 +52,10 @@ void main() {
 
       expect(result.kind, LibraryKind.single);
       expect(result.entryId, libEpisodeId(feedUrl, 'ep-3'));
-      expect((await h.store.entry(result.entryId))!.title, contains('Third'));
+      final entry = (await h.store.entry(result.entryId))!;
+      expect(entry.title, contains('Third'));
+      expect(entry.coverUrl, 'https://example.org/art/ep3.jpg');
+      expect((await h.lib.track(result.entryId)).coverUrl, entry.coverUrl);
     });
 
     test('Single adds the episode that was picked', () async {
@@ -70,6 +73,8 @@ void main() {
       final entry = (await h.store.entry(result.entryId))!;
       expect(entry.kind, LibraryKind.single);
       expect(entry.title, 'Second sit: the breath');
+      expect(entry.coverUrl, 'https://example.org/art/evening.jpg');
+      expect((await h.lib.track(result.entryId)).coverUrl, entry.coverUrl);
       expect(await h.db.allCourses(), isEmpty);
       expect(await h.db.allTracks(), hasLength(1));
     });

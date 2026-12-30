@@ -664,6 +664,7 @@ class ImportService {
     ImportChoice choice,
   ) async {
     await lib.storeFeed(
+      explicitImport: true,
       courseId: preview.entryId,
       feedUrl: preview.feedUrl!,
       feed: preview.feed!,
@@ -689,7 +690,7 @@ class ImportService {
       orElse: () => feed.episodes.last,
     );
     // Alone, an episode has no course to take its credit from, so it carries
-    // the feed's author, page and licence itself.
+    // the feed's artwork, author, page and licence itself.
     final episode = ParsedEpisode(
       guid: picked.guid,
       title: picked.title,
@@ -700,7 +701,7 @@ class ImportService {
       lengthBytes: picked.lengthBytes,
       durationMs: picked.durationMs,
       publishedAt: picked.publishedAt,
-      imageUrl: picked.imageUrl,
+      imageUrl: picked.imageUrl.isNotEmpty ? picked.imageUrl : feed.imageUrl,
       pageUrl: picked.pageUrl.isNotEmpty ? picked.pageUrl : feed.siteUrl,
       author: picked.author.isNotEmpty ? picked.author : feed.author,
     );
@@ -731,28 +732,30 @@ class ImportService {
     return _finish(id, LibraryKind.single, choice, preview);
   }
 
-  /// Copies every file in, records them, and only then drops the temporary
-  /// originals. A failure part-way removes the copies not yet recorded and
-  /// leaves the originals, so the same preview can be added again.
+  /// Keep every staged path until the whole import commits. A failed copy
+  /// or transaction leaves all originals available to retry the preview.
   Future<ImportResult> _addFiles(
     ImportPreview preview,
     ImportChoice choice, {
     required bool asCourse,
   }) async {
+    final roots = await temporaryDirectories?.call() ?? const <String>[];
+    final temporary = {
+      for (final file in preview.files)
+        if (roots.any((root) => p.isWithin(root, file.path))) file.path,
+    };
     final copied = <String>[];
     final moved = <String, String>{};
+    final ImportResult result;
     try {
-      final result = await _storeFiles(
+      result = await _storeFiles(
         preview,
         choice,
         asCourse: asCourse,
+        temporary: temporary,
         copied: copied,
         moved: moved,
       );
-      for (final file in preview.files) {
-        await _discardTemporary(file.path);
-      }
-      return result;
     } catch (_) {
       for (final path in copied) {
         try {
@@ -769,12 +772,18 @@ class ImportService {
       }
       rethrow;
     }
+    // A cleanup failure after commit must never undo a successful import.
+    for (final path in temporary) {
+      await _discardTemporary(path);
+    }
+    return result;
   }
 
   Future<ImportResult> _storeFiles(
     ImportPreview preview,
     ImportChoice choice, {
     required bool asCourse,
+    required Set<String> temporary,
     required List<String> copied,
     required Map<String, String> moved,
   }) async {
@@ -786,6 +795,7 @@ class ImportService {
         file.path,
         id,
         mimeType: file.mimeType,
+        temporary: temporary.contains(file.path),
         moved: moved,
       );
       copied.add(path);
@@ -801,53 +811,24 @@ class ImportService {
         ),
       );
     }
-    final now = _clock();
+    String? courseTitle;
     if (asCourse) {
-      final courseId = newLibCourseId();
-      final title = (choice.title?.trim().isNotEmpty ?? false)
+      courseTitle = (choice.title?.trim().isNotEmpty ?? false)
           ? choice.title!.trim()
           : (preview.title.isNotEmpty ? preview.title : 'Imported audio');
-      await lib.storeFileCourse(
-        courseId: courseId,
-        title: title,
-        files: stored,
-        now: now,
-      );
-      copied.clear();
-      return _finish(
-        courseId,
-        LibraryKind.course,
-        ImportChoice(kind: choice.kind, group: choice.group),
-        preview,
-      );
     }
-    String? first;
-    for (final file in stored) {
-      await lib.storeSingle(
-        id: file.id,
-        title: file.title,
-        audioUrl: file.path,
-        isLocalFile: true,
-        mimeType: file.mimeType,
-        durationMs: file.durationMs,
-        now: now,
-      );
-      final single = await lib.draftFor(file.id, group: preview.group);
-      await library.add(single!);
-      copied.remove(file.path);
-      if (choice.group != preview.group) {
-        await library.setGroup(file.id, choice.group);
-      }
-      first ??= file.id;
-    }
-    // A single file keeps a title the user typed.
-    if (stored.length == 1) {
-      await _applyTitle(first!, choice, stored.first.title);
-    }
+    final firstId = await lib.storeFiles(
+      files: stored,
+      detectedGroup: preview.group,
+      group: choice.group,
+      courseTitle: courseTitle,
+      singleTitle: asCourse ? null : choice.title,
+      now: _clock(),
+    );
     return ImportResult(
-      entryId: first!,
-      kind: LibraryKind.single,
-      addedCount: stored.length,
+      entryId: firstId,
+      kind: asCourse ? LibraryKind.course : LibraryKind.single,
+      addedCount: asCourse ? 1 : stored.length,
     );
   }
 
@@ -859,6 +840,7 @@ class ImportService {
     String source,
     String id, {
     String? mimeType,
+    required bool temporary,
     required Map<String, String> moved,
   }) async {
     final directory = await storageDirectory();
@@ -869,8 +851,7 @@ class ImportService {
       extension = _extensionFor(mimeType) ?? '.audio';
     }
     final target = p.join(folder.path, '$id$extension');
-    final roots = await temporaryDirectories?.call() ?? const <String>[];
-    if (roots.any((root) => p.isWithin(root, source))) {
+    if (temporary) {
       try {
         await File(source).rename(target);
         moved[target] = source;
@@ -893,8 +874,6 @@ class ImportService {
   /// A picked or shared file is a cache copy that nothing else wants; a file
   /// the user pointed at by path is left alone.
   Future<void> _discardTemporary(String source) async {
-    final roots = await temporaryDirectories?.call() ?? const <String>[];
-    if (!roots.any((root) => p.isWithin(root, source))) return;
     try {
       // Already moved into storage.
       if (!await File(source).exists()) return;

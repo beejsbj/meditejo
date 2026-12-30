@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/models/cues/cue_settings.dart';
@@ -440,6 +442,117 @@ void main() {
       mixer().putPreset(kStarterPresets.first.copyWith(name: 'Mine now'));
       expect(sound().userPresets, isEmpty);
       expect(sound().presets.first.name, kStarterPresets.first.name);
+    });
+  });
+
+  group('renaming', () {
+    test('keeps saved slots, order, pins and an edited playing mix', () async {
+      const pins = ['starter-night', 'user-sit'];
+      await make({SoundscapeStore.pinnedPresetsKey: pins});
+      final original = Preset(
+        id: 'user-sit',
+        name: 'Morning sit',
+        slots: sit().slots,
+        extra: const {'futureSetting': true},
+      );
+      const other = Preset(
+        id: 'user-open',
+        name: 'Open sit',
+        slots: PresetSlots(length: PresetLength.openEnded()),
+      );
+      mixer()
+        ..putPreset(original)
+        ..putPreset(other);
+      await applyPreset(container, _timer, original);
+      await applyPreset(container, _sounds, original);
+      await settle();
+      mixer().toggleSound('cafe');
+      await settle();
+      final before = sound();
+      expect(before.playing, isTrue);
+      expect(before.mix.contains('cafe'), isTrue);
+      expect(loaded(_sounds)!.edited, isTrue);
+      final loadedIds = container.read(loadedPresetsProvider);
+      expect(container.read(pinnedPresetsProvider).last, original);
+
+      mixer().renamePreset(original.id, '  Evening sit  ');
+
+      final renamed = original.copyWith(name: 'Evening sit');
+      expect(sound().userPresets, [renamed, other]);
+      expect(sound().mix, same(before.mix));
+      expect(sound().playing, isTrue);
+      expect(sound().owner, before.owner);
+      expect(sound().sessionDefaults, same(before.sessionDefaults));
+      expect(container.read(loadedPresetsProvider), loadedIds);
+      expect(loaded(_sounds)!.preset, renamed);
+      expect(loaded(_sounds)!.edited, isTrue);
+      expect(loaded(_timer)!.preset, renamed);
+      expect(container.read(pinnedPresetIdsProvider), pins);
+      expect(container.read(pinnedPresetsProvider).last, renamed);
+
+      await prefs.reload();
+      final store = SoundscapeStore(prefs);
+      expect(store.readPresets().map((p) => p.toJson()), [
+        renamed.toJson(),
+        other.toJson(),
+      ]);
+      expect(store.readPinnedPresets(), pins);
+      expect(store.readLoadedPresets(), loadedIds);
+    });
+
+    test('rename keeps a concurrent bell rewrite and nested fields', () async {
+      await make();
+      final target = sit();
+      const other = Preset(
+        id: 'user-other',
+        name: 'Other',
+        slots: PresetSlots(length: PresetLength.openEnded()),
+      );
+      mixer()
+        ..putPreset(target)
+        ..putPreset(other);
+      // The preference cache has advanced ahead of the mixer listener.
+      final current = [
+        {
+          ...target.toJson(),
+          'bells': {'startSound': _gong},
+        },
+        {
+          ...other.toJson(),
+          'length': {'openEnded': true, 'futureMode': 42},
+        },
+      ];
+      const key = SoundscapeStore.presetsKey;
+      await prefs.setString(key, jsonEncode(current));
+      expect(
+        sound().userPresets.first.slots.bells!.asSettings.startSound,
+        _bowl,
+      );
+      mixer().renamePreset(target.id, 'Evening');
+      expect(
+        sound().userPresets.first.slots.bells!.asSettings.startSound,
+        _gong,
+      );
+      await prefs.reload();
+      expect(jsonDecode(prefs.getString(key)!), [
+        {...current.first, 'name': 'Evening'},
+        current.last,
+      ]);
+    });
+
+    test('ignores blank names, built-ins and a deleted preset', () async {
+      await make();
+      mixer().putPreset(sit());
+      final before = sound();
+      mixer()
+        ..renamePreset('user-sit', '  ')
+        ..renamePreset(kStarterPresets.first.id, 'Mine');
+      expect(sound(), same(before));
+
+      deletePreset(container, 'user-sit');
+      mixer().renamePreset('user-sit', 'Gone');
+      expect(sound().userPresets, isEmpty);
+      expect(SoundscapeStore(prefs).readPresets(), isEmpty);
     });
   });
 

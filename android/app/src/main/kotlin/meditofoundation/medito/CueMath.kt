@@ -61,6 +61,15 @@ internal data class CueConfig(
     val hasHalfway: Boolean get() = intervalHalfway && fillsInterval
     val hasPulse: Boolean get() = pulseSound != null
 
+    /** A live edit may keep the pack selected with Every set to Off. */
+    fun keepsPendingVoice(previous: CueConfig?): Boolean =
+        hasSpoken && previous != null && previous.hasSpoken &&
+            spokenLines.toSet() == previous.spokenLines.toSet() &&
+            ((hasHalfway && previous.hasHalfway) ||
+                (hasInterval && previous.hasInterval && intervalMinutes == previous.intervalMinutes &&
+                    randomWindowMinutes == previous.randomWindowMinutes && randomSeed == previous.randomSeed))
+
+
     companion object {
         /** Silence after the recording plus rest in its pauses, 60 minutes each. */
         const val MAX_EXTEND_MINUTES = 120
@@ -245,9 +254,26 @@ internal object CueMath {
     fun spokenAt(intervalMs: Double, bellRang: Boolean): Double =
         intervalMs + if (bellRang) SPOKEN_LEAD_MS else 0.0
 
-    /** Whether a line due at [atMs] may start: not in the session's last minute. An unknown end allows it. */
-    fun spokenAllowed(atMs: Double, endMs: Double?): Boolean =
-        endMs == null || atMs <= endMs - SPOKEN_QUIET_END_MS
+    /** Without a bell there is no new lead time from a delayed Halfway tick. */
+    fun halfwayVoiceBase(now: Double, end: Double?, rang: Boolean): Double =
+        if (rang) now else halfwayMs(end) ?: now
+
+    /** A pending Voice wake is relative to the live playhead, even when
+     * an earlier beat, hold or bell was armed on the tick-entry clock. */
+    fun nextCueWait(next: Double, tick: Double, voice: Double, now: Double): Double =
+        minOf(next - tick, voice - now)
+
+    /** Never sleep through the final eligible instant of a loading line. */
+    fun nextSpokenPoll(due: Double, now: Double, end: Double?): Double {
+        val cutoff = end?.minus(SPOKEN_QUIET_END_MS) ?: Double.MAX_VALUE
+        val deadline = minOf(due + SPOKEN_LATE_TOLERANCE_MS, cutoff)
+        return if (now < deadline) minOf(now + 100.0, deadline) else Double.MAX_VALUE
+    }
+
+    /** A late tick may still start a line if the full quiet minute remains at playback time. */
+    fun spokenAllowed(dueMs: Double, sessionMs: Double, endMs: Double?): Boolean =
+        sessionMs - dueMs in 0.0..SPOKEN_LATE_TOLERANCE_MS &&
+            (endMs == null || sessionMs <= endMs - SPOKEN_QUIET_END_MS)
 
     /**
      * Index of the next line to speak: the first at or after [from] in [lines]
@@ -522,4 +548,15 @@ internal object ListeningReceipts {
         val excess = known.entries.sortedByDescending { it.value }.drop(maxCount).map { it.key }
         return old + excess
     }
+}
+
+/** At most one more interval for a still decoding Voice clip, even if
+ * SoundPool never calls back. A failed or missing clip yields immediately. */
+internal class SpokenRetry {
+    // Configure can reshuffle the pack between intervals.
+    private val retried = HashSet<String>()
+
+    fun waitFor(line: String, loading: Boolean) = loading && retried.add(line)
+
+    fun clear() = retried.clear()
 }

@@ -1,0 +1,443 @@
+import 'dart:io';
+
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:medito/services/library/library_database.dart';
+import 'package:medito/services/library/library_models.dart';
+import 'package:medito/services/library/library_store.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import '../../helpers/dharma_seed_fake_api.dart';
+
+const _one = 'yt-playlist-one';
+const _two = 'yt-playlist-two';
+const _a = 'yt-video-a';
+const _b = 'yt-video-b';
+const _repeat = (courseId: _one, trackId: _a, ordinal: 1);
+
+LibraryDraft _course(String id) =>
+    LibraryDraft(sourceId: id, kind: LibraryKind.course, title: id);
+
+void main() {
+  setUpAll(useSystemSqlite);
+
+  test('only the first copy reads the shared check, in source order', () {
+    final rows = playlistOccurrences(_one, [_a, _b, _a]);
+    final checked = {_a, _b};
+    expect(rows.last, _repeat);
+    expect(rows.map((row) => row.isChecked(checked, {})), [true, true, false]);
+    expect(rows.last.isChecked({}, {_repeat}), isTrue);
+    expect(rows.first.isChecked({}, {_repeat}), isFalse);
+    expect(
+      playlistOccurrences(_two, [_a, _a]).last.isChecked(checked, {_repeat}),
+      isFalse,
+    );
+    expect(playlistOccurrences(_one, ['yt-video-c', _a, _b, _a]).skip(1), rows);
+  });
+
+  group('playlist storage', () {
+    late LibraryDatabase db;
+    late LibraryStore store;
+
+    setUp(() async {
+      db = LibraryDatabase(NativeDatabase.memory());
+      store = LibraryStore(db);
+      await store.add(_course(_one));
+      await store.add(_course(_two));
+    });
+    tearDown(() async {
+      store.dispose();
+      await db.close();
+    });
+
+    test(
+      'a delayed playlist origin cannot displace a newer saved course',
+      () async {
+        const other = (courseId: _two, trackId: _a, ordinal: 1);
+        await store.remove(_one);
+        await store.noteSessionOccurrence(other);
+        await store.noteSessionOccurrence(_repeat);
+        await store.add(_course(_one));
+        expect(await store.sessionOccurrence(_a), other);
+      },
+    );
+
+    test(
+      'Undo restores the exact entry, contexts and checks in one revision',
+      () async {
+        await store.setTitle(_one, 'My series');
+        await store.setGroup(_one, LibraryGroup.talks);
+        await store.touchPlayed([_one]);
+        await store.noteSessionOccurrence(_repeat);
+        await store.noteSessionOrigin(_b, _one);
+        await db.setOccurrenceCompleted(_repeat, completed: true);
+        final entry = await db.entryById(_one);
+        final origin = await db.sessionContextOf(_a);
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        expect(await store.contains(_one), isFalse);
+        expect(await store.sessionContext(_a), isNull);
+        expect(await store.sessionContext(_b), isNull);
+        expect(await db.completedOccurrences(_one), isEmpty);
+        final revision = store.revision.value;
+        await undo();
+        expect(store.revision.value, revision + 1);
+        expect(await db.entryById(_one), entry);
+        expect(await db.sessionContextOf(_a), origin);
+        expect(await store.sessionOccurrence(_b), (
+          courseId: _one,
+          trackId: _b,
+          ordinal: 0,
+        ));
+        expect(await db.completedOccurrences(_one), {_repeat});
+        await store.remove(_one);
+        await undo();
+        expect(await store.contains(_one), isFalse);
+      },
+    );
+
+    test(
+      'a late first occurrence cannot replace a newer origin before Undo',
+      () async {
+        await store.noteSessionOccurrence(_repeat);
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        await store.noteSessionOrigin(_a, _two);
+        await store.noteSessionOrigin(_a, _one);
+        expect(await store.sessionContext(_a), _two);
+        await undo();
+        expect(await store.sessionContext(_a), _two);
+      },
+    );
+
+    test(
+      'a fresh tap on an unsaved playlist forgets the previous course',
+      () async {
+        await store.noteSessionOccurrence(_repeat);
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        await store.noteSessionContext(_a, 'my-course-personal');
+        await store.startPlaylistOccurrence((
+          courseId: _one,
+          trackId: _a,
+          ordinal: 0,
+        ));
+        expect(await store.sessionContext(_a), isNull);
+        await undo();
+        expect(await store.sessionContext(_a), isNull);
+        await store.startPlaylistOccurrence(_repeat);
+        expect(await store.sessionOccurrence(_a), _repeat);
+      },
+    );
+
+    test('a rolled-back re-add does not consume an older Undo', () async {
+      await db.setOccurrenceCompleted(_repeat, completed: true);
+      final undo = (await store.removePlaylistWithUndo(_one))!;
+      await expectLater(
+        db.transaction(() async {
+          await db.insertEntry(
+            LibraryEntriesCompanion.insert(
+              sourceId: _one,
+              kind: 'course',
+              title: 'Replacement',
+              addedAt: DateTime.now(),
+            ),
+          );
+          throw StateError('rollback');
+        }),
+        throwsStateError,
+      );
+      expect(await store.contains(_one), isFalse);
+      await undo();
+      expect(await db.completedOccurrences(_one), {_repeat});
+      expect((await store.entry(_one))!.displayTitle, _one);
+    });
+
+    test('Undo respects both a new origin and a direct start', () async {
+      await store.noteSessionOccurrence(_repeat);
+      await store.noteSessionOrigin(_b, _one);
+      final undo = (await store.removePlaylistWithUndo(_one))!;
+      await store.noteSessionOrigin(_a, _two);
+      await store.noteSessionOrigin(_b, null);
+      await undo();
+      expect(await store.sessionContext(_a), _two);
+      expect(await store.sessionContext(_b), isNull);
+    });
+
+    test(
+      'Undo preserves the title, group and progress of a later re-add',
+      () async {
+        await store.setTitle(_one, 'Old name');
+        await store.setGroup(_one, LibraryGroup.talks);
+        await store.noteSessionOccurrence(_repeat);
+        await db.setOccurrenceCompleted(_repeat, completed: true);
+        final undo = (await store.removePlaylistWithUndo(_one))!;
+        await store.add(_course(_one));
+        await store.setTitle(_one, 'New name');
+        final revision = store.revision.value;
+        await undo();
+        expect(store.revision.value, revision);
+        expect((await store.entry(_one))!.displayTitle, 'New name');
+        expect((await store.entry(_one))!.groupOverride, isNull);
+        expect(await store.sessionOccurrence(_a), isNull);
+        expect(await db.completedOccurrences(_one), isEmpty);
+      },
+    );
+
+    test('an older Undo cannot reverse a second removal', () async {
+      final undo = (await store.removePlaylistWithUndo(_one))!;
+      await store.add(_course(_one));
+      await store.remove(_one);
+      await undo();
+      expect(await store.contains(_one), isFalse);
+    });
+
+    test('failed Undo restores nothing and can be retried', () async {
+      await store.noteSessionOccurrence(_repeat);
+      await db.setOccurrenceCompleted(_repeat, completed: true);
+      final undo = (await store.removePlaylistWithUndo(_one))!;
+      final revision = store.revision.value;
+      await db.customStatement('''
+        CREATE TRIGGER block_origin BEFORE INSERT ON session_contexts
+        BEGIN SELECT RAISE(ABORT, 'blocked'); END
+      ''');
+      await expectLater(undo(), throwsA(isA<SqliteException>()));
+      expect(store.revision.value, revision);
+      expect(await store.contains(_one), isFalse);
+      expect(await store.sessionContext(_a), isNull);
+      expect(await db.completedOccurrences(_one), isEmpty);
+      await db.customStatement('DROP TRIGGER block_origin');
+      await undo();
+      expect(await store.sessionOccurrence(_a), _repeat);
+      expect(await db.completedOccurrences(_one), {_repeat});
+    });
+
+    test(
+      'SQLite defaults a missing context ordinal to zero and rejects invalid values',
+      () async {
+        await db.customStatement(
+          'INSERT INTO session_contexts (track_id, course_id, updated_at) VALUES (?, ?, 0)',
+          [_a, _one],
+        );
+        expect((await db.sessionContextOf(_a))!.ordinal, 0);
+        for (final ordinal in [null, -1]) {
+          await expectLater(
+            db.customStatement('UPDATE session_contexts SET ordinal = ?', [
+              ordinal,
+            ]),
+            throwsA(isA<SqliteException>()),
+          );
+        }
+      },
+    );
+
+    test(
+      'a later open resets the ordinal, and a direct start clears it',
+      () async {
+        await store.noteSessionOccurrence(_repeat);
+        expect(await store.sessionContext(_a), _one);
+        expect(await store.sessionOccurrence(_a), _repeat);
+        await store.noteSessionOrigin(_a, _one);
+        expect((await store.sessionOccurrence(_a))!.ordinal, 0);
+        await store.noteSessionOccurrence((
+          courseId: _two,
+          trackId: _a,
+          ordinal: 2,
+        ));
+        await store.noteSessionContext(_a, _one);
+        expect((await store.sessionOccurrence(_a))!.ordinal, 0);
+        await store.noteSessionOrigin(_a, null);
+        expect(await store.sessionOccurrence(_a), isNull);
+      },
+    );
+
+    test(
+      'repeats are isolated by course, track and ordinal, including undo',
+      () async {
+        const third = (courseId: _one, trackId: _a, ordinal: 2);
+        const otherVideo = (courseId: _one, trackId: _b, ordinal: 1);
+        const otherCourse = (courseId: _two, trackId: _a, ordinal: 1);
+        for (final key in [_repeat, _repeat, third, otherVideo, otherCourse]) {
+          await db.setOccurrenceCompleted(key, completed: true);
+        }
+        expect(await db.completedOccurrences(_one), {
+          _repeat,
+          third,
+          otherVideo,
+        });
+        await db.setOccurrenceCompleted(_repeat, completed: false);
+        expect(await db.completedOccurrences(_one), {third, otherVideo});
+        expect(await db.completedOccurrences(_two), {otherCourse});
+      },
+    );
+
+    test(
+      'neither the API nor SQLite accepts a first or negative ordinal',
+      () async {
+        for (final ordinal in [0, -1]) {
+          await expectLater(
+            db.setOccurrenceCompleted((
+              courseId: _one,
+              trackId: _a,
+              ordinal: ordinal,
+            ), completed: true),
+            throwsArgumentError,
+          );
+          await expectLater(
+            db.customStatement(
+              'INSERT INTO occurrence_completions (course_id, track_id, ordinal) VALUES (?, ?, ?)',
+              [_one, _a, ordinal],
+            ),
+            throwsA(isA<SqliteException>()),
+          );
+        }
+        expect(await db.completedOccurrences(_one), isEmpty);
+      },
+    );
+
+    test(
+      'removing a saved playlist clears just its progress and origins',
+      () async {
+        const other = (courseId: _two, trackId: _a, ordinal: 1);
+        await store.add(
+          const LibraryDraft(
+            sourceId: _a,
+            kind: LibraryKind.single,
+            title: 'Video A',
+          ),
+        );
+        await db.setOccurrenceCompleted(_repeat, completed: true);
+        await db.setOccurrenceCompleted(other, completed: true);
+        await store.noteSessionOccurrence(_repeat);
+        await store.noteSessionOrigin(_b, _two);
+        await store.savePosition(_a, 90000, 600000);
+        await store.remove(_a);
+        expect(await db.completedOccurrences(_one), {_repeat});
+        expect(await store.sessionOccurrence(_a), _repeat);
+        await store.remove(_one);
+        expect(await store.sessionOccurrence(_a), isNull);
+        expect(await store.sessionContext(_b), _two);
+        expect((await store.resumePoint(_a))!.positionMs, 90000);
+        expect(await db.completedOccurrences(_one), isEmpty);
+        expect(await db.completedOccurrences(_two), {other});
+        await db.setOccurrenceCompleted(_repeat, completed: true);
+        await store.add(_course(_one));
+        expect(await db.completedOccurrences(_one), isEmpty);
+      },
+    );
+
+    test(
+      'failed cleanup rolls back removal, checks and origin together',
+      () async {
+        await db.setOccurrenceCompleted(_repeat, completed: true);
+        await store.noteSessionOccurrence(_repeat);
+        final revision = store.revision.value;
+        await db.customStatement('''
+        CREATE TRIGGER block_cleanup BEFORE DELETE ON session_contexts
+        BEGIN SELECT RAISE(ABORT, 'blocked'); END
+      ''');
+        await expectLater(store.remove(_one), throwsA(isA<SqliteException>()));
+        expect(store.revision.value, revision);
+        expect(await store.contains(_one), isTrue);
+        expect(await db.completedOccurrences(_one), {_repeat});
+        expect(await store.sessionOccurrence(_a), _repeat);
+      },
+    );
+  });
+
+  group('schema 6 upgrade', () {
+    late File file;
+    setUp(() async {
+      final dir = Directory.systemTemp.createTempSync('playlist_upgrade');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      file = File('${dir.path}/library.sqlite');
+      final db = LibraryDatabase(NativeDatabase(file));
+      final store = LibraryStore(db);
+      await store.add(_course(_one));
+      await store.savePosition(_a, 90000, 600000);
+      await store.noteSessionOrigin(_a, _one);
+      store.dispose();
+      await db.close();
+      final old = sqlite3.open(file.path);
+      old.execute('DROP TABLE occurrence_completions');
+      old.execute('ALTER TABLE session_contexts DROP COLUMN ordinal');
+      old.execute('PRAGMA user_version = 6');
+      old.dispose();
+    });
+
+    for (final staleVersion in [1, 3]) {
+      test(
+        'retry after migration committed with the old v$staleVersion stamp',
+        () async {
+          final first = LibraryDatabase(NativeDatabase(file));
+          await first.saveSessionOccurrence(_repeat);
+          await first.setOccurrenceCompleted(_repeat, completed: true);
+          await first.close();
+
+          // An interruption between onUpgrade committing and Drift's stamp.
+          final old = sqlite3.open(file.path);
+          old.userVersion = staleVersion;
+          old.dispose();
+          final db = LibraryDatabase(NativeDatabase(file));
+          addTearDown(db.close);
+          expect((await db.sessionContextOf(_a))!.ordinal, 1);
+          expect(await db.completedOccurrences(_one), {_repeat});
+          expect((await db.entryById(_one))!.title, _one);
+          final version = await db
+              .customSelect('PRAGMA user_version')
+              .getSingle();
+          expect(version.read<int>('user_version'), 7);
+        },
+      );
+    }
+
+    test(
+      'existing saves, positions and origins survive and use ordinal zero',
+      () async {
+        final db = LibraryDatabase(NativeDatabase(file));
+        final store = LibraryStore(db);
+        addTearDown(() async {
+          store.dispose();
+          await db.close();
+        });
+        expect(await store.contains(_one), isTrue);
+        expect((await store.resumePoint(_a))!.positionMs, 90000);
+        expect(await store.sessionOccurrence(_a), (
+          courseId: _one,
+          trackId: _a,
+          ordinal: 0,
+        ));
+        expect(await db.completedOccurrences(_one), isEmpty);
+        await db.setOccurrenceCompleted(_repeat, completed: true);
+        expect(await db.completedOccurrences(_one), {_repeat});
+      },
+    );
+
+    test(
+      'failed table creation rolls back the added context column and retries',
+      () async {
+        final old = sqlite3.open(file.path);
+        old.execute(
+          'CREATE INDEX occurrence_completions ON session_contexts(track_id)',
+        );
+        old.dispose();
+        final broken = LibraryDatabase(NativeDatabase(file));
+        await expectLater(broken.allEntries(), throwsA(isA<SqliteException>()));
+        await broken.close();
+
+        final check = sqlite3.open(file.path);
+        expect(check.userVersion, 6);
+        expect(
+          check.select(
+            "SELECT * FROM pragma_table_info('session_contexts') WHERE name = 'ordinal'",
+          ),
+          isEmpty,
+        );
+        check.execute('DROP INDEX occurrence_completions');
+        check.dispose();
+        final db = LibraryDatabase(NativeDatabase(file));
+        addTearDown(db.close);
+        expect((await db.sessionContextOf(_a))!.ordinal, 0);
+        expect(await db.completedOccurrences(_one), isEmpty);
+      },
+    );
+  });
+}

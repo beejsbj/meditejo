@@ -17,6 +17,7 @@ class StatsPreferencesStore extends InMemorySharedPreferencesStore {
   onWrite;
   Future<bool> Function(String key, Future<bool> Function() persist)? onRemove;
   bool failReads = false;
+  Future<void> Function()? afterRead;
 
   static StatsPreferencesStore install(Map<String, Object> values) {
     SharedPreferences.setMockInitialValues({});
@@ -44,6 +45,10 @@ class StatsPreferencesStore extends InMemorySharedPreferencesStore {
   @override
   Future<Map<String, Object>> getAll() {
     if (failReads) throw StateError('Platform read failed');
-    return super.getAll();
+    return super.getAll().then((values) async {
+      final snapshot = Map.of(values);
+      await afterRead?.call();
+      return snapshot;
+    });
   }
 }

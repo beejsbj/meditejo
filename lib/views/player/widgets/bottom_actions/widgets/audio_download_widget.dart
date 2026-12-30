@@ -50,7 +50,8 @@ class AudioDownloadWidget extends ConsumerWidget {
   ) {
     var isDownloaded =
         downloadAudioState.audioDownloadState[downloadFileKey] ==
-        AudioDownloadState.downloaded;
+            AudioDownloadState.downloaded &&
+        downloadIsListed(ref.watch(downloadedTracksProvider).value, request);
     var isDownloading =
         downloadAudioState.audioDownloadState[downloadFileKey] ==
         AudioDownloadState.downloading;
@@ -172,7 +173,7 @@ class AudioDownloadWidget extends ConsumerWidget {
         context,
         e is YoutubeUnavailableError
             ? youtubeErrorMessage(AppLocalizations.of(context)!, e)
-            : e.toString(),
+            : AppLocalizations.of(context)!.errorUnknownMessage,
         backgroundColor: Colors.red,
       );
     }
@@ -210,15 +211,15 @@ class AudioDownloadWidget extends ConsumerWidget {
             .read(audioDownloaderProvider.notifier)
             .deleteTrackAudio(
               audioFileName(request.trackId, request.fileId, request.remoteUrl),
+              request.fileId,
             );
-        ref.read(deleteDownloadedTrackByIdProvider(fileId: request.fileId));
       } catch (e) {
         if (!context.mounted) return;
         showSnackBar(
           context,
           e is YoutubeUnavailableError
               ? youtubeErrorMessage(AppLocalizations.of(context)!, e)
-              : e.toString(),
+              : AppLocalizations.of(context)!.errorUnknownMessage,
           backgroundColor: Colors.red,
         );
       }

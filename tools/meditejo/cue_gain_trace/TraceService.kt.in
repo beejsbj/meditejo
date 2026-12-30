@@ -1,0 +1,40 @@
+package meditofoundation.medito
+
+import android.content.Context
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.util.Log
+import androidx.media3.common.C
+import androidx.media3.common.Player
+
+// Only the session engine and selected service methods run on the JVM.
+// No platform mixer, automatic focus callbacks, or device volume exist here.
+internal class TraceService : Context(), CueEngine.Host {
+    private val TAG = "TraceService"
+    private var hasAudioFocus = false
+    private val backgroundSoundUri: String? = "test"
+    private val backgroundMusicVolume = 0.5f
+    lateinit var primaryPlayer: Player
+    lateinit var backgroundMusicPlayer: Player
+    lateinit var cues: CueEngine
+
+    fun start(config: CueConfig) {
+        primaryPlayer = Player(1f)
+        backgroundMusicPlayer = Player(backgroundMusicVolume)
+        cues = CueEngine(this, primaryPlayer, this)
+        cues.configure(config)
+        cues.prepareSession()
+        check(requestAudioFocus())
+        cues.onIsPlayingChanged(true)
+    }
+
+    fun updateBackground() =
+        applyBackgroundSoundVolume(primaryPlayer.duration, primaryPlayer.currentPosition)
+
+    override fun startNarration() = error("Unexpected start")
+    override fun holdNarration() = error("Unexpected hold")
+    override fun resumeNarration() = error("Unexpected resume")
+    override fun onSessionEnded(extensionFinished: Boolean, tailMs: Long) = error("Unexpected end")
+
+    // Service methods
+}

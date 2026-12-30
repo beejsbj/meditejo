@@ -95,12 +95,15 @@ internal class CueEngine(
 
     // Voice (#153): when the line after the last interval is due (session
     // time), where the next line is looked for, what this sit has already
-    // said (so nothing repeats, even after a reshuffle), and the last line
+    // played or exhausted (even after a reshuffle), and the last line
     // said, to free once the next is.
+    private var spokenDueMs = Double.MAX_VALUE
     private var spokenAtMs = Double.MAX_VALUE
     private var spokenCursor = 0
-    private val spokenPlayed = HashSet<String>()
+    private val spokenConsumed = HashSet<String>()
     private var spokenLast: String? = null
+    private var decodingLine: String? = null
+    private val spokenRetry = SpokenRetry()
 
     private var interludeReady: Runnable? = null
 
@@ -137,11 +140,14 @@ internal class CueEngine(
         if ((phase == Phase.HOLD || phase == Phase.EXTENSION) && timeline.silenceRunning) {
             acquireWake(timeline.silenceRemainingMs() + WAKE_SLACK_MS)
         }
+        if (spokenAtMs != Double.MAX_VALUE && !cfg.keepsPendingVoice(config)) {
+            spokenAtMs = Double.MAX_VALUE
+        }
         config = cfg
         val sounds = bank ?: CueSoundBank(context).also { bank = it }
         listOf(cfg.startSound, cfg.endSound, cfg.intervalSound, cfg.pulseSound).forEach { sounds.preload(it) }
         // A new list (another pack, or this one reshuffled) is read from its
-        // start; what was already said this sit is skipped. Before a session
+        // start. Played or exhausted clips are skipped. Before a session
         // nothing has been said yet.
         if (!live) resetSpoken()
         spokenCursor = 0
@@ -584,7 +590,9 @@ internal class CueEngine(
         }
         lastPositionMs = position
         lastRealMs = now
-        fireDue(remainingEndMs(speed))
+        // Remaining time and sessionMs must use the very same sample.
+        // A second position here double-counts movement before Voice dispatch.
+        fireDue(remainingEndMs(speed, position))
         if (extendsTimeline && timeline.holdDue(position)) {
             beginHold()
             return
@@ -659,14 +667,17 @@ internal class CueEngine(
     }
 
     /** Session time at which the session ends, or null when it has no known end. */
-    private fun remainingEndMs(speed: Double): Double? {
+    private fun remainingEndMs(
+        speed: Double,
+        position: Long = primary.currentPosition,
+    ): Double? {
         val cfg = config ?: return null
         val duration = primary.duration.takeIf { it > 0 } ?: cfg.durationMs
         val items = primary.mediaItemCount
         val after = if (items > 0) items - 1 - primary.currentMediaItemIndex else 0
         val endless = primary.repeatMode == Player.REPEAT_MODE_ONE
         val remaining = CueMath.remainingSessionMs(
-            primary.currentPosition, duration, speed, after.coerceAtLeast(0), endless, extensionLeftMs(),
+            position, duration, speed, after.coerceAtLeast(0), endless, extensionLeftMs(),
         ) ?: return null
         return sessionMs + remaining
     }
@@ -734,13 +745,16 @@ internal class CueEngine(
         }
         if (halfway.fire(sessionMs, endMs)) {
             val rang = bank?.play(cfg.intervalSound, cfg.bellVolume) == true
-            queueSpoken(cfg, sessionMs, rang)
+            queueSpoken(cfg, CueMath.halfwayVoiceBase(sessionMs, endMs, rang), rang)
         }
         halfwayAtMs = halfway.nextCheckMs(sessionMs, endMs)
-        if (sessionMs >= spokenAtMs) {
-            val due = spokenAtMs
+        // A pulse can take us to the pending decoder poll in this tick.
+        // Do not force a further Handler wake past its last eligible instant.
+        val voiceNow = voiceClock()
+        if (voiceNow >= spokenAtMs) {
+            val due = spokenDueMs
             spokenAtMs = Double.MAX_VALUE
-            if (sessionMs - due <= CueMath.SPOKEN_LATE_TOLERANCE_MS && CueMath.spokenAllowed(due, endMs)) speakNext(cfg)
+            if (cfg.hasSpoken && CueMath.spokenAllowed(due, voiceNow, endMs)) speakNext(cfg, due)
         }
     }
 
@@ -748,43 +762,81 @@ internal class CueEngine(
 
     /** An interval came at [atMs]: its line follows, after the bell when it rang. */
     private fun queueSpoken(cfg: CueConfig, atMs: Double, bellRang: Boolean) {
-        if (cfg.hasSpoken) spokenAtMs = CueMath.spokenAt(atMs, bellRang)
+        if (!cfg.hasSpoken) return
+        decodingLine = null
+        spokenDueMs = CueMath.spokenAt(atMs, bellRang)
+        spokenAtMs = spokenDueMs
     }
 
     /** Says the next line not yet said this sit, if any is left. */
-    private fun speakNext(cfg: CueConfig) {
-        val i = CueMath.nextSpoken(cfg.spokenLines, spokenPlayed, spokenCursor)
+    private fun speakNext(cfg: CueConfig, due: Double) {
+        // A volume edit reshuffles the same pack. Keep the path already
+        // decoding for this interval, then resume from the reshuffled start.
+        val i = decodingLine?.let { cfg.spokenLines.indexOf(it) }
+            ?: CueMath.nextSpoken(cfg.spokenLines, spokenConsumed, spokenCursor)
         if (i < 0) return
         val line = cfg.spokenLines[i]
-        spokenPlayed.add(line)
-        spokenCursor = i + 1
         val sounds = bank ?: return
         sounds.preload(line) // already loaded, unless the list changed since
-        sounds.play(line, cfg.spokenVolume)
+        // Bell, pulse and preload can cross the boundary during this tick.
+        // Read the live clock without advancing the next tick's baseline.
+        if (phase != Phase.PLAYING || !primary.isPlaying) return
+        val speed = primary.playbackParameters.speed.toDouble()
+        // Duration, queue and repeat reads can consume the last millisecond.
+        // Compute the end at the tick baseline and sample position last.
+        val end = remainingEndMs(speed, lastPositionMs)
+        val now = CueMath.advance(sessionMs, lastPositionMs, primary.currentPosition, speed)
+        if (!CueMath.spokenAllowed(due, now, end)) return
+        val started = sounds.play(line, cfg.spokenVolume, allowDeferred = false)
+        val loading = !started && sounds.isLoading(line)
+        // The next bell may fail or be switched off. Never reserve its
+        // slot for a clip that has already spent its retry.
+        if ((loading && decodingLine != null) || spokenRetry.waitFor(line, loading)) {
+            // Poll on the session clock, never from a decoder callback.
+            // Charge the retry budget once per interval, not once per poll.
+            decodingLine = line
+            spokenAtMs = CueMath.nextSpokenPoll(due, now, end)
+            return
+        }
+        // An unreadable clip must not hold up the rest of a pack.
+        spokenConsumed.add(line)
+        spokenCursor = if (decodingLine == null) i + 1 else 0
+        decodingLine = null
         // The line before finished long ago (intervals are a minute or more).
         spokenLast?.let { sounds.unload(it) }
-        spokenLast = line
+        spokenLast = if (started) line else null
+        if (!started) sounds.unload(line)
         preloadNextSpoken(cfg)
     }
 
     /** Decodes the next line ahead of its interval, so it starts on time. */
     private fun preloadNextSpoken(cfg: CueConfig) {
         if (!cfg.hasSpoken) return
-        val i = CueMath.nextSpoken(cfg.spokenLines, spokenPlayed, spokenCursor)
+        val i = CueMath.nextSpoken(cfg.spokenLines, spokenConsumed, spokenCursor)
         if (i >= 0) bank?.preload(cfg.spokenLines[i])
     }
 
     private fun resetSpoken() {
+        decodingLine = null
         spokenAtMs = Double.MAX_VALUE
         spokenCursor = 0
-        spokenPlayed.clear()
+        spokenConsumed.clear()
         spokenLast = null
+        spokenRetry.clear()
+    }
+
+    private fun voiceClock(): Double {
+        if (spokenAtMs == Double.MAX_VALUE || phase != Phase.PLAYING) return sessionMs
+        val speed = primary.playbackParameters.speed.toDouble()
+        return CueMath.advance(sessionMs, lastPositionMs, primary.currentPosition, speed)
     }
 
     private fun scheduleNext(maxDelayMs: Long = Long.MAX_VALUE) {
         val next = minOf(intervalAtMs, beatAtMs, halfwayAtMs, nextHoldAtMs(), spokenAtMs)
         if (next == Double.MAX_VALUE && maxDelayMs == Long.MAX_VALUE) return
-        val wait = if (next == Double.MAX_VALUE) Double.MAX_VALUE else (next - sessionMs)
+        // Playing a pulse or preloading a line can consume some of the
+        // remaining wait. Do not move the baseline used by the next tick.
+        val wait = CueMath.nextCueWait(next, sessionMs, spokenAtMs, voiceClock())
         val delay = minOf(maxOf(wait, 1.0), 1000.0, maxDelayMs.toDouble()).toLong()
         handler.postDelayed(tick, maxOf(delay, 1L))
     }

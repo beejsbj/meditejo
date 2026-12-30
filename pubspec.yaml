@@ -2,18 +2,9 @@ name: medito
 description: A meditation learning tool
 publish_to: none
 
-# Build and deploy/upload commands:
-# Check version, then build & deploy/upload both platforms:
-# ./build_all.sh
-#
+# For Android APKs see docs/fork/BUILD.md and tools/meditejo/build_apk.sh.
 # Build and upload iOS only:
 # ./build_ios.sh
-#
-# Build and run Android on device:
-# ./build_android.sh
-#
-# Just build Android APK (used by the script above):
-# ./build_apk.sh
 
 version: 0.1.6+26120402
 
@@ -58,6 +49,7 @@ dependencies:
   rxdart: ^0.28.0
   share_plus: ^12.0.2
   shared_preferences: ^2.5.5
+  shared_preferences_platform_interface: ^2.4.2
   shimmer: ^3.0.0
   table_calendar: ^3.2.0
   timezone: ^0.11.0
