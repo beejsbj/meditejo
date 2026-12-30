@@ -789,8 +789,9 @@ internal class CueEngine(
         if (!CueMath.spokenAllowed(due, now, end)) return
         val started = sounds.play(line, cfg.spokenVolume, allowDeferred = false)
         val loading = !started && sounds.isLoading(line)
-        val lastSlot = cfg.hasHalfway || CueMath.lastSpokenSlot(intervalAtMs, cfg.intervalSound != null, end)
-        if (loading && (decodingLine != null || lastSlot || spokenRetry.waitFor(line, loading))) {
+        // The next bell may fail or be switched off. Never reserve its
+        // slot for a clip that has already spent its retry.
+        if ((loading && decodingLine != null) || spokenRetry.waitFor(line, loading)) {
             // Poll on the session clock, never from a decoder callback.
             // Charge the retry budget once per interval, not once per poll.
             decodingLine = line

@@ -257,11 +257,18 @@ class CueMathTest {
         assertEquals(due + 3000, CueMath.nextSpokenPoll(due, due + 2950, null), 0.0)
     }
 
-    @Test fun lastSpokenSlotIncludesTheNextBellLead() {
-        assertTrue(CueMath.lastSpokenSlot(240_000.0, true, 300_000.0))
-        assertFalse(CueMath.lastSpokenSlot(240_000.0, false, 300_000.0))
-        assertFalse(CueMath.lastSpokenSlot(236_000.0, true, 300_000.0))
-        assertFalse(CueMath.lastSpokenSlot(240_000.0, true, null))
+    @Test fun aRejectedBellLeavesRoomForTheNextLineAfterAStalledDecode() {
+        val retry = SpokenRetry()
+        assertTrue(retry.waitFor("stalled", loading = true))
+        assertFalse(retry.waitFor("stalled", loading = true))
+        fun allowed(interval: Double, rang: Boolean, end: Double?): Boolean {
+            val due = CueMath.spokenAt(interval, rang)
+            return CueMath.spokenAllowed(due, due, end)
+        }
+        assertFalse(allowed(240_000.0, true, 300_000.0))
+        assertTrue(allowed(240_000.0, false, 300_000.0))
+        assertTrue(allowed(236_000.0, true, 300_000.0))
+        assertTrue(allowed(240_000.0, true, null))
     }
 
     @Test fun pendingVoiceBelongsToTheLiveScheduleEvenWithThePackStillSelected() {

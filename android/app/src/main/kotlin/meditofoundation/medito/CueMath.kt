@@ -258,10 +258,6 @@ internal object CueMath {
     fun halfwayVoiceBase(now: Double, end: Double?, rang: Boolean): Double =
         if (rang) now else halfwayMs(end) ?: now
 
-    /** A bell exactly one minute from the end has no room for its line. */
-    fun lastSpokenSlot(nextIntervalMs: Double, bell: Boolean, endMs: Double?): Boolean =
-        endMs != null && spokenAt(nextIntervalMs, bell) > endMs - SPOKEN_QUIET_END_MS
-
     /** A pending Voice wake is relative to the live playhead, even when
      * an earlier beat, hold or bell was armed on the tick-entry clock. */
     fun nextCueWait(next: Double, tick: Double, voice: Double, now: Double): Double =
