@@ -276,6 +276,49 @@ void main() {
     expect(state().audioDownloadState[_name], AudioDownloadState.download);
   });
 
+  test(
+    'an unacknowledged removal restores the row before another edit',
+    () async {
+      await downloader.downloadTrackAudio(_talk);
+      var writes = 0;
+      store.onWrite = (_, _, persist) async {
+        await persist();
+        return ++writes != 1;
+      };
+      await expectLater(
+        downloader.deleteTrackAudio(_name, _talk.fileId),
+        throwsStateError,
+      );
+      expect(files.complete, contains(_name));
+      await downloader.reorderDownloads([_talk.fileId]);
+      expect(
+        (await container.read(downloadedTracksProvider.future)).single.id,
+        _talk.trackId,
+      );
+      await downloader.deleteTrackAudio(_name, _talk.fileId);
+      expect(files.complete, isEmpty);
+    },
+  );
+
+  test('receipt recovery does not gate confirmed downloads', () async {
+    await downloader.downloadTrackAudio(_talk);
+    final receipts = CompletedTracksStorage(
+      container.read(sharedPreferencesProvider),
+    );
+    store.onWrite = (_, _, _) async => false;
+    store.failReads = true;
+    await expectLater(
+      receipts.addCompletedTrack({'id': 'a'}),
+      throwsStateError,
+    );
+    final repository = container.read(trackRepositoryProvider);
+    expect(
+      (await repository.fetchTrackFromPreference()).single.id,
+      _talk.trackId,
+    );
+    await expectLater(receipts.loadPendingTracks(), throwsStateError);
+  });
+
   test('failed file deletion restores the acknowledged row', () async {
     await downloader.downloadTrackAudio(_talk);
     files.rejectDelete = true;

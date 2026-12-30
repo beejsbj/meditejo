@@ -7,6 +7,7 @@ void showSnackBar(
   BuildContext? context,
   String text, {
   VoidCallback? onActionPressed,
+  VoidCallback? onVisible,
   String? actionLabel,
   Color backgroundColor = ColorConstants.white,
 }) {
@@ -14,6 +15,7 @@ void showSnackBar(
       ? ColorConstants.greyIsTheNewBlack
       : ColorConstants.white;
   final snackBar = SnackBar(
+    onVisible: onVisible,
     content: Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [

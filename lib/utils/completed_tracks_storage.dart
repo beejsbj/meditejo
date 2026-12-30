@@ -13,7 +13,8 @@ Future<T> serializeStatsPreferences<T>(
 }) {
   final queue = _statsPreferencesQueues[prefs] ??= _StatsPreferencesQueue();
   final result = queue.tail.then((_) async {
-    if (queue.needsReload) {
+    // Downloads wait for in-flight reloads but have independent recovery.
+    if (reloadOnError && queue.needsReload) {
       await prefs.reload();
       queue.needsReload = false;
     }

@@ -260,6 +260,22 @@ void main() {
     expect(tracks.saved.single.id, 'a');
   });
 
+  testWidgets('Undo retains its window behind queued feedback', (tester) async {
+    await pumpDownloads(tester);
+    final messenger = scaffoldMessengerKey.currentState!;
+    messenger.showSnackBar(const SnackBar(content: Text('Earlier')));
+    await _settle(tester);
+    messenger.showSnackBar(const SnackBar(content: Text('Save error')));
+    await swipeAway(tester, 'Track a');
+    await tester.pump(const Duration(seconds: 4));
+    await _settle(tester);
+    expect(files.deleted, isEmpty);
+    await tester.tap(find.text('Undo').hitTestable());
+    await tester.pump(const Duration(seconds: 5));
+    expect(files.deleted, isEmpty);
+    expect(tracks.saved.map((t) => t.id), ['a', 'b']);
+  });
+
   testWidgets('a second swipe commits the first removal', (tester) async {
     await pumpDownloads(tester);
     await swipeAway(tester, 'Track a');

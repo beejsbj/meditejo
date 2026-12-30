@@ -138,14 +138,14 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
         final repository = ref.read(trackRepositoryProvider);
         final updated = List.of(tracks);
         edit(updated);
-        await repository.addTrackInPreference(updated);
-        if (afterSave != null) {
-          try {
-            await afterSave();
-          } catch (_) {
-            await repository.addTrackInPreference(tracks);
-            rethrow;
-          }
+        try {
+          await repository.addTrackInPreference(updated);
+          if (afterSave != null) await afterSave();
+        } catch (_) {
+          // A rejected removal may already have reached platform storage.
+          // Restore the row on either failure while we still own the queue.
+          if (afterSave != null) await repository.addTrackInPreference(tracks);
+          rethrow;
         }
       } finally {
         if (ref.mounted) ref.invalidate(downloadedTracksProvider);

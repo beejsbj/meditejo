@@ -285,13 +285,11 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
   void _removeWithUndo(Track item) {
     _commitPendingDelete();
     final container = ProviderScope.containerOf(context, listen: false);
-    setState(() {
-      _pendingDelete = _PendingDelete(
-        track: item,
-        timer: Timer(_undoWindow, _commitPendingDelete),
-        commit: () => _deleteDownload(container, item),
-      );
-    });
+    final pending = _PendingDelete(
+      track: item,
+      commit: () => _deleteDownload(container, item),
+    );
+    setState(() => _pendingDelete = pending);
 
     scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
     final l10n = AppLocalizations.of(context)!;
@@ -299,10 +297,15 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
       context,
       '"${item.title}" ${l10n.removed.toLowerCase()}',
       actionLabel: l10n.undo,
+      // The messenger may still be animating an earlier dismissal or error.
+      // Count only time with this action visible and usable.
+      onVisible: () {
+        if (_pendingDelete != pending) return;
+        pending.timer ??= Timer(_undoWindow, _commitPendingDelete);
+      },
       onActionPressed: () {
-        final pending = _pendingDelete;
-        if (pending == null || pending.track != item) return;
-        pending.timer.cancel();
+        if (_pendingDelete != pending) return;
+        pending.timer?.cancel();
         if (mounted) setState(() => _pendingDelete = null);
         _reportSaveError();
       },
@@ -312,7 +315,7 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
   void _commitPendingDelete() {
     final pending = _pendingDelete;
     if (pending == null) return;
-    pending.timer.cancel();
+    pending.timer?.cancel();
     _pendingDelete = null;
     if (mounted) setState(() {});
     unawaited(
@@ -361,13 +364,9 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
 }
 
 class _PendingDelete {
-  _PendingDelete({
-    required this.track,
-    required this.timer,
-    required this.commit,
-  });
+  _PendingDelete({required this.track, required this.commit});
 
   final Track track;
-  final Timer timer;
+  Timer? timer;
   final Future<void> Function() commit;
 }
