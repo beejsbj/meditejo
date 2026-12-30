@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/timezone.dart' as tz;
@@ -14,11 +16,19 @@ export 'reminder_series.dart' show anchorPreferringSavedTime;
 
 // Settings and completion refreshes write the same notification IDs.
 // Keep platform operations ordered across service instances.
-Future<void> _writes = Future<void>.value();
-Future<void> _writeReminders(Future<void> Function() action) {
-  final next = _writes.then((_) => action());
-  _writes = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
-  return next;
+Future<void>? _writes;
+Future<void> _writeReminders(Future<void> Function() action) async {
+  final previous = _writes;
+  final done = Completer<void>();
+  _writes = done.future;
+  try {
+    if (previous != null) await previous;
+    await action();
+  } finally {
+    // Do not keep a completed future (or its zone) between writes.
+    if (identical(_writes, done.future)) _writes = null;
+    done.complete();
+  }
 }
 
 class DailyRemindersService {
