@@ -297,12 +297,18 @@ Future<bool> _handleStats(
 Future<bool> handleRepeatPlaythrough(
   Map<String, dynamic> payload, {
   StatsManager? statsManager,
+  bool retainedUntilAcknowledged = false,
 }) {
   final id = _completionId('repeat', payload);
-  return _joinCompletion(
-    id,
-    () => _handleRepeatPlaythrough(payload, id, statsManager),
-  );
+  return _joinCompletion(id, () async {
+    // Only Android retains this repeat when the normal write fails.
+    // A fire-and-forget caller must still record its listening credit.
+    if (retainedUntilAcknowledged) {
+      final session = _pendingSession(payload);
+      if (session != null && !await session) return false;
+    }
+    return _handleRepeatPlaythrough(payload, id, statsManager);
+  });
 }
 
 Future<bool> _handleRepeatPlaythrough(
@@ -311,8 +317,6 @@ Future<bool> _handleRepeatPlaythrough(
   StatsManager? statsManager,
 ) async {
   try {
-    final session = _pendingSession(payload);
-    if (session != null && !await session) return false;
     statsManager ??= StatsManager();
     await statsManager.initialize();
     await statsManager.addRepeatListeningTime(

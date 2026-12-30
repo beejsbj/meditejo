@@ -88,13 +88,16 @@ class AudioCompletionTracker {
     var entries = base.audioCompleted;
     if (trackId != null && entries != null) {
       var latest = -1;
+      int? latestCredit;
       for (var i = 0; i < entries.length; i++) {
         final entry = entries[i];
+        final credited = entry.creditTimeMs ?? entry.timestamp;
         if (entry.id == trackId &&
             entry.durationMs != null &&
-            (repeatEndMs == null || entry.timestamp <= repeatEndMs) &&
-            (latest < 0 || entry.timestamp >= entries[latest].timestamp)) {
+            (repeatEndMs == null || credited <= repeatEndMs) &&
+            (latestCredit == null || credited >= latestCredit)) {
           latest = i;
+          latestCredit = credited;
         }
       }
       if (latest >= 0) {

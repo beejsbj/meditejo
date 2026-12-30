@@ -100,7 +100,10 @@ void main() {
         .millisecondsSinceEpoch;
     final first = handleStats(payload(end: yesterday));
     final second = handleStats(payload(end: today));
-    final repeat = handleRepeatPlaythrough(payload(end: yesterday + 600000));
+    final repeat = handleRepeatPlaythrough(
+      payload(end: yesterday + 600000),
+      retainedUntilAcknowledged: true,
+    );
     expect(await Future.wait([first, second, repeat]), [true, true, true]);
     await restart();
     final stats = await manager.localAllStats;
@@ -114,6 +117,74 @@ void main() {
       {yesterday: 1200000, today: 600000},
     );
   });
+
+  test(
+    'a repeat before midnight cannot attach to a later backdated play',
+    () async {
+      final midnight = DateTime(2026, 10, 15).millisecondsSinceEpoch;
+      final first = midnight - 1800000;
+      expect(await handleStats(payload(end: first)), isTrue);
+      expect(await handleStats(payload(end: midnight + 511000)), isTrue);
+      await restart();
+      expect(
+        await handleRepeatPlaythrough(
+          payload(end: midnight - 30000),
+          retainedUntilAcknowledged: true,
+        ),
+        isTrue,
+      );
+      final entries = (await manager.localAllStats).audioCompleted!;
+      expect(
+        entries.singleWhere((e) => e.timestamp == first).durationMs,
+        1200000,
+      );
+      expect(
+        entries.singleWhere((e) => e.timestamp != first).durationMs,
+        600000,
+      );
+    },
+  );
+
+  for (final retained in [false, true]) {
+    test(
+      'first write fails while a repeat arrives (retained: $retained)',
+      () async {
+        final started = Completer<void>();
+        final release = Completer<void>();
+        store.onWrite = (key, value, persist) async {
+          if (key != 'flutter.$statsKey' || started.isCompleted)
+            return persist();
+          started.complete();
+          await release.future;
+          return false;
+        };
+        final first = handleStats(payload());
+        await started.future;
+        final event = payload(end: now.millisecondsSinceEpoch + 600000);
+        final repeat = handleRepeatPlaythrough(
+          event,
+          retainedUntilAcknowledged: retained,
+        );
+        release.complete();
+        expect(await first, isFalse);
+        expect(await repeat, !retained);
+        expect(await handleStats(payload()), isTrue);
+        if (retained) {
+          expect(
+            await handleRepeatPlaythrough(
+              event,
+              retainedUntilAcknowledged: true,
+            ),
+            isTrue,
+          );
+        }
+        await restart();
+        final stats = await manager.localAllStats;
+        expect(stats.totalTimeListened, 1200000);
+        expect(stats.completionReceipts, hasLength(2));
+      },
+    );
+  }
 
   test('older receipt and cold duplicate cannot rewind reminders', () async {
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);

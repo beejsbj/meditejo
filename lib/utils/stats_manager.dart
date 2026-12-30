@@ -220,6 +220,7 @@ class StatsManager {
       duration: elapsed,
     )) {
       audioCompleted = audioCompleted.copyWith(
+        creditTimeMs: completionId == null ? null : audioCompleted.timestamp,
         timestamp: audioCompleted.timestamp - elapsed,
       );
     }

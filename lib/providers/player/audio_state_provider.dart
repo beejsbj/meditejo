@@ -62,7 +62,7 @@ class AudioStateProvider implements MeditoAudioServiceCallbackApi {
       TypeConstants.guideIdKey: completionData.guideId,
       TypeConstants.timestampIdKey: completionData.timestamp,
       TypeConstants.realDurationIdKey: completionData.realDuration,
-    });
+    }, retainedUntilAcknowledged: true);
   }
 }
 
