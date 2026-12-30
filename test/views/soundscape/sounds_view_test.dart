@@ -421,6 +421,52 @@ void main() {
       await tester.pumpAndSettle();
     });
 
+    testWidgets(
+      'Rename keeps the edited mix playing and updates the Save sheet',
+      (tester) async {
+        phone(tester);
+        await pump(tester, locale: const Locale('de'), prefsValues: saved);
+        await applyPreset(container, const PresetContext.sounds(), sit);
+        await tester.pumpAndSettle();
+        container.read(soundscapeProvider.notifier).toggleSound('cafe');
+        await tester.pumpAndSettle();
+        final playing = {...engine.playing};
+        expect(playing.keys.toSet(), {'river', 'cafe'});
+
+        final menu = find.byKey(const ValueKey('preset_menu_user-sit'));
+        await revealPreset(tester, menu);
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Umbenennen'));
+        await tester.pumpAndSettle();
+        expect(find.text('Name der Voreinstellung'), findsOneWidget);
+        await tester.enterText(
+          find.byKey(const ValueKey('preset_rename_name')),
+          '  Abends  ',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('preset_rename_save')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Aus Abends · geändert'), findsOneWidget);
+        expect(engine.playing, playing);
+        expect(
+          container.read(soundscapeProvider).userPresets.first,
+          sit.copyWith(name: 'Abends'),
+        );
+        final save = find.byKey(const ValueKey('preset_save'));
+        await revealPreset(tester, save);
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        expect(find.text('„Abends“ aktualisieren'), findsOneWidget);
+        expect(find.text('Als neu speichern'), findsOneWidget);
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+        container.read(soundscapeProvider.notifier).stop();
+        await tester.pumpAndSettle();
+      },
+    );
+
     testWidgets('its ⋮ pins it to Home and unpins it', (tester) async {
       phone(tester);
       await pump(tester, prefsValues: saved);

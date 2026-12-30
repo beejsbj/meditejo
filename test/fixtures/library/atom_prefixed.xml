@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<a:feed xmlns:a="http://www.w3.org/2005/Atom"
+        xmlns:atom="http://www.w3.org/2005/Atom"
+        xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+        xmlns="urn:extension">
+  <title>Extension title</title>
+  <a:title>Morning Notes</a:title>
+  <a:subtitle>Talks &amp; readings</a:subtitle>
+  <a:author><name>Extension author</name><atom:name>Reader</atom:name></a:author>
+  <a:icon>/art.png</a:icon>
+  <a:rights>Share freely</a:rights>
+  <link href="/wrong"/>
+  <a:link href="/notes"/>
+  <a:link rel="license" href="https://creativecommons.org/licenses/by/4.0/"/>
+  <entry><link rel="enclosure" href="/wrong.mp3"/></entry>
+  <atom:entry>
+    <a:id>urn:note:1</a:id>
+    <a:title>First note</a:title>
+    <atom:summary>Introduction</atom:summary>
+    <a:published>2025-01-02T03:04:05Z</a:published>
+    <a:author><a:name>Guest</a:name></a:author>
+    <itunes:duration>02:30</itunes:duration>
+    <link rel="enclosure" href="/wrong.mp3"/>
+    <a:link rel="alternate" href="/notes/1"/>
+    <atom:link rel="enclosure" href="1.ogg" type="audio/ogg" length="1234"/>
+  </atom:entry>
+  <a:entry>
+    <atom:link xmlns:atom="urn:extension" rel="enclosure" href="ignored.mp3"/>
+  </a:entry>
+</a:feed>

@@ -526,6 +526,19 @@ void main() {
           [for (final i in pack.items) i.id],
           [ytVideoId(videoA), ytVideoId(videoB), ytVideoId(videoA)],
         );
+        expect(pack.items.map((i) => i.occurrenceOrdinal), [0, 0, 1]);
+        expect(pack.items.last.path, pack.items.first.path);
+        expect(
+          pack.items.reversed
+              .where((i) => i.id == ytVideoId(videoA))
+              .map((i) => i.occurrenceOrdinal),
+          [1, 0],
+        );
+        expect((await source.packTrackIds())[pack.id], [
+          ytVideoId(videoA),
+          ytVideoId(videoB),
+          ytVideoId(videoA),
+        ]);
         expect(
           [for (final i in pack.items) i.title],
           ['First sit', 'Second sit', 'First sit'],
@@ -1382,6 +1395,17 @@ void main() {
       expect((await source.track(shared)).hasBackgroundSound, isTrue);
     });
 
+    test('Undo restores the shared video’s original group and sound', () async {
+      await played(two, DateTime(2031));
+      await store.noteSessionOrigin(shared, one);
+      expect((await source.track(shared)).hasBackgroundSound, isFalse);
+      final undo = (await store.removePlaylistWithUndo(one))!;
+      expect((await source.track(shared)).hasBackgroundSound, isTrue);
+      await undo();
+      expect(await source.parentOf(shared), two);
+      expect((await source.track(shared)).hasBackgroundSound, isFalse);
+    });
+
     test('with no context, the most recently active course decides', () async {
       await played(two, DateTime(2031));
       expect(await source.parentOf(shared), two);
@@ -1488,6 +1512,33 @@ void main() {
         'Lesson 1: Finding your centre - Day 1',
         'Lesson 2: Finding your root - Day 3',
       ]);
+    });
+
+    test('refresh restores numbered titles and keeps raw schedules', () async {
+      const first = 'Insight Retreat - Live Week 1';
+      const second = 'Insight Retreat - Live Week 2';
+      // Before the fix both titles were stored as just "Insight Retreat".
+      api.playlists[playlistOne] = playlist([
+        item(videoA, title: 'Insight Retreat'),
+        item(videoB, title: 'Insight Retreat'),
+      ]);
+      final id = (await addCourse(listOne)).entryId;
+      api.playlists[playlistOne] = playlist([
+        item(videoA, title: first),
+        item(videoB, title: '$second$schedule'),
+      ], title: 'Course$schedule');
+      expect(await source.refresh(id, force: true), isTrue);
+
+      expect((await db.youtubePlaylist(playlistOne))!.title, 'Course$schedule');
+      expect((await db.youtubeVideo(videoB))!.title, '$second$schedule');
+      expect((await store.entry(id))!.displayTitle, 'Course');
+      expect((await source.pack(id)).items.map((i) => i.title), [
+        first,
+        second,
+      ]);
+      expect((await source.track(ytVideoId(videoB))).title, second);
+      expect((await source.searchTracks('Week 2')).single.title, second);
+      expect(await source.searchTracks('Livestream'), isEmpty);
     });
 
     test('rows stored before the fix read without it too', () async {

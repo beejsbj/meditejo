@@ -43,6 +43,10 @@ abstract class PackItemsModel with _$PackItemsModel {
     required String path,
     bool? isCompleted,
 
+    /// Earlier copies of this track in the source playlist. Most tracks
+    /// appear only once and keep the shared completion for ordinal zero.
+    @Default(0) int occurrenceOrdinal,
+
     /// Session details a course page shows beyond title and subtitle. All
     /// optional: sources without them get the plain row.
     String? kind,

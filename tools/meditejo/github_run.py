@@ -69,11 +69,16 @@ def main():
                 '--exit-status', '--compact', '--interval', '10', capture=False)
 
     run = find_run() or trigger()
-    watch(run)
     run_id = str(run['id'])
     artifact_name = f'meditejo-{args.flavor}-{args.mode}-{sha[:8]}'
-    artifacts = api(f'actions/runs/{run_id}/artifacts')['artifacts']
-    if not any(item['name'] == artifact_name and not item['expired'] for item in artifacts):
+    # A terminal failure cannot pass watch --exit-status. Reuse the bounded
+    # recovery path even if the failed attempt left an artifact behind.
+    retry = run['status'] == 'completed' and run['conclusion'] in ('failure', 'cancelled')
+    if not retry:
+        watch(run)
+        artifacts = api(f'actions/runs/{run_id}/artifacts')['artifacts']
+        retry = not any(item['name'] == artifact_name and not item['expired'] for item in artifacts)
+    if retry:
         # GitHub permits reruns only within 30 days of the original run.
         created = datetime.fromisoformat(run['created_at'].replace('Z', '+00:00'))
         if datetime.now(timezone.utc) - created >= timedelta(days=29):

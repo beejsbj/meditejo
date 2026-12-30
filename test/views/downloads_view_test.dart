@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -36,13 +38,18 @@ class _FakeTrackRepository implements TrackRepository {
   _FakeTrackRepository(this.saved);
 
   List<Track> saved;
+  bool rejectSave = false;
+  Completer<void>? saving;
 
   @override
   Future<List<Track>> fetchTrackFromPreference() async => [...saved];
 
   @override
-  Future<void> addTrackInPreference(List<Track> trackList) async =>
-      saved = [...trackList];
+  Future<void> addTrackInPreference(List<Track> trackList) async {
+    await saving?.future;
+    if (rejectSave) throw StateError('Save failed');
+    saved = [...trackList];
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -198,6 +205,140 @@ void main() {
     expect(tracks.saved.map((t) => t.id), ['b']);
     expect(find.text('Track a'), findsNothing);
     expect(find.text('Track b'), findsOneWidget);
+  });
+
+  testWidgets('a failed removal refreshes the list and permits retry', (
+    tester,
+  ) async {
+    await pumpDownloads(tester);
+    tracks.rejectSave = true;
+    await swipeAway(tester, 'Track a');
+    await tester.pump(const Duration(seconds: 5));
+    await _settle(tester);
+    expect(tester.takeException(), isNull);
+    expect(find.text('Something went wrong, please try again'), findsOneWidget);
+    expect(find.text('Track a'), findsOneWidget);
+    expect(files.deleted, isEmpty);
+    tracks.rejectSave = false;
+    await swipeAway(tester, 'Track a');
+    // Finish the previous error's exit and the retry's entrance before
+    // advancing past the four seconds that start at visibility.
+    await _settle(tester);
+    expect(find.text('Undo').hitTestable(), findsOneWidget);
+    expect(files.deleted, isEmpty);
+    await tester.pump(const Duration(seconds: 5));
+    await _settle(tester);
+    expect(files.deleted, ['a-file-a.mp3']);
+    expect(tracks.saved.map((t) => t.id), ['b']);
+  });
+
+  testWidgets('a failed previous removal keeps the next Undo visible', (
+    tester,
+  ) async {
+    await pumpDownloads(tester);
+    tracks.rejectSave = true;
+    await swipeAway(tester, 'Track a');
+    await swipeAway(tester, 'Track b');
+    // The first snackbar exits before the second one's entrance animation.
+    // Stay within the four-second removal window and tap the actual action.
+    await _settle(tester);
+    expect(find.text('Undo').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Undo').hitTestable());
+    await _settle(tester);
+    await tester.pump(const Duration(seconds: 5));
+    expect(files.deleted, isEmpty);
+    expect(tracks.saved.map((t) => t.id), ['a', 'b']);
+    expect(find.text('Track b'), findsOneWidget);
+  });
+
+  testWidgets('a failed save cannot queue an error ahead of a third Undo', (
+    tester,
+  ) async {
+    await pumpDownloads(tester);
+    tracks.rejectSave = true;
+    await swipeAway(tester, 'Track a');
+    await swipeAway(tester, 'Track b');
+    tracks.rejectSave = false;
+    await swipeAway(tester, 'Track a');
+    await _settle(tester);
+    await tester.tap(find.text('Undo').hitTestable());
+    await _settle(tester);
+    expect(find.text('Something went wrong, please try again'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    expect(files.deleted, ['b-file-b.mp3']);
+    expect(tracks.saved.single.id, 'a');
+  });
+
+  testWidgets('Undo retains its window behind queued feedback', (tester) async {
+    await pumpDownloads(tester);
+    final messenger = scaffoldMessengerKey.currentState!;
+    messenger.showSnackBar(const SnackBar(content: Text('Earlier')));
+    await _settle(tester);
+    messenger.showSnackBar(const SnackBar(content: Text('Save error')));
+    await swipeAway(tester, 'Track a');
+    // Keep producing animation frames as the queued message enters.
+    for (var i = 0; i < 5; i++) {
+      await _settle(tester);
+    }
+    expect(files.deleted, isEmpty);
+    await tester.tap(find.text('Undo').hitTestable());
+    await tester.pump(const Duration(seconds: 5));
+    expect(files.deleted, isEmpty);
+    expect(tracks.saved.map((t) => t.id), ['a', 'b']);
+  });
+
+  testWidgets('a committed swipe stays hidden until the save completes', (
+    tester,
+  ) async {
+    await pumpDownloads(tester);
+    tracks.saving = Completer<void>();
+    await swipeAway(tester, 'Track a');
+    await swipeAway(tester, 'Track b');
+    await _settle(tester);
+    expect(find.text('Track a'), findsNothing);
+    await tester.tap(find.text('Undo').hitTestable());
+    await _settle(tester);
+    expect(find.text('Track a'), findsNothing);
+    expect(find.text('Track b'), findsOneWidget);
+    expect(files.deleted, isEmpty);
+    tracks.saving!.complete();
+    await _settle(tester);
+    expect(files.deleted, ['a-file-a.mp3']);
+    expect(tracks.saved.single.id, 'b');
+  });
+
+  testWidgets('a superseded queued Undo yields to the latest swipe', (
+    tester,
+  ) async {
+    await pumpDownloads(tester);
+    final messenger = scaffoldMessengerKey.currentState!;
+    messenger.showSnackBar(const SnackBar(content: Text('Earlier')));
+    await _settle(tester);
+    messenger.showSnackBar(const SnackBar(content: Text('Save error')));
+    await swipeAway(tester, 'Track a');
+    await swipeAway(tester, 'Track b');
+    await _settle(tester);
+    await tester.tap(find.text('Undo').hitTestable());
+    await _settle(tester);
+    await tester.pump(const Duration(seconds: 5));
+    expect(files.deleted, ['a-file-a.mp3']);
+    expect(tracks.saved.single.id, 'b');
+  });
+
+  testWidgets('losing Undo during its entrance restores the row', (
+    tester,
+  ) async {
+    await pumpDownloads(tester);
+    await tester.drag(find.text('Track a'), const Offset(-600, 0));
+    for (var i = 0; i < 30 && find.text('Undo').evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.text('Undo'), findsOneWidget);
+    scaffoldMessengerKey.currentState!.removeCurrentSnackBar();
+    await _settle(tester);
+    expect(find.text('Track a'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    expect(files.deleted, isEmpty);
   });
 
   testWidgets('a second swipe commits the first removal', (tester) async {

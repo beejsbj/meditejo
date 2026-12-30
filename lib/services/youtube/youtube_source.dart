@@ -17,6 +17,7 @@ import 'package:medito/services/library/import_models.dart';
 import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
+import 'package:medito/services/library/playlist_occurrence.dart';
 import 'package:medito/services/local_catalogue.dart';
 import 'package:medito/services/youtube/youtube_ids.dart';
 import 'package:medito/src/youtube_api.g.dart';
@@ -467,7 +468,8 @@ class YoutubeSource
         .insertOnConflictUpdate(
           YoutubeVideosCompanion.insert(
             videoId: video.videoId,
-            title: withoutSchedule(video.title),
+            // Preserve the source. Schedule cleanup is for display only.
+            title: video.title,
             uploader: video.uploader,
             thumbnail: video.thumbnail,
             description: Value(video.description),
@@ -541,7 +543,7 @@ class YoutubeSource
             .insertOnConflictUpdate(
               YoutubePlaylistsCompanion.insert(
                 playlistId: id,
-                title: withoutSchedule(playlist.title),
+                title: playlist.title,
                 uploader: playlist.uploader,
                 thumbnail: playlist.thumbnail,
                 videoIds: jsonEncode(
@@ -799,9 +801,31 @@ class YoutubeSource
   List<String> _ids(YoutubePlaylistRow row) =>
       (jsonDecode(row.videoIds) as List).cast<String>();
 
-  Future<List<YoutubeVideoRow>> _items(YoutubePlaylistRow row) async => [
-    for (final id in _ids(row)) ?await db.youtubeVideo(id),
-  ];
+  Future<List<(PlaylistOccurrence, YoutubeVideoRow)>> _items(
+    YoutubePlaylistRow row,
+  ) async {
+    final ids = _ids(row);
+    final keys = playlistOccurrences(
+      ytPlaylistId(row.playlistId),
+      ids.map(ytVideoId),
+    );
+    final items = <(PlaylistOccurrence, YoutubeVideoRow)>[];
+    for (final (index, key) in keys.indexed) {
+      final video = await db.youtubeVideo(ids[index]);
+      if (video != null) items.add((key, video));
+    }
+    return items;
+  }
+
+  int _playlistDurationMs(
+    Iterable<(PlaylistOccurrence, YoutubeVideoRow)> items,
+  ) {
+    var total = 0;
+    for (final (_, video) in items) {
+      if (video.durationSeconds > 0) total += video.durationSeconds * 1000;
+    }
+    return total;
+  }
 
   Future<bool> refresh(String id, {bool force = false}) {
     final active = _refreshing[id];
@@ -853,14 +877,11 @@ class YoutubeSource
       final items = await _items(updated);
       await library.updateSnapshot(
         id,
-        title: updated.title,
+        title: withoutSchedule(updated.title),
         subtitle: updated.uploader,
         coverUrl: updated.thumbnail,
         itemCount: items.length,
-        durationMs: items.fold<int>(
-          0,
-          (a, b) => a + (b.durationSeconds > 0 ? b.durationSeconds * 1000 : 0),
-        ),
+        durationMs: _playlistDurationMs(items),
       );
       _refreshErrors.remove(id);
       contentRevision.value++;
@@ -1032,10 +1053,11 @@ class YoutubeSource
     if (row == null) throw CatalogueEntryUnavailable('pack', id);
     final stored = (await _summary(row)).copyWith(
       items: [
-        for (final item in await _items(row))
+        for (final (key, item) in await _items(row))
           PackItemsModel(
             type: TypeConstants.track,
-            id: ytVideoId(item.videoId),
+            id: key.trackId,
+            occurrenceOrdinal: key.ordinal,
             title: withoutSchedule(item.title),
             subtitle: item.uploader,
             teacher: item.uploader,
@@ -1043,7 +1065,7 @@ class YoutubeSource
                 ? null
                 : ytChannelId(item.channelId),
             coverUrl: item.thumbnail,
-            path: '/tracks/${ytVideoId(item.videoId)}',
+            path: '/tracks/${key.trackId}',
             durationMs: item.durationSeconds > 0
                 ? item.durationSeconds * 1000
                 : null,
@@ -1119,7 +1141,7 @@ class YoutubeSource
     final group =
         (parent == null ? null : await library.groupOf(parent)) ??
         await library.groupOf(id) ??
-        youtubeGroup(video.title);
+        youtubeGroup(withoutSchedule(video.title));
     final url = 'https://www.youtube.com/watch?v=$videoId';
     return Track(
       id: id,
@@ -1193,7 +1215,9 @@ class YoutubeSource
     return [
       for (final row in await db.youtubeSessions())
         if (activeVideoIds.contains(row.videoId) &&
-            ('${row.title} ${row.uploader}'.toLowerCase().contains(needle)))
+            ('${withoutSchedule(row.title)} ${row.uploader}'
+                .toLowerCase()
+                .contains(needle)))
           TrackSearchModel(
             id: ytVideoId(row.videoId),
             title: withoutSchedule(row.title),
@@ -1285,13 +1309,9 @@ class YoutubeSource
           title: withoutSchedule(row.title),
           subtitle: row.uploader,
           coverUrl: row.thumbnail,
-          group: youtubeGroup(row.title),
+          group: youtubeGroup(withoutSchedule(row.title)),
           itemCount: items.length,
-          durationMs: items.fold<int>(
-            0,
-            (a, b) =>
-                a + (b.durationSeconds > 0 ? b.durationSeconds * 1000 : 0),
-          ),
+          durationMs: _playlistDurationMs(items),
         ),
       );
     } else {
@@ -1304,7 +1324,7 @@ class YoutubeSource
           title: withoutSchedule(row.title),
           subtitle: row.uploader,
           coverUrl: row.thumbnail,
-          group: youtubeGroup(row.title),
+          group: youtubeGroup(withoutSchedule(row.title)),
           durationMs: row.durationSeconds > 0 ? row.durationSeconds * 1000 : 0,
         ),
       );

@@ -573,6 +573,107 @@ void main() {
       },
     );
 
+    for (final kind in [LibraryKind.course, LibraryKind.single]) {
+      final asCourse = kind == LibraryKind.course;
+      final entryCount = asCourse ? 1 : 2;
+      for (final (step, table, row) in [
+        ('second track', 'lib_tracks', 2),
+        ('last library entry', 'library_entries', entryCount),
+      ]) {
+        test('${kind.name} import retries after failed $step', () async {
+          final cached = File('${h.storage.path}/cache/file_picker/01.mp3')
+            ..createSync(recursive: true)
+            ..writeAsStringSync('one');
+          final original = h.writeAudio('02.mp3', content: 'two');
+          final preview = await h.service.resolveFiles([
+            PickedFile(path: cached.path),
+            PickedFile(path: original.path),
+          ]);
+          final choice = ImportChoice(
+            kind: kind,
+            group: LibraryGroup.talks,
+            title: 'Retreat audio',
+          );
+          final library = Directory('${h.storage.path}/library');
+          // Abort just this statement. The import must roll back all prior
+          // statements itself, including the first entry for separate singles.
+          await h.db.customStatement('''
+            CREATE TRIGGER fail_import AFTER INSERT ON $table
+            WHEN (SELECT COUNT(*) FROM $table) = $row
+            BEGIN
+              SELECT RAISE(ABORT, 'injected import failure');
+            END
+          ''');
+
+          await expectLater(
+            h.service.add(preview, choice),
+            throwsA(predicate((e) => '$e'.contains('injected import failure'))),
+          );
+          expect(await h.db.allCourses(), isEmpty);
+          expect(await h.db.allTracks(), isEmpty);
+          expect(await h.store.entries(), isEmpty);
+          expect(h.store.revision.value, 0);
+          expect(library.listSync(), isEmpty);
+          expect(cached.readAsStringSync(), 'one');
+          expect(original.readAsStringSync(), 'two');
+
+          await h.db.customStatement('DROP TRIGGER fail_import');
+          final result = await h.service.add(preview, choice);
+          expect(result.addedCount, entryCount);
+          expect(h.store.revision.value, 1);
+          expect(await h.db.allCourses(), hasLength(asCourse ? 1 : 0));
+          final entries = await h.store.entries();
+          expect(entries, hasLength(entryCount));
+          for (final entry in entries) {
+            expect(entry.kind, kind);
+            expect(entry.detectedGroup, LibraryGroup.practice);
+            expect(entry.groupOverride, LibraryGroup.talks);
+          }
+          final tracks = await h.db.allTracks();
+          expect(tracks, hasLength(2));
+          if (asCourse) {
+            expect(entries.single.sourceId, result.entryId);
+            expect(entries.single.title, 'Retreat audio');
+            expect(await h.db.tracksOfCourse(result.entryId), hasLength(2));
+          } else {
+            expect(
+              entries.map((e) => e.sourceId),
+              unorderedEquals(tracks.map((t) => t.id)),
+            );
+            final first = tracks.singleWhere((t) => t.id == result.entryId);
+            expect(first.title, '01');
+          }
+          expect(cached.existsSync(), isFalse);
+          expect(original.readAsStringSync(), 'two');
+          expect(
+            library.listSync().map((f) => f.path),
+            unorderedEquals(tracks.map((t) => t.audioUrl)),
+          );
+          expect(
+            tracks.map((t) => File(t.audioUrl).readAsStringSync()),
+            unorderedEquals(['one', 'two']),
+          );
+        });
+      }
+    }
+
+    test('one file keeps the edited title as a library override', () async {
+      final source = h.writeAudio('Arrive.mp3');
+      final result = await h.service.add(
+        await h.service.resolve(source.path),
+        const ImportChoice(
+          kind: LibraryKind.single,
+          group: LibraryGroup.talks,
+          title: '  First sit  ',
+        ),
+      );
+      final entry = (await h.store.entry(result.entryId))!;
+      expect(entry.titleOverride, 'First sit');
+      expect(entry.title, 'Arrive');
+      expect(entry.groupOverride, LibraryGroup.talks);
+      expect(h.store.revision.value, 1);
+    });
+
     test(
       'several files become a course in the order given, or separate singles',
       () async {
@@ -669,34 +770,37 @@ void main() {
       );
     });
 
-    test('a talk page resolves to the built-in talk, with no request', () async {
-      final preview = await h.service.resolve(
-        'https://www.dhammatalks.org/audio/evening/2025/'
-        '251231-an-auspicious-night.html',
-      );
-      expect(preview.origin, ImportOrigin.catalogue);
-      expect(preview.entryId, 'dt-talk-e-251231-an-auspicious-night');
-      expect(preview.kind, LibraryKind.single);
-      expect(preview.group, LibraryGroup.talks);
-      expect(preview.sourceLabel, 'Dhammatalks');
-      expect(preview.attribution!.licenseName, 'CC BY-NC 4.0');
-      expect(h.web.requests, isEmpty);
+    test(
+      'a talk page resolves to the built-in talk, with no request',
+      () async {
+        final preview = await h.service.resolve(
+          'https://www.dhammatalks.org/audio/evening/2025/'
+          '251231-an-auspicious-night.html',
+        );
+        expect(preview.origin, ImportOrigin.catalogue);
+        expect(preview.entryId, 'dt-talk-e-251231-an-auspicious-night');
+        expect(preview.kind, LibraryKind.single);
+        expect(preview.group, LibraryGroup.talks);
+        expect(preview.sourceLabel, 'Dhammatalks');
+        expect(preview.attribution!.licenseName, 'CC BY-NC 4.0');
+        expect(h.web.requests, isEmpty);
 
-      final result = await h.service.add(
-        preview,
-        ImportChoice(kind: preview.kind, group: preview.group),
-      );
-      expect(result.alreadyPresent, isFalse);
-      expect(
-        (await h.store.entry('dt-talk-e-251231-an-auspicious-night'))!.kind,
-        LibraryKind.single,
-      );
-      final again = await h.service.resolve(
-        'https://www.dhammatalks.org/audio/evening/2025/'
-        '251231-an-auspicious-night.html',
-      );
-      expect(again.alreadyInLibrary, isTrue);
-    });
+        final result = await h.service.add(
+          preview,
+          ImportChoice(kind: preview.kind, group: preview.group),
+        );
+        expect(result.alreadyPresent, isFalse);
+        expect(
+          (await h.store.entry('dt-talk-e-251231-an-auspicious-night'))!.kind,
+          LibraryKind.single,
+        );
+        final again = await h.service.resolve(
+          'https://www.dhammatalks.org/audio/evening/2025/'
+          '251231-an-auspicious-night.html',
+        );
+        expect(again.alreadyInLibrary, isTrue);
+      },
+    );
 
     test('the audio file of a talk is the same built-in talk', () async {
       final preview = await h.service.resolve(
@@ -726,7 +830,9 @@ void main() {
       // A year is an archive to browse in Explore, not something to keep.
       expect(
         await failureOf(
-          () => h.service.resolve('https://www.dhammatalks.org/audio/evening/2025/'),
+          () => h.service.resolve(
+            'https://www.dhammatalks.org/audio/evening/2025/',
+          ),
         ),
         ImportFailureReason.notFound,
       );

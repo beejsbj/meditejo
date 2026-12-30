@@ -112,14 +112,20 @@ class FeedRefresher {
     if (feed.episodes.isEmpty) {
       throw StateError('The feed has no audio episodes');
     }
-    final added = await lib.storeFeed(
-      courseId: course.id,
-      feedUrl: course.feedUrl,
-      feed: feed,
-      etag: result.etag,
-      lastModified: result.lastModified,
-      now: _clock(),
-    );
+    // Removal deletes membership before deleting the course. Serialize the
+    // recheck with all upserts so a late response cannot recreate its rows.
+    final added = await db.transaction<int?>(() async {
+      if (await db.entryById(course.id) == null) return null;
+      return lib.storeFeed(
+        courseId: course.id,
+        feedUrl: course.feedUrl,
+        feed: feed,
+        etag: result.etag,
+        lastModified: result.lastModified,
+        now: _clock(),
+      );
+    });
+    if (added == null) return 0;
     // The library shows a snapshot, so carry over whatever the feed changed:
     // its name, author and artwork as well as the episode count. A rename the
     // user made is kept apart and is not touched.

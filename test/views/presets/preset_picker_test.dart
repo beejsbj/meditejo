@@ -284,6 +284,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('preset_pin_starter-night')), findsOne);
     expect(
+      find.byKey(const ValueKey('preset_rename_starter-night')),
+      findsNothing,
+    );
+    expect(
       find.byKey(const ValueKey('preset_delete_starter-night')),
       findsNothing,
     );
@@ -304,6 +308,40 @@ void main() {
     await tester.pumpAndSettle();
     await unmount(tester);
   });
+
+  testWidgets(
+    'Rename rejects a blank name and Cancel leaves a timer preset unchanged',
+    (tester) async {
+      await pump(tester, presets: [open()]);
+      await _openList(tester);
+      await tester.longPress(_entry('user-open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('preset_rename_user-open')));
+      await tester.pumpAndSettle();
+      final name = find.byKey(const ValueKey('preset_rename_name'));
+      final save = find.byKey(const ValueKey('preset_rename_save'));
+      expect(tester.widget<TextFormField>(name).initialValue, 'Open sit');
+      await tester.enterText(name, '   ');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(name, findsOneWidget);
+      await tester.enterText(name, 'Discard this');
+      await tester.pump();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Cancel'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(name, findsNothing);
+      expect(container.read(soundscapeProvider).userPresets, [open()]);
+      expect(_entry('user-open'), findsOneWidget);
+      await unmount(tester);
+    },
+  );
 
   testWidgets('Save opens the save sheet for this place, and what is saved '
       'is the preset loaded', (tester) async {

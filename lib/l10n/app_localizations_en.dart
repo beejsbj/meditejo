@@ -2846,6 +2846,156 @@ class AppLocalizationsEn extends AppLocalizations {
       'Asks GitHub once a day when Meditejo opens.';
 
   @override
+  String get customizeAllPractice => 'All practice';
+
+  @override
+  String get customizeAllTalks => 'All talks';
+
+  @override
+  String get customizeTimerScope => 'Timer · all practice';
+
+  @override
+  String get customizeOnlyCourse => 'Use these only for this course';
+
+  @override
+  String get customizeOnlyPlaylist => 'Use these only for this playlist';
+
+  @override
+  String get customizeChangesCourse => 'Changes apply to this course';
+
+  @override
+  String get customizeChangesPlaylist => 'Changes apply to this playlist';
+
+  @override
+  String get customizeChangesPractice => 'Changes apply to all practice';
+
+  @override
+  String get customizeChangesTalks => 'Changes apply to all talks';
+
+  @override
+  String get customizeCountdown => 'Countdown';
+
+  @override
+  String customizeSecondsSpoken(int seconds) {
+    String _temp0 = intl.Intl.pluralLogic(
+      seconds,
+      locale: localeName,
+      other: '$seconds seconds',
+      one: '1 second',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get customizeBellVolume => 'Bell volume';
+
+  @override
+  String get customizePulseVolume => 'Pulse volume';
+
+  @override
+  String customizeFinishesAt(String time) {
+    return 'Finishes at $time';
+  }
+
+  @override
+  String customizeMinuteRange(int low, int high) {
+    String _temp0 = intl.Intl.pluralLogic(
+      high,
+      locale: localeName,
+      other: '$high minutes',
+      one: '1 minute',
+    );
+    return '$low to $_temp0';
+  }
+
+  @override
+  String get customizeEvery => 'Every';
+
+  @override
+  String get customizeHalfwaySpoken => 'Halfway, one bell at the midpoint';
+
+  @override
+  String get customizeRandomWindow => 'Random window';
+
+  @override
+  String get customizeExact => 'Exact';
+
+  @override
+  String customizeBpm(int rate) {
+    return '$rate BPM';
+  }
+
+  @override
+  String customizeBpmSpoken(int rate) {
+    return '$rate beats a minute';
+  }
+
+  @override
+  String get customizeBpmRange => '20 to 120 BPM';
+
+  @override
+  String customizePreviewSpoken(String name) {
+    return '$name, plays a preview';
+  }
+
+  @override
+  String get cueSessionBell => 'Session bell';
+
+  @override
+  String get cueBowlSmall => 'Singing bowl, small';
+
+  @override
+  String get cueBowl => 'Singing bowl';
+
+  @override
+  String get cueBowlDeep => 'Singing bowl, deep';
+
+  @override
+  String get cueTempleBell => 'Temple bell';
+
+  @override
+  String get cueHandBell => 'Hand bell';
+
+  @override
+  String get cueWindChimes => 'Wind chimes';
+
+  @override
+  String get cueTingsha => 'Tingsha';
+
+  @override
+  String get cueWoodBlock => 'Wood block';
+
+  @override
+  String get cueWoodenFish => 'Wooden fish';
+
+  @override
+  String get cueGong => 'Gong';
+
+  @override
+  String get cueSoftClick => 'Soft click';
+
+  @override
+  String get cueHeartbeat => 'Heartbeat';
+
+  @override
+  String get cueChirp => 'Chirp';
+
+  @override
+  String get cueFootstep => 'Footstep';
+
+  @override
+  String get wheelTypeValue => 'Type a value';
+
+  @override
+  String get wheelInvalidValue => 'Not a value here';
+
+  @override
+  String get playerSkipCountdown => 'Skip countdown';
+
+  @override
+  String get playerNextSession => 'Next session';
+
+  @override
   String get customizeSlotSound => 'Sound';
 
   @override

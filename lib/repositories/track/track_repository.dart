@@ -1,4 +1,5 @@
 import 'package:medito/exceptions/app_error.dart';
+
 import 'dart:convert';
 
 import 'package:medito/constants/strings/shared_preference_constants.dart';
@@ -8,7 +9,9 @@ import 'package:medito/providers/player/playback_source.dart';
 import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
 import 'package:medito/services/content/content_source.dart';
 import 'package:medito/services/local_catalogue.dart';
+import 'package:medito/utils/completed_tracks_storage.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 part 'track_repository.g.dart';
 
@@ -54,31 +57,40 @@ class TrackRepositoryImpl extends TrackRepository {
     }
   }
 
+  // A rejected legacy write may have changed only the in-memory cache.
+  // Until a confirmed save, read the platform value without replacing the
+  // whole cache and rolling back unrelated writes made during a reload.
+  static final _uncertain = Expando<bool>();
+
   @override
   Future<List<Track>> fetchTrackFromPreference() async {
-    var downloadedTrackList = <Track>[];
-    var downloadedTrackFromPref = ref
-        .read(sharedPreferencesProvider)
-        .getString(SharedPreferenceConstants.downloads);
-    if (downloadedTrackFromPref != null) {
-      var tempList = [];
-      tempList = json.decode(downloadedTrackFromPref);
-      for (var element in tempList) {
-        downloadedTrackList.add(Track.fromJson(element));
-      }
-    }
-
-    return downloadedTrackList;
+    final prefs = ref.read(sharedPreferencesProvider);
+    return serializeStatsPreferences(prefs, () async {
+      const key = SharedPreferenceConstants.downloads;
+      final raw = _uncertain[prefs] == true
+          ? (await SharedPreferencesStorePlatform.instance
+                    .getAll())['flutter.$key']
+                as String?
+          : prefs.getString(key);
+      if (raw == null) return <Track>[];
+      return [
+        for (final item in json.decode(raw) as List) Track.fromJson(item),
+      ];
+    }, reloadOnError: false);
   }
 
   @override
   Future<void> addTrackInPreference(List<Track> trackList) async {
-    await ref
-        .read(sharedPreferencesProvider)
-        .setString(
-          SharedPreferenceConstants.downloads,
-          json.encode(trackList.map(withoutYoutubeStream).toList()),
-        );
+    final prefs = ref.read(sharedPreferencesProvider);
+    await serializeStatsPreferences(prefs, () async {
+      _uncertain[prefs] = true;
+      final saved = await prefs.setString(
+        SharedPreferenceConstants.downloads,
+        json.encode(trackList.map(withoutYoutubeStream).toList()),
+      );
+      if (!saved) throw StateError('Could not save downloaded tracks');
+      _uncertain[prefs] = false;
+    }, reloadOnError: false);
   }
 
   @override

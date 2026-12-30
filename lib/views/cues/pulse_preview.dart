@@ -41,15 +41,19 @@ class PulsePreview {
     if (asset.isEmpty || bpm <= 0) return stop();
     final generation = ++_generation;
     final player = _player ??= _newPlayer();
+    // Invalidate before each platform call. A quick A → B → A change
+    // must reapply A even if the request for B has not returned yet.
     if (asset != _asset) {
+      _asset = '';
       await player.setAsset(asset);
-      _asset = asset;
       if (generation != _generation) return;
+      _asset = asset;
     }
     if (volume != _volume) {
-      _volume = volume;
+      _volume = -1;
       await player.setVolume(volume);
       if (generation != _generation) return;
+      _volume = volume;
     }
     if (_beat != null && bpm == _bpm) return;
     _bpm = bpm;
@@ -63,13 +67,16 @@ class PulsePreview {
 
   void _hit() {
     final player = _player;
-    if (player == null) return;
+    if (player == null || _asset.isEmpty || _volume < 0) return;
+    final generation = _generation;
     unawaited(() async {
       try {
         await player.seek(Duration.zero);
+        // The app may have left the foreground while the seek was pending.
+        if (generation != _generation) return;
         // Once a beat has played to its end the player still counts as
         // playing: the seek alone sounds it again.
-        if (!player.playing) unawaited(player.play());
+        if (!player.playing) await player.play();
       } catch (_) {
         // A beat the platform drops is not worth surfacing.
       }
@@ -83,6 +90,7 @@ class PulsePreview {
     _bpm = 0;
     // Stopped, the player lets its sound go: the next beat loads it again.
     _asset = '';
+    _volume = -1;
     await _player?.stop();
   }
 
@@ -108,13 +116,31 @@ class PulseAudition extends ConsumerStatefulWidget {
   ConsumerState<PulseAudition> createState() => _PulseAuditionState();
 }
 
-class _PulseAuditionState extends ConsumerState<PulseAudition> {
-  late final PulsePreview _preview = ref.read(pulsePreviewProvider);
+class _PulseAuditionState extends ConsumerState<PulseAudition>
+    with WidgetsBindingObserver {
+  late final PulsePreview _preview;
+  late bool _foreground;
 
   @override
   void initState() {
     super.initState();
+    _preview = ref.read(pulsePreviewProvider);
+    WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     _apply();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (_foreground == foreground) return;
+    _foreground = foreground;
+    if (foreground) {
+      _apply();
+    } else {
+      _stop();
+    }
   }
 
   @override
@@ -125,25 +151,40 @@ class _PulseAuditionState extends ConsumerState<PulseAudition> {
 
   @override
   void dispose() {
-    unawaited(_preview.stop().catchError((Object _) {}));
+    WidgetsBinding.instance.removeObserver(this);
+    _stop();
     super.dispose();
   }
 
+  void _stop() => unawaited(_preview.stop().catchError((Object _) {}));
+
   void _apply() {
+    if (!_foreground) return;
     final s = widget.settings;
-    final sessionPlaying = ref.read(audioStateProvider).isPlaying;
+    if (s.pulseSound.isEmpty || ref.read(audioStateProvider).isPlaying) {
+      _stop();
+      return;
+    }
     unawaited(
-      (sessionPlaying || s.pulseSound.isEmpty
-              ? _preview.stop()
-              : _preview.set(
-                  asset: s.pulseSound,
-                  bpm: s.pulseBpm.roundToDouble(),
-                  volume: s.pulseVolume,
-                ))
+      _preview
+          .set(
+            asset: s.pulseSound,
+            bpm: s.pulseBpm.roundToDouble(),
+            volume: s.pulseVolume,
+          )
           .catchError((Object _) {}),
     );
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) {
+    // A native playback update can reach Dart after the resume callback.
+    ref.listen(audioStateProvider.select((state) => state.isPlaying), (
+      _,
+      playing,
+    ) {
+      if (playing) _stop();
+    });
+    return widget.child;
+  }
 }

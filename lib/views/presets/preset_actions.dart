@@ -3,12 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:medito/l10n/app_localizations.dart';
 import 'package:medito/models/presets/preset.dart';
 import 'package:medito/providers/presets/preset_providers.dart';
+import 'package:medito/providers/soundscape/soundscape_provider.dart';
 import 'package:medito/views/soundscape/sound_labels.dart';
 import 'package:medito/widgets/cards/card_actions.dart';
 
-/// What can be done with a preset wherever it is listed: pin it to Home or
-/// unpin it (the same words and pin as a course's), and delete one of the
-/// user's own.
+/// Every preset can be pinned to Home. The user's own presets can also
+/// be renamed and deleted.
 List<CardAction> presetActions(
   BuildContext context,
   ProviderContainer container,
@@ -24,13 +24,20 @@ List<CardAction> presetActions(
       label: pinned ? l10n.unpinCourse : l10n.pinCourse,
       onSelected: () => pins.setPinned(preset.id, !pinned),
     ),
-    if (!preset.builtIn)
+    if (!preset.builtIn) ...[
+      CardAction(
+        key: ValueKey('preset_rename_${preset.id}'),
+        icon: Icons.edit_outlined,
+        label: l10n.libraryRename,
+        onSelected: () => _renamePreset(context, container, preset),
+      ),
       CardAction(
         key: ValueKey('preset_delete_${preset.id}'),
         icon: Icons.delete_outline_rounded,
         label: l10n.soundsDelete,
         onSelected: () => confirmDeletePreset(context, container, preset),
       ),
+    ],
   ];
 }
 
@@ -45,6 +52,52 @@ Future<void> showPresetActions(BuildContext context, Preset preset) =>
         preset,
       ),
     );
+
+Future<void> _renamePreset(
+  BuildContext context,
+  ProviderContainer container,
+  Preset preset,
+) async {
+  if (!context.mounted) return;
+  final l10n = AppLocalizations.of(context)!;
+  var name = preset.name;
+  final renamed = await showDialog<String>(
+    context: context,
+    builder: (dialog) => StatefulBuilder(
+      builder: (_, setState) {
+        void save(String value) {
+          if (value.trim().isNotEmpty) Navigator.pop(dialog, value);
+        }
+
+        return AlertDialog(
+          title: Text(l10n.libraryRenameTitle),
+          scrollable: true,
+          content: TextFormField(
+            key: const ValueKey('preset_rename_name'),
+            initialValue: preset.name,
+            autofocus: true,
+            decoration: InputDecoration(labelText: l10n.soundsPresetName),
+            onChanged: (value) => setState(() => name = value),
+            onFieldSubmitted: save,
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: Text(l10n.soundsCancel),
+            ),
+            FilledButton(
+              key: const ValueKey('preset_rename_save'),
+              onPressed: name.trim().isEmpty ? null : () => save(name),
+              child: Text(l10n.libraryRenameSave),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+  if (renamed == null || !context.mounted) return;
+  container.read(soundscapeProvider.notifier).renamePreset(preset.id, renamed);
+}
 
 /// Confirms, then deletes one of the user's presets.
 Future<void> confirmDeletePreset(

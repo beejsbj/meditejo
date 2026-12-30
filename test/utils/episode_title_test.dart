@@ -331,6 +331,31 @@ void main() {
       );
     });
 
+    test('a known time zone distinguishes a schedule from a number', () {
+      for (final end in [
+        'Streams Sundays 7pmET',
+        'Livestream Mon-Fri 9 EST',
+        'Live Monday 9amPDT',
+        'Live Sat 11 UTC',
+        'Streams Sundays 7pmJST',
+        'Live Monday 9 JST',
+        'Live Weekdays 9amNZST',
+        'Live every week at 9pm',
+        'Live Weekly 09:30 EST',
+        'Livestream Sundays 9 HST',
+        'Livestream Sundays 9 AKST',
+        'Live Mon, Weds & Fri at 7pm',
+        for (final zone in ['SGT', 'ICT', 'WIT', 'BRT', 'ART', 'WET', 'PKT'])
+          'Livestream Sundays 9 $zone',
+      ]) {
+        expect(
+          withoutSchedule('Morning sit | $end'),
+          'Morning sit',
+          reason: end,
+        );
+      }
+    });
+
     test('leaves everything else alone', () {
       for (final title in const [
         'Mindfulness Meditation - Find Your Center',
@@ -341,6 +366,25 @@ void main() {
         'Morning sit 09:30 Mon-Fri',
         'Livestream Mon-Fri 09:30 EST',
         'Live from the Monastery: Day 3',
+        'Insight Retreat - Live Week 1',
+        'Insight Retreat - Live Week 2',
+        'Retreat | Live Monday 3',
+        'Retreat - Live Week 1 AM',
+        'Retreat - Live Week 2 AM',
+        'Retreat - Live Month 1 AM',
+        'Retreat - Live Month 2 AM',
+        'Retreat - Live Week 27 AM',
+        'Retreat - Live Monday 3 AMA',
+        'Retreat - Live Monday 1 Rest',
+        'Retreat - Live Monday 2 Rest',
+        'Retreat - Live Monday 1 AM Talk',
+        'Retreat - Live Monday 2 AM Talk',
+        'Retreat - Live Monday 1 PM Talk',
+        'Retreat - Live Monday 2 PM Talk',
+        'Retreat - Live Monday 1:30 PM Talk',
+        'Retreat - Live Week 1 AMA',
+        'Retreat - Live Week 2 AMA',
+        'Study - Stream Weekends 12',
       ]) {
         expect(withoutSchedule(title), title, reason: title);
       }

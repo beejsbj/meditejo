@@ -193,7 +193,10 @@ class AutoplaySheet extends ConsumerWidget {
     final playing = ref.watch(playerProvider.select((r) => r?.trackId));
     final id = playing ?? trackId;
     if (courseId == null || id == null) return null;
-    final pack = ref.watch(packDataProvider(packId: courseId)).value;
+    final pack = packForDisplay(
+      courseId,
+      ref.watch(packDataProvider(packId: courseId)),
+    ).value;
     if (pack == null) return null;
     final items = pack.playableTracks;
     final index = items.indexWhere((item) => item.id == id);
