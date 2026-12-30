@@ -1153,8 +1153,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                     requestAudioFocus()
                 }
                 
-                // Start playback, unless a countdown comes first
-                if (!cues.beginCountdown()) primaryPlayer.play()
+                if (!cues.beginCountdownOrSilence()) primaryPlayer.play()
                 
                 // Update notification
                 updateNotification()
@@ -1434,11 +1433,8 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         if (extendsTimeline()) {
             // What was walked through up to here counts before the jump.
             listening.sample(sessionPositionMs(), sessionRunning(), playbackSpeed(), !sessionInSilence())
-            if (cues.seekTo(position)) {
+            if (cues.seekTo(position, beforeReady = !launch.canControl(startPending))) {
                 listening.rebase(sessionPositionMs())
-                // A seek into the tail before the voice was ever ready ends it
-                // without passing READY, which is what starts these.
-                startPositionUpdates()
                 updateNotification()
                 // A seek within a hold or the tail moves no player event.
                 sessionPlayer?.invalidate()
@@ -1589,39 +1585,8 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 // Request audio focus before playing
                 requestAudioFocus()
 
-                // Only play if player is in a ready state
-                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) {
-                    primaryPlayer.play()
-                    
-                    // If background sound was previously playing, resume it
-                    if (backgroundSoundUri != null) {
-                        Log.d(TAG, "🔊 Resuming background sound if available")
-                        playBackgroundSound()
-                    }
-
-                    Log.d(TAG, "🔊 Primary player playback started")
-                } else {
-                    Log.w(TAG, "⚠️ Player not ready (state: $playbackState), waiting for STATE_READY")
-                    // Add listener to play when ready
-                    val playListener = object : Player.Listener {
-                        private var isHandled = false
-                        
-                        override fun onPlaybackStateChanged(state: Int) {
-                            if (state == Player.STATE_READY && !isHandled) {
-                                isHandled = true
-                                primaryPlayer.removeListener(this)
-                                primaryPlayer.play()
-                                
-                                if (backgroundSoundUri != null) {
-                                    playBackgroundSound()
-                                }
-                                
-                                Log.d(TAG, "🔊 Primary player playback started after becoming ready")
-                            }
-                        }
-                    }
-                    primaryPlayer.addListener(playListener)
-                }
+                primaryPlayer.play()
+                if (backgroundSoundUri != null) playBackgroundSound()
             }
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error in playPauseAudio: ${e.message}")

@@ -72,8 +72,8 @@ internal class CueEngine(
     // discontinuity is already accounted for. Cleared by the next seek.
     private var ownSeekToMs = -1L
     private var lastSeekOwn = false
-    // A seek into silence asked for during the countdown, taken when the voice starts.
-    private var seekAfterCountdownMs = -1L
+    // A seek into silence waits for the first READY and any countdown.
+    private var pendingSilenceMs = -1L
     // The countdown as it was sat through (a skipped one counts what ran), and
     // whether this session's added time has gone out with a completion.
     private var countdownSatMs = 0L
@@ -159,7 +159,7 @@ internal class CueEngine(
     fun prepareSession() {
         if (config == null) return
         stopTimers()
-        seekAfterCountdownMs = -1L
+        pendingSilenceMs = -1L
         countdownSatMs = 0L
         addedRealCounted = false
         resetSpoken()
@@ -170,12 +170,13 @@ internal class CueEngine(
     }
 
     /**
-     * Called when the voice is ready to play. Returns true when a countdown
-     * took over: the service must not play until [Host.startNarration].
+     * Called at first READY. A countdown or a resume into silence owns the
+     * clock until the voice should play (possibly never, for a tail).
      */
-    fun beginCountdown(): Boolean {
+    fun beginCountdownOrSilence(): Boolean {
         val cfg = config ?: return false
-        if (phase != Phase.PLAYING || started || cfg.countdownMs <= 0) return false
+        if (phase != Phase.PLAYING || started) return false
+        if (cfg.countdownMs <= 0) return startPendingSilence()
         phase = Phase.COUNTDOWN
         holdRemainingMs = cfg.countdownMs
         holdAnchor = SystemClock.elapsedRealtime()
@@ -217,6 +218,7 @@ internal class CueEngine(
     /** Cancels every timer and sound. The session is over or abandoned. */
     fun stop() {
         stopTimers()
+        pendingSilenceMs = -1L
         halfway.disarm()
         resetSpoken()
         timeline.clear()
@@ -359,10 +361,13 @@ internal class CueEngine(
             return !cfg.isTimer && !repeating() && phase != Phase.IDLE
         }
 
-    /** Position on the extended timeline. */
-    fun positionMs(): Long =
-        if (phase == Phase.ENDED) durationMs()
-        else timeline.positionMs(primary.currentPosition.coerceAtLeast(0L), mediaDurationMs())
+    // Pausing the countdown saves this position. Keep a pending Resume
+    // visible even while the player is still preparing at the start.
+    fun positionMs(): Long = when {
+        phase == Phase.ENDED -> durationMs()
+        pendingSilenceMs >= 0L -> pendingSilenceMs.coerceAtMost(durationMs())
+        else -> timeline.positionMs(primary.currentPosition.coerceAtLeast(0L), mediaDurationMs())
+    }
 
     /** Length of the extended timeline: the recording plus Extend. */
     fun durationMs(): Long = timeline.durationMs(mediaDurationMs())
@@ -433,7 +438,7 @@ internal class CueEngine(
      * stays paused. False when the session does not read as the extended
      * timeline (the caller seeks the player itself).
      */
-    fun seekTo(positionMs: Long): Boolean {
+    fun seekTo(positionMs: Long, beforeReady: Boolean = false): Boolean {
         if (!extendsTimeline) return false
         if (phase != Phase.PLAYING && phase != Phase.HOLD && phase != Phase.EXTENSION && phase != Phase.COUNTDOWN) return false
         val media = mediaDurationMs()
@@ -441,16 +446,17 @@ internal class CueEngine(
         val running = isSessionRunning()
         val speed = primary.playbackParameters.speed.toDouble()
         val spot = timeline.locate(positionMs, media)
-        // The countdown is not session time yet: the voice's place changes now,
-        // and a place in silence is taken when the voice starts.
-        if (phase == Phase.COUNTDOWN) {
-            seekAfterCountdownMs = -1L
+        // A tail seek goes to EOF. Before READY that can take the player
+        // straight from BUFFERING to ENDED, stranding the start callback.
+        // Voice seeks can still prime the desired part of the recording.
+        if (beforeReady || phase == Phase.COUNTDOWN) {
+            pendingSilenceMs = -1L
             when (spot) {
                 is ExtendedTimeline.Spot.Voice -> {
                     timeline.enterVoice(spot.holdsBehind)
                     seekVoice(spot.mediaMs)
                 }
-                else -> seekAfterCountdownMs = positionMs
+                else -> pendingSilenceMs = positionMs
             }
             return true
         }
@@ -560,10 +566,18 @@ internal class CueEngine(
         holdAnchor = 0L
         holdRemainingMs = 0L
         phase = Phase.PLAYING
-        host.startNarration()
-        val pending = seekAfterCountdownMs
-        seekAfterCountdownMs = -1L
-        if (pending < 0 || !seekTo(pending)) kick()
+        if (!startPendingSilence()) {
+            host.startNarration()
+            kick()
+        }
+    }
+
+    private fun startPendingSilence(): Boolean {
+        val pending = pendingSilenceMs
+        pendingSilenceMs = -1L
+        if (pending < 0 || !seekTo(pending) || !isSilent) return false
+        if (!isHoldRunning()) toggleHold()
+        return true
     }
 
     private fun runPlaying() {
