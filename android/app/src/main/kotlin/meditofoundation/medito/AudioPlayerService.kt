@@ -372,6 +372,9 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     // The session reached its true end: the voice, plus the extension if there
     // was one. The end bell is already ringing; the service lives until it is done.
     private fun finalizeSession(extensionFinished: Boolean, tailMs: Long) {
+        // The terminal state clears the bookmark even if the interlude
+        // keeps this queue alive until a later Stop.
+        launch.stopPlayback()
         stopPositionUpdates()
         // The last step was the tail's silence when there was one, not the voice.
         listening.sample(currentDurationMs(), true, playbackSpeed(), voice = !(extensionFinished && extendsTimeline()))
@@ -640,6 +643,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 }
 
                 override fun startSilence() {
+                    launch.playbackStarted(startPending, silence = true)
                     // The countdown can pause an already prepared ambient
                     // track. A silent Resume never starts the voice to wake it.
                     if (backgroundSoundUri != null && !backgroundMusicPlayer.playWhenReady &&
@@ -847,8 +851,10 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         if (!::primaryPlayer.isInitialized) return
         // The voice stopping for a hold does not stop the session. What was
         // walked through up to here was the voice, at its speed.
-        if (isPlaying) listening.rebase(sessionPositionMs())
-        else noteSessionRunningChanged(voice = true)
+        if (isPlaying) {
+            listening.rebase(sessionPositionMs())
+            if (notificationOwner != null) launch.playbackStarted(startPending)
+        } else noteSessionRunningChanged(voice = true)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -1795,8 +1801,21 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
     fun skipCountdown() { if (::cues.isInitialized) cues.skipCountdown() }
 
-    fun stopCues() {
-        if (::cues.isInitialized) cues.stop()
+    // One main-thread turn. Stopping cues first would discard the extended
+    // timeline. Returning the sample avoids sending a late player-state
+    // callback to a replacement, even one playing the same file.
+    fun stopWithPosition(): Map<String, Any>? = try {
+        if (notificationOwner != null && launch.canSavePosition(startPending) && !cues.isTimer) {
+            val track = trackFromCurrentMediaItem()
+            mapOf(
+                "trackId" to track.id,
+                "fileId" to track.fileId,
+                "positionMs" to sessionPositionMs(),
+                "durationMs" to sessionDurationMs(),
+            )
+        } else null
+    } finally {
+        stopAudio()
     }
 
     private fun resumeReady(): Boolean =

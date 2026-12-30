@@ -139,6 +139,23 @@ class NativeCueController {
     return channel.invokeMethod<void>('stop');
   }
 
+  /// On Android the service owns both the cues and the playback queue.
+  static Future<({int positionMs, int durationMs})?> stopPlayback(
+    PlaybackRequest? request,
+  ) async {
+    _retireSession();
+    final sample = await channel.invokeMapMethod<String, Object?>('stop');
+    if (sample == null) return null;
+    if (sample['trackId'] != request?.trackId ||
+        sample['fileId'] != request?.fileId) {
+      throw StateError('Unexpected recording at Stop');
+    }
+    return (
+      positionMs: sample['positionMs'] as int,
+      durationMs: sample['durationMs'] as int,
+    );
+  }
+
   static Future<void> abortStart() {
     _retireSession();
     return channel.invokeMethod<void>('abortStart');

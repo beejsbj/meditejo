@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:medito/services/library/library_store.dart';
 
 /// Remembers where the user is in a session, so it can be resumed, and brings
@@ -30,6 +32,37 @@ class PlaybackPositionTracker {
   var _wasPlaying = false;
   var _touched = false;
 
+  (String, String)? _stopped;
+  final _failedWrites = <String>{};
+
+  /// Registration has replaced the previous native queue. Samples can now
+  /// belong to a fresh playback of the very same file.
+  void beginPlayback() => _stopped = null;
+
+  /// Reserve the final write synchronously. Even a Retry before the platform
+  /// reply must wait for it, and a late poll must not undo it.
+  Future<void> onStop(
+    String trackId,
+    String fileId,
+    Future<({int positionMs, int durationMs})?> stopped,
+  ) {
+    _stopped = (trackId, fileId);
+    final ready = stopped.timeout(const Duration(seconds: 5));
+    final turn = (_queue, ready).wait.then((result) async {
+      _trackId = null;
+      final sample = result.$2;
+      if (sample == null) return;
+      await store.savePosition(
+        trackId,
+        sample.positionMs,
+        sample.durationMs,
+        fileId: fileId,
+      );
+      _failedWrites.remove(trackId);
+    });
+    return _enqueue(trackId, turn);
+  }
+
   /// One player state: the session's ID, the position and length in
   /// milliseconds, and whether it is playing or has finished.
   ///
@@ -43,6 +76,9 @@ class PlaybackPositionTracker {
     required bool isCompleted,
     String fileId = '',
   }) {
+    // A real terminal event may already be in transit. The service sends
+    // no stop position for a completed session, so keep its clear.
+    if (!isCompleted && _stopped == (trackId, fileId)) return Future.value();
     final turn = _queue.then(
       (_) => _handle(
         trackId: trackId,
@@ -53,8 +89,15 @@ class PlaybackPositionTracker {
         fileId: fileId,
       ),
     );
-    // A failed save must not stop the ones after it.
-    _queue = turn.then<void>((_) {}, onError: (Object _) {});
+    return _enqueue(trackId, turn);
+  }
+
+  Future<void> _enqueue(String trackId, Future<void> turn) {
+    // A failure leaves the queue usable, but its row cannot authorize
+    // Retry until a later save or clear for this track succeeds.
+    _queue = turn.catchError((Object _) {
+      _failedWrites.add(trackId);
+    });
     return turn;
   }
 
@@ -63,9 +106,18 @@ class PlaybackPositionTracker {
   /// A displaced recording can still have a save or clear in flight.
   /// Only a failed start may reuse its original request unconditionally.
   Future<int> retryPosition(String trackId, String fileId) async {
-    await _queue;
-    final point = await store.resumePoint(trackId);
-    return point != null && point.appliesTo(fileId) ? point.positionMs : 0;
+    while (true) {
+      final pending = _queue;
+      await pending;
+      if (!identical(pending, _queue)) continue;
+      if (_failedWrites.contains(trackId)) {
+        throw StateError('Could not save the current bookmark');
+      }
+      final point = await store.resumePoint(trackId);
+      if (identical(pending, _queue)) {
+        return point != null && point.appliesTo(fileId) ? point.positionMs : 0;
+      }
+    }
   }
 
   Future<void> _handle({
@@ -90,6 +142,7 @@ class PlaybackPositionTracker {
     if (isCompleted) {
       _wasPlaying = false;
       await store.clearPosition(trackId);
+      _failedWrites.remove(trackId);
       return;
     }
 
@@ -101,19 +154,18 @@ class PlaybackPositionTracker {
       await store.touchPlayed([trackId, ...await parentsOf(trackId)]);
     }
 
-    if (paused) {
-      _lastSavedMs = positionMs;
-      await store.savePosition(trackId, positionMs, durationMs, fileId: fileId);
-    } else if (isPlaying &&
-        (positionMs - _lastSavedMs).abs() >= interval.inMilliseconds) {
-      _lastSavedMs = positionMs;
+    if (paused ||
+        (isPlaying &&
+            (positionMs - _lastSavedMs).abs() >= interval.inMilliseconds)) {
       await store.savePosition(
         trackId,
         positionMs,
         durationMs,
         fileId: fileId,
-        notify: false,
+        notify: paused,
       );
+      _lastSavedMs = positionMs;
+      _failedWrites.remove(trackId);
     }
   }
 }

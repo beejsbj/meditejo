@@ -529,9 +529,9 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     if (restart || !_ownsPreparation) {
       final player = ref.read(playerProvider.notifier);
       final expected = player.preparation;
-      // A displaced recording can have progressed since its original
-      // request. A failed or unfinished start still retries that request.
-      if (!restart && _recordingLoaded && !_autoplayPending) {
+      // Downloads can play this same file even while the rejected route
+      // stays on the stack. Recheck every displaced recording on Retry.
+      if (!restart && !request.isTimer) {
         if (_readingPosition) return;
         setState(() => _readingPosition = true);
         try {
@@ -539,7 +539,10 @@ class _PlayerViewState extends ConsumerState<PlayerView>
               .read(playbackPositionTrackerProvider)
               .retryPosition(request.trackId, request.fileId)
               .timeout(const Duration(seconds: 5));
-          request = request.copyWith(startPositionMs: position);
+          // A failed Resume with no newer point still retries its seek.
+          if (position > 0 || _recordingLoaded) {
+            request = request.copyWith(startPositionMs: position);
+          }
         } catch (e) {
           // A read failure is not permission to start at zero.
           AppLogger.w('PLAYER', 'Could not read the current bookmark: $e');

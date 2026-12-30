@@ -8,6 +8,8 @@ internal class PlaybackLaunch {
     private var configuring: Any? = null
     private var retired = false
     private var resumeMs = 0L
+    private var started = false
+    private var resumed = false
     private var onReady: (() -> Unit)? = null
 
     // Notification actions are service starts too, even when they return early.
@@ -19,6 +21,8 @@ internal class PlaybackLaunch {
 
     fun register(): Any {
         resumeMs = 0L
+        resumed = false
+        started = false
         onReady = null
         retired = false
         registered = true
@@ -45,6 +49,7 @@ internal class PlaybackLaunch {
         !pending && onReady != null && resumeMs > 0L && resumeMs == positionMs
 
     fun resumeApplied() {
+        resumed = resumeMs > 0L
         resumeMs = 0L
         configuring = null
     }
@@ -63,7 +68,20 @@ internal class PlaybackLaunch {
         start()
     }
 
-    fun stopPlayback() { onReady = null }
+    // READY, a countdown and a successful seek alone are insufficient.
+    // Remember actual narration (or Resume into silence) through a pause
+    // or a seek that re-enters BUFFERING before the next position poll.
+    fun playbackStarted(pending: Boolean, silence: Boolean = false) {
+        if ((!silence || resumed) && canControl(pending)) started = true
+    }
+
+    fun canSavePosition(pending: Boolean) = started && canControl(pending)
+
+    fun stopPlayback() {
+        resumed = false
+        started = false
+        onReady = null
+    }
 
     fun canControl(pending: Boolean) = registered && canUseQueue(pending) && onReady == null
 

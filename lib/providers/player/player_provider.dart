@@ -294,6 +294,9 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
               cancelled: start.cancelled,
               canDispatch: () => start.active,
             );
+            if (start.active && ref.exists(playbackPositionTrackerProvider)) {
+              ref.read(playbackPositionTrackerProvider).beginPlayback();
+            }
           },
           playAudio: () =>
               _api.playAudio(pigeon.AudioData(url: url, track: trackData)),
@@ -356,13 +359,20 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     }
   }
 
-  void _stopAndroidAudio() {
-    // Stop can race service registration when the player is closed early.
-    unawaited(
-      _api.stopAudio().catchError((Object e) {
-        AppLogger.w('PLAYER', 'Could not stop Android audio: $e');
-      }),
-    );
+  Future<void> _stopAndroidAudio() async {
+    try {
+      final request = state;
+      final stopped = NativeCueController.stopPlayback(request);
+      if (request == null || request.isTimer) {
+        await stopped;
+      } else {
+        await ref
+            .read(playbackPositionTrackerProvider)
+            .onStop(request.trackId, request.fileId, stopped);
+      }
+    } catch (e) {
+      AppLogger.w('PLAYER', 'Could not stop or save Android playback: $e');
+    }
   }
 
   void stop() {
@@ -370,12 +380,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     _cancelStart();
     if (starting) return;
     if (Platform.isAndroid) {
-      unawaited(
-        NativeCueController.stop().catchError((Object e) {
-          AppLogger.w('PLAYER', 'Could not stop Android cues: $e');
-        }),
-      );
-      _stopAndroidAudio();
+      unawaited(_stopAndroidAudio());
     } else {
       _stopIosAudio();
     }

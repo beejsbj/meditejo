@@ -276,6 +276,20 @@ class LibraryStore {
     fileId: row.fileId,
   );
 
+  // Retry a transient database failure once, in place. Never replay a
+  // failed mutation over a newer explicit clear or save.
+  int _positionWrite = 0;
+
+  Future<void> _writePosition(Future<void> Function() write) async {
+    final turn = ++_positionWrite;
+    try {
+      await write();
+    } catch (_) {
+      if (turn != _positionWrite) rethrow;
+      await write();
+    }
+  }
+
   /// Remembers where the user is. A position at the very start, or within
   /// [finishedWithin] of the end, is not worth resuming and clears the mark.
   ///
@@ -293,16 +307,18 @@ class LibraryStore {
         durationMs > 0 &&
         positionMs >= durationMs - finishedWithin.inMilliseconds;
     if (positionMs < minimumResume.inMilliseconds || nearEnd) {
-      await db.clearPosition(trackId);
+      await _writePosition(() => db.clearPosition(trackId));
     } else {
-      await db.savePosition(trackId, positionMs, durationMs, fileId: fileId);
+      await _writePosition(
+        () => db.savePosition(trackId, positionMs, durationMs, fileId: fileId),
+      );
     }
     if (notify) positionsRevision.value++;
   }
 
   Future<void> clearPosition(String trackId) async {
     await _ready();
-    await db.clearPosition(trackId);
+    await _writePosition(() => db.clearPosition(trackId));
     positionsRevision.value++;
   }
 

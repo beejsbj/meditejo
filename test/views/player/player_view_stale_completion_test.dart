@@ -29,12 +29,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../helpers/memory_session_store.dart';
 
 class _DisplacedStore extends MemorySessionStore {
+  _DisplacedStore({this.hasPoint = true});
+  final bool hasPoint;
   final lookup = Completer<void>();
 
   @override
   Future<ResumePoint?> resumePoint(String trackId) async {
     await lookup.future;
-    return trackId == _welcome.trackId
+    return hasPoint && trackId == _welcome.trackId
         ? const ResumePoint(
             positionMs: 754000,
             durationMs: 3600000,
@@ -494,6 +496,12 @@ void main() {
         },
         overrides: [
           playerProvider.overrideWith(() => player),
+          playbackPositionTrackerProvider.overrideWithValue(
+            PlaybackPositionTracker(
+              _DisplacedStore(hasPoint: false)..lookup.complete(),
+              parentsOf: (_) async => [],
+            ),
+          ),
           cueScopeForRequestProvider.overrideWith(
             (ref, request) async =>
                 const CueScope(CueKind.practice, courseId: 'course'),
@@ -748,15 +756,25 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
-  for (final scenario in ['recording', 'timer', 'replacement', 'pending']) {
+  for (final scenario in [
+    'recording',
+    'timer',
+    'replacement',
+    'pending',
+    'download',
+  ]) {
     final timer = scenario == 'timer';
     final pending = scenario == 'pending';
-    final replacement = scenario == 'replacement' || pending;
+    final download = scenario == 'download';
+    final replacement = scenario == 'replacement' || pending || download;
+    final next = download ? _welcome : _welcome.copyWith(trackId: 'timer-60');
     testWidgets(
       timer
           ? 'a timed-out timer with countdown can Retry'
           : pending
           ? 'Back from a Timer replacing a pending recording offers Retry'
+          : download
+          ? 'Retry after rejection resumes a newer play from Downloads'
           : replacement
           ? 'Retry reclaims the recording after Open Timer and Back'
           : 'Android rejection shows Retry for the same session',
@@ -768,7 +786,8 @@ void main() {
                 duration: 60000,
               )
             : _welcome;
-        final player = _RetryPlayer(request);
+        final player = _RetryPlayer(request)..seekable = download;
+        final store = _DisplacedStore(hasPoint: download)..lookup.complete();
         final sleep = _SleepEngine();
         var clock = DateTime(2026, 11, 25, 23);
         await tester.pumpWidget(
@@ -779,6 +798,9 @@ void main() {
             },
             overrides: [
               playerProvider.overrideWith(() => player),
+              playbackPositionTrackerProvider.overrideWithValue(
+                PlaybackPositionTracker(store, parentsOf: (_) async => []),
+              ),
               sleepTimerEngineProvider.overrideWithValue(sleep),
               cueScopeForRequestProvider.overrideWith(
                 (ref, request) async => const CueScope(CueKind.practice),
@@ -817,7 +839,7 @@ void main() {
           final navigator = Navigator.of(
             tester.element(find.byType(PlayerView)),
           );
-          player.prepare(_welcome.copyWith(trackId: 'timer-60'));
+          player.prepare(next);
           unawaited(
             navigator.push<void>(
               MaterialPageRoute(
@@ -830,7 +852,7 @@ void main() {
           navigator.pop();
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 500));
-          expect(player.requests.last.trackId, 'timer-60');
+          expect(player.requests.last.trackId, next.trackId);
           expect(find.text('Retry'), findsOneWidget);
         }
         if (scenario == 'recording') {
@@ -847,8 +869,8 @@ void main() {
         }
         expect(player.requests, [
           request,
-          if (replacement) _welcome.copyWith(trackId: 'timer-60'),
-          request,
+          if (replacement) next,
+          download ? request.copyWith(startPositionMs: 754000) : request,
         ]);
         expect(find.text('Retry'), findsNothing);
         if (scenario == 'recording') {

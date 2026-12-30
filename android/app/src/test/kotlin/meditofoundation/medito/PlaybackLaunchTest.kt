@@ -4,6 +4,42 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackLaunchTest {
+    @Test fun stopOnlySavesAfterPlaybackAndNeverReusesThePreviousStart() {
+        val launch = PlaybackLaunch()
+        launch.register()
+        launch.beginPlayback {}
+        launch.playbackStarted(false) // callback while still preparing
+        launch.playerReady(false)
+        launch.playbackStarted(false, silence = true)
+        assertFalse(launch.canSavePosition(false)) // no voice on Restart
+        launch.playbackStarted(false)
+        assertTrue(launch.canSavePosition(false))
+        assertFalse(launch.canSavePosition(true))
+        launch.register()
+        launch.beginPlayback {}
+        launch.playerReady(false)
+        assertFalse(launch.canSavePosition(false))
+        launch.playbackStarted(false)
+        launch.stopPlayback() // terminal or previous Stop
+        assertFalse(launch.canSavePosition(false))
+    }
+
+    @Test fun resumeSeekIsNotPlaybackAndAnAbortCannotFlushIt() {
+        val launch = PlaybackLaunch()
+        launch.register()
+        launch.expectResume(754_000L)
+        launch.beginPlayback {}
+        launch.playbackStarted(false)
+        assertFalse(launch.canSavePosition(false))
+        launch.resumeApplied()
+        launch.playerReady(false)
+        assertFalse(launch.canSavePosition(false))
+        launch.playbackStarted(false, silence = true) // a running silent Resume
+        assertTrue(launch.canSavePosition(false))
+        launch.abort()
+        assertFalse(launch.canSavePosition(false))
+    }
+
     @Test fun notificationActionAdvancesTheIdUsedToRetireAFailedSeek() {
         val launch = PlaybackLaunch()
         assertNull(launch.abort())

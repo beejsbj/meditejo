@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
@@ -7,6 +8,40 @@ import 'package:medito/services/library/library_store.dart';
 import 'package:medito/services/library/playback_position_tracker.dart';
 
 import '../../helpers/library_fixtures.dart';
+
+class _PositionDb extends LibraryDatabase {
+  _PositionDb() : super(NativeDatabase.memory());
+
+  int failingClears = 0;
+  Future<void> Function()? beforeFailure;
+
+  @override
+  Future<void> clearPosition(String trackId) async {
+    if (failingClears > 0) {
+      failingClears--;
+      await beforeFailure?.call();
+      throw StateError('clear failed');
+    }
+    return super.clearPosition(trackId);
+  }
+}
+
+class _SlowReadStore extends LibraryStore {
+  _SlowReadStore(super.db);
+
+  final reading = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<ResumePoint?> resumePoint(String trackId) async {
+    final point = await super.resumePoint(trackId);
+    if (!reading.isCompleted) {
+      reading.complete();
+      await release.future;
+    }
+    return point;
+  }
+}
 
 void main() {
   late LibraryDatabase db;
@@ -71,6 +106,126 @@ void main() {
     await store.savePosition('lib-track-1', 45000, 600000, fileId: 'other');
     expect(await tracker.retryPosition('lib-track-1', 'file'), 0);
     expect(await tracker.retryPosition('lib-track-1', 'other'), 45000);
+  });
+
+  test('Stop waits for a seek before the next native poll', () async {
+    const id = 'lib-track-1';
+    await play(30000);
+    await play(33000, playing: false);
+    final reply = Completer<({int positionMs, int durationMs})?>();
+    final stop = tracker.onStop(id, '', reply.future);
+    final retry = tracker.retryPosition(id, '');
+    await play(31000); // Already in transit when Stop was dispatched.
+    reply.complete((positionMs: 34700, durationMs: 600000));
+    await stop;
+    expect(await retry, 34700);
+    await play(50000);
+    expect(await tracker.retryPosition(id, ''), 34700);
+    tracker.beginPlayback();
+    await play(45000);
+    expect(await tracker.retryPosition(id, ''), 45000);
+  });
+
+  test(
+    'a terminal event in flight still clears the stopped recording',
+    () async {
+      const id = 'lib-track-1';
+      await play(30000);
+      final stop = tracker.onStop(id, '', Future.value(null));
+      final end = play(600000, playing: false, done: true);
+      await Future.wait([stop, end]);
+      expect(await tracker.retryPosition(id, ''), 0);
+    },
+  );
+
+  test(
+    'an unstarted Stop preserves the row and a failed Stop blocks Retry',
+    () async {
+      const id = 'lib-track-1';
+      await store.savePosition(id, 30000, 600000, fileId: 'a');
+      await tracker.onStop(id, 'a', Future.value(null));
+      expect(await tracker.retryPosition(id, 'a'), 30000);
+      tracker.beginPlayback();
+      final stop = tracker.onStop(
+        id,
+        'a',
+        Future.error(StateError('lost reply')),
+      );
+      await expectLater(stop, throwsA(anything));
+      await expectLater(tracker.retryPosition(id, 'a'), throwsStateError);
+    },
+  );
+
+  test(
+    'a failed save cannot authorize an older row or an empty result',
+    () async {
+      await play(30000);
+      await db.customStatement(
+        "CREATE TRIGGER reject_save BEFORE INSERT ON playback_positions "
+        "BEGIN SELECT RAISE(FAIL, 'save failed'); END",
+      );
+      for (final id in ['lib-track-1', 'lib-track-2']) {
+        await expectLater(play(90000, id: id), throwsA(anything));
+        await expectLater(tracker.retryPosition(id, 'a'), throwsStateError);
+      }
+      await db.customStatement('DROP TRIGGER reject_save');
+      await play(90001, id: 'lib-track-2');
+      expect(await tracker.retryPosition('lib-track-2', 'a'), 90001);
+      await expectLater(
+        tracker.retryPosition('lib-track-1', 'a'),
+        throwsStateError,
+      );
+    },
+  );
+
+  test(
+    'a clear retries once, then blocks Retry until a successful write',
+    () async {
+      final flaky = _PositionDb();
+      addTearDown(flaky.close);
+      store = LibraryStore(flaky);
+      tracker = PlaybackPositionTracker(store, parentsOf: (_) async => []);
+      await play(30000);
+      flaky.failingClears = 1;
+      await play(590000, playing: false);
+      expect(await tracker.retryPosition('lib-track-1', 'a'), 0);
+      await play(60000);
+      flaky.failingClears = 2;
+      final clear = play(600000, done: true, playing: false);
+      final retry = tracker.retryPosition('lib-track-1', 'a');
+      await Future.wait([
+        expectLater(clear, throwsStateError),
+        expectLater(retry, throwsStateError),
+      ]);
+      expect((await store.resumePoint('lib-track-1'))!.positionMs, 60000);
+      await play(600000, done: true, playing: false);
+      expect(await tracker.retryPosition('lib-track-1', 'a'), 0);
+    },
+  );
+
+  test('a late failed clear cannot be replayed over a newer write', () async {
+    const id = 'lib-track-1';
+    final flaky = _PositionDb();
+    addTearDown(flaky.close);
+    store = LibraryStore(flaky);
+    tracker = PlaybackPositionTracker(store, parentsOf: (_) async => []);
+    await play(30000);
+    flaky.failingClears = 1;
+    flaky.beforeFailure = () =>
+        store.savePosition(id, 45000, 600000, fileId: 'b');
+    await expectLater(play(590000, playing: false), throwsStateError);
+    expect((await store.resumePoint(id))!.positionMs, 45000);
+  });
+
+  test('Retry discards a DB read overtaken by a same-file save', () async {
+    final slow = _SlowReadStore(db);
+    tracker = PlaybackPositionTracker(slow, parentsOf: (_) async => []);
+    await play(30000);
+    final retry = tracker.retryPosition('lib-track-1', 'a');
+    await slow.reading.future;
+    await play(354000);
+    slow.release.complete();
+    expect(await retry, 354000);
   });
 
   test('saves every few seconds of listening, quietly', () async {
