@@ -746,10 +746,13 @@ internal class CueEngine(
             queueSpoken(cfg, CueMath.halfwayVoiceBase(sessionMs, endMs, rang), rang)
         }
         halfwayAtMs = halfway.nextCheckMs(sessionMs, endMs)
-        if (sessionMs >= spokenAtMs) {
+        // A pulse can take us to the pending decoder poll in this tick.
+        // Do not force a further Handler wake past its last eligible instant.
+        val voiceNow = voiceClock()
+        if (voiceNow >= spokenAtMs) {
             val due = spokenDueMs
             spokenAtMs = Double.MAX_VALUE
-            if (cfg.hasSpoken && CueMath.spokenAllowed(due, sessionMs, endMs)) speakNext(cfg, due)
+            if (cfg.hasSpoken && CueMath.spokenAllowed(due, voiceNow, endMs)) speakNext(cfg, due)
         }
     }
 
@@ -819,15 +822,18 @@ internal class CueEngine(
         spokenRetry.clear()
     }
 
+    private fun voiceClock(): Double {
+        if (spokenAtMs == Double.MAX_VALUE || phase != Phase.PLAYING) return sessionMs
+        val speed = primary.playbackParameters.speed.toDouble()
+        return CueMath.advance(sessionMs, lastPositionMs, primary.currentPosition, speed)
+    }
+
     private fun scheduleNext(maxDelayMs: Long = Long.MAX_VALUE) {
         val next = minOf(intervalAtMs, beatAtMs, halfwayAtMs, nextHoldAtMs(), spokenAtMs)
         if (next == Double.MAX_VALUE && maxDelayMs == Long.MAX_VALUE) return
         // Playing a pulse or preloading a line can consume some of the
         // remaining wait. Do not move the baseline used by the next tick.
-        val voiceNow = if (spokenAtMs != Double.MAX_VALUE && phase == Phase.PLAYING) {
-            CueMath.advance(sessionMs, lastPositionMs, primary.currentPosition, primary.playbackParameters.speed.toDouble())
-        } else sessionMs
-        val wait = CueMath.nextCueWait(next, sessionMs, spokenAtMs, voiceNow)
+        val wait = CueMath.nextCueWait(next, sessionMs, spokenAtMs, voiceClock())
         val delay = minOf(maxOf(wait, 1.0), 1000.0, maxDelayMs.toDouble()).toLong()
         handler.postDelayed(tick, maxOf(delay, 1L))
     }
