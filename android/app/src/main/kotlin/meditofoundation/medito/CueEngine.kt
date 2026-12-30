@@ -97,6 +97,7 @@ internal class CueEngine(
     // time), where the next line is looked for, what this sit has already
     // played or exhausted (even after a reshuffle), and the last line
     // said, to free once the next is.
+    private var spokenDueMs = Double.MAX_VALUE
     private var spokenAtMs = Double.MAX_VALUE
     private var spokenCursor = 0
     private val spokenConsumed = HashSet<String>()
@@ -743,9 +744,9 @@ internal class CueEngine(
         }
         halfwayAtMs = halfway.nextCheckMs(sessionMs, endMs)
         if (sessionMs >= spokenAtMs) {
-            val due = spokenAtMs
+            val due = spokenDueMs
             spokenAtMs = Double.MAX_VALUE
-            if (CueMath.spokenAllowed(due, sessionMs, endMs)) speakNext(cfg, due, endMs)
+            if (cfg.hasSpoken && CueMath.spokenAllowed(due, sessionMs, endMs)) speakNext(cfg, due)
         }
     }
 
@@ -753,11 +754,13 @@ internal class CueEngine(
 
     /** An interval came at [atMs]: its line follows, after the bell when it rang. */
     private fun queueSpoken(cfg: CueConfig, atMs: Double, bellRang: Boolean) {
-        if (cfg.hasSpoken) spokenAtMs = CueMath.spokenAt(atMs, bellRang)
+        if (!cfg.hasSpoken) return
+        spokenDueMs = CueMath.spokenAt(atMs, bellRang)
+        spokenAtMs = spokenDueMs
     }
 
     /** Says the next line not yet said this sit, if any is left. */
-    private fun speakNext(cfg: CueConfig, due: Double, endMs: Double?) {
+    private fun speakNext(cfg: CueConfig, due: Double) {
         val i = CueMath.nextSpoken(cfg.spokenLines, spokenConsumed, spokenCursor)
         if (i < 0) return
         val line = cfg.spokenLines[i]
@@ -768,21 +771,20 @@ internal class CueEngine(
         // letting it start after a pause or inside the quiet minute.
         // Bell, pulse and preload can cross the boundary during this tick.
         // Read the live clock without advancing the next tick's baseline.
-        val allowed = when (phase) {
-            Phase.PLAYING -> {
-                if (!primary.isPlaying) return
-                val speed = primary.playbackParameters.speed.toDouble()
-                val position = primary.currentPosition
-                val now = CueMath.advance(sessionMs, lastPositionMs, position, speed)
-                CueMath.spokenAllowed(due, now, remainingEndMs(speed, now, position))
-            }
-            Phase.HOLD, Phase.EXTENSION -> timeline.silenceRunning &&
-                CueMath.spokenAllowed(due, silenceStartSessionMs + timeline.silenceElapsedMs(), endMs)
-            else -> false
-        }
-        if (!allowed) return
+        if (phase != Phase.PLAYING || !primary.isPlaying) return
+        val speed = primary.playbackParameters.speed.toDouble()
+        val position = primary.currentPosition
+        val now = CueMath.advance(sessionMs, lastPositionMs, position, speed)
+        if (!CueMath.spokenAllowed(due, now, remainingEndMs(speed, now, position))) return
         val started = sounds.play(line, cfg.spokenVolume, allowDeferred = false)
-        if (spokenRetry.waitFor(line, !started && sounds.isLoading(line))) return
+        val loading = !started && sounds.isLoading(line)
+        if (loading && cfg.hasHalfway) {
+            // No later interval. Poll only within the original clock window.
+            val deadline = due + CueMath.SPOKEN_LATE_TOLERANCE_MS
+            if (now < deadline) spokenAtMs = minOf(now + 100.0, deadline)
+            return
+        }
+        if (spokenRetry.waitFor(line, loading)) return
         // An unreadable clip must not hold up the rest of a pack.
         spokenConsumed.add(line)
         spokenCursor = i + 1

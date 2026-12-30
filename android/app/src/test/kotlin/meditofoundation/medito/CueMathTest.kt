@@ -233,6 +233,16 @@ class CueMathTest {
         assertTrue(retry.waitFor("another", loading = true))
     }
 
+    @Test fun reshufflingTwoStalledClipsDoesNotRenewEitherRetry() {
+        val retry = SpokenRetry()
+        assertTrue(retry.waitFor("A", loading = true))
+        assertTrue(retry.waitFor("B", loading = true))
+        assertFalse(retry.waitFor("A", loading = true))
+        assertFalse(retry.waitFor("B", loading = true))
+        retry.clear()
+        assertTrue(retry.waitFor("A", loading = true))
+    }
+
     @Test fun noLineIsSpokenTwiceEvenAfterAReshuffle() {
         val played = HashSet<String>()
         val first = listOf("a", "b", "c")
