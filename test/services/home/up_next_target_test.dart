@@ -104,6 +104,37 @@ void main() {
     },
   );
 
+  test(
+    'cold tap keeps Continue active until the local check finishes',
+    () async {
+      final ready = Completer<List<ContinueItem>>();
+      final detached = Completer<void>();
+      final cold = ProviderContainer(
+        overrides: [
+          libraryStoreProvider.overrideWithValue(store),
+          continueItemsProvider.overrideWith((ref) async {
+            ref.onCancel(() {
+              if (!detached.isCompleted) detached.complete();
+            });
+            return ready.future;
+          }),
+        ],
+      );
+      addTearDown(cold.dispose);
+      store.hold = Completer<void>();
+      final tap = resolveUpNextVideoTap(cold, _ios(target));
+      await cold.pump();
+      expect(detached.isCompleted, isFalse);
+      ready.complete([row]);
+      await store.checking.future;
+      expect(detached.isCompleted, isFalse);
+      store.hold!.complete();
+      expect(await tap, same(row));
+      await cold.pump();
+      expect(detached.isCompleted, isTrue);
+    },
+  );
+
   test('ordinary links and other widgets cannot acquire playlist context', () {
     for (final uri in [
       'meditejo://tracks/$_video',
