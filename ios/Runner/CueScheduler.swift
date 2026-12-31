@@ -909,10 +909,15 @@ final class RecordingStartReceipt {
 
     init(sourceId: String) { self.sourceId = sourceId }
 
-    func observe(_ position: Int) {
+    // Match just_audio's UriAudioSource.position: streams can have a nonzero
+    // seekable origin. Subtract in CMTime before converting to milliseconds.
+    func observe(_ itemTime: CMTime, seekableStart: CMTime? = nil) -> Bool {
+        let seconds = CMTimeSubtract(itemTime, seekableStart ?? .zero).seconds
+        guard seconds.isFinite, seconds >= 0 else { return false }
         lock.lock()
         defer { lock.unlock() }
-        if positionMs == nil { positionMs = position }
+        if positionMs == nil { positionMs = Int(seconds * 1000) }
+        return true
     }
 
     var sample: [String: Any]? {
@@ -974,10 +979,8 @@ final class CueChannel {
                     guard status == .playing,
                           let item = player.currentItem as? IndexedPlayerItem,
                           item.audioSource?.sourceId == sourceId else { return nil }
-                    let seconds = item.currentTime().seconds
-                    guard seconds.isFinite else { return nil }
-                    let position = Int(seconds * 1000)
-                    receipt.observe(position)
+                    let origin = item.seekableTimeRanges.last?.timeRangeValue.start
+                    guard receipt.observe(item.currentTime(), seekableStart: origin) else { return nil }
                     return item
                 }
             }

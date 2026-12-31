@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:medito/providers/player/ios_audio_handler.dart';
 import 'package:medito/providers/player/player_provider.dart';
 import 'package:medito/services/audio/extended_playback.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -67,6 +68,10 @@ class AudioStateProvider implements MeditoAudioServiceCallbackApi {
 }
 
 class AudioStateNotifier extends Notifier<PlaybackState> {
+  AudioStateNotifier({this.iosHandler});
+
+  final IosAudioHandler? iosHandler;
+
   @override
   PlaybackState build() {
     final initialState = PlaybackState(
@@ -88,45 +93,65 @@ class AudioStateNotifier extends Notifier<PlaybackState> {
       ),
     );
 
-    if (Platform.isIOS) {
+    final handler = iosHandler ?? (Platform.isIOS ? iosAudioHandler : null);
+    if (handler != null) {
       var mediaPositionMs = 0;
       var mediaDurationMs = 0;
       // As on Android, a guided session reads as if the recording were longer
       // by its Extend; on iOS all of it comes after the recording.
-      ({int positionMs, int durationMs}) extended() => extendedIosPlayback(
-        positionMs: mediaPositionMs,
-        mediaDurationMs: mediaDurationMs,
-        extensionMs: iosAudioHandler.extensionMs,
-        extensionRemainingMs: iosAudioHandler.extensionRemainingMs,
-      );
+      ({int positionMs, int durationMs}) extended({bool completed = false}) =>
+          extendedIosPlayback(
+            positionMs: mediaPositionMs,
+            mediaDurationMs: mediaDurationMs,
+            extensionMs: handler.extensionMs,
+            // Swift releases its clock before publishing the terminal sample.
+            extensionRemainingMs: completed ? 0 : handler.extensionRemainingMs,
+          );
 
-      iosAudioHandler.iosStateStream.listen((event) {
-        var playerState = event.playerState;
+      // The initial hold also covers the handoff to Swift with no Extend.
+      // Only a running extension clock can establish silent Resume progress.
+      bool playingSilence() {
+        final remaining = handler.extensionRemainingMs;
+        return remaining != null &&
+            remaining < handler.extensionMs &&
+            handler.playing;
+      }
+
+      final transport = handler.iosStateStream.listen((event) {
+        final playerState = event.playerState;
         final isCompleted =
             playerState.processingState == ProcessingState.completed;
         mediaPositionMs = event.position.inMilliseconds;
         mediaDurationMs = event.duration.inMilliseconds;
         // Publish the matching recording and position in the same event.
-        final timeline = extended();
+        final timeline = extended(completed: isCompleted);
         state = state.copyWith(
           position: timeline.positionMs,
           duration: timeline.durationMs,
           speed: Speed(speed: event.speed),
           track: event.track,
           isRecordingPlaying: event.isRecordingPlaying,
-          isPlaying: event.playerState.playing,
+          isPlayingSilence: playingSilence(),
+          // just_audio can leave playing true at the end of the item.
+          isPlaying: !isCompleted && playerState.playing,
           isBuffering: playerState.processingState == ProcessingState.buffering,
           isSeeking: false,
           isCompleted: isCompleted,
         );
       });
-      iosAudioHandler.extensionRemainingStream.listen((_) {
+      final clock = handler.extensionRemainingStream.listen((_) {
+        if (!handler.extending || state.isCompleted) return;
         final timeline = extended();
         state = state.copyWith(
           position: timeline.positionMs,
           duration: timeline.durationMs,
+          isPlaying: handler.playing,
+          isRecordingPlaying: false,
+          isPlayingSilence: playingSilence(),
         );
       });
+      ref.onDispose(transport.cancel);
+      ref.onDispose(clock.cancel);
     }
 
     return initialState;
@@ -171,6 +196,7 @@ extension PlaybackStateExt on PlaybackState {
     int? position,
     bool? isPlaying,
     bool? isRecordingPlaying,
+    bool? isPlayingSilence,
     bool? isBuffering,
     bool? isSeeking,
     bool? isCompleted,
@@ -183,6 +209,7 @@ extension PlaybackStateExt on PlaybackState {
       position: position ?? this.position,
       isPlaying: isPlaying ?? this.isPlaying,
       isRecordingPlaying: isRecordingPlaying ?? this.isRecordingPlaying,
+      isPlayingSilence: isPlayingSilence ?? this.isPlayingSilence,
       isBuffering: isBuffering ?? this.isBuffering,
       isSeeking: isSeeking ?? this.isSeeking,
       isCompleted: isCompleted ?? this.isCompleted,

@@ -10,6 +10,7 @@ import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/models/player/playback_request.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:medito/providers/background_sounds/background_sounds_notifier.dart';
+import 'package:medito/providers/player/audio_state_provider.dart';
 import 'package:medito/providers/player/player_provider.dart'
     show iosAudioHandler;
 import 'package:medito/providers/player/ios_audio_handler.dart';
@@ -636,6 +637,94 @@ void main() {
       expect(handler.sessionCompleted, isTrue);
     },
   );
+
+  for (final terminalOnly in [false, true]) {
+    test(
+      'iOS Resume in Extend, ${terminalOnly ? "end before first tick" : "running clock"}',
+      () async {
+        const voice = Duration(minutes: 12);
+        const path = '/documents/file.mp3';
+        final clock = Completer<Map<String, int>>();
+        _mockSwift({'begin': 5000, 'state': clock.future});
+        final streams = _Streams();
+        final player = streams.player();
+        when(() => player.speedStream).thenAnswer((_) => Stream.value(1.0));
+        when(
+          () => player.bufferedPositionStream,
+        ).thenAnswer((_) => Stream.value(voice));
+        when(
+          () => player.durationStream,
+        ).thenAnswer((_) => Stream.value(voice));
+        when(
+          () => player.setFilePath(path, tag: any(named: 'tag')),
+        ).thenAnswer((_) async => voice);
+        when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
+        final handler = _WiredHandler(player);
+        final container = ProviderContainer(
+          overrides: [
+            audioStateProvider.overrideWith(
+              () => AudioStateNotifier(iosHandler: handler),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        pigeon.PlaybackState sample() => container.read(audioStateProvider);
+        sample();
+
+        final request = _guided.copyWith(startPositionMs: 754000);
+        await handler.setUrl(
+          path,
+          request,
+          pigeon.Track(
+            id: request.trackId,
+            fileId: request.fileId,
+            title: request.title,
+            description: '',
+            imageUrl: '',
+            playbackId: 42,
+          ),
+        );
+        await handler.configureCues(
+          const CueSettings(countdownSeconds: 5, extendMinutes: 3),
+          request,
+        );
+        await handler.play();
+        streams.position.add(voice);
+        streams.playerState.add(PlayerState(false, ProcessingState.ready));
+        await _settle();
+        expect(sample().isPlaying, isTrue);
+        expect(sample().isPlayingSilence, isNot(isTrue), reason: 'countdown');
+
+        // A Resume seek can go straight to voice end, without a voice start.
+        await _fromSwift('countdownFinished');
+        streams.playerState.add(PlayerState(true, ProcessingState.completed));
+        streams.processing.add(ProcessingState.completed);
+        await _settle();
+        if (!terminalOnly) {
+          clock.complete({'extensionRemainingMs': 78000});
+          await _settle();
+          expect(sample().track.playbackId, 42);
+          expect(sample().position, 822000);
+          expect(sample().isPlaying, isTrue);
+          expect(sample().isPlayingSilence, isTrue);
+          expect(sample().isRecordingPlaying, isFalse);
+        }
+
+        // just_audio may still have playing=true at the terminal sample.
+        await _fromSwift('sessionEnded', {
+          'extensionFinished': true,
+          'tailMs': 0,
+        });
+        if (terminalOnly) clock.complete({'extensionRemainingMs': 78000});
+        await _settle();
+        expect(sample().isCompleted, isTrue);
+        expect(sample().position, 900000);
+        expect(sample().duration, 900000);
+        expect(sample().isPlaying, isFalse);
+        expect(sample().isPlayingSilence, isFalse);
+      },
+    );
+  }
 
   test('the native load and recording tag share the exact source ID', () async {
     _messenger.setMockMethodCallHandler(

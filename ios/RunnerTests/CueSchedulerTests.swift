@@ -1,3 +1,4 @@
+import CoreMedia
 import XCTest
 @testable import Runner
 
@@ -7,14 +8,24 @@ class CueSchedulerTests: XCTestCase {
     func testStopCanReadAnObservedStartBeforeDelivery() {
         let first = RecordingStartReceipt(sourceId: "voice-1")
         XCTAssertNil(first.sample)
-        first.observe(350)
-        first.observe(400)
+        XCTAssertTrue(first.observe(CMTime(value: 350, timescale: 1000)))
+        XCTAssertTrue(first.observe(CMTime(value: 400, timescale: 1000)))
         XCTAssertEqual(first.sample?["sourceId"] as? String, "voice-1")
         XCTAssertEqual(first.sample?["positionMs"] as? Int, 350)
         let retry = RecordingStartReceipt(sourceId: "voice-2")
         XCTAssertNil(retry.sample)
-        retry.observe(0)
+        XCTAssertTrue(retry.observe(.zero))
         XCTAssertEqual(retry.sample?["positionMs"] as? Int, 0)
+    }
+
+    func testStreamStartIsRelativeToTheSeekableRange() {
+        let start = RecordingStartReceipt(sourceId: "stream")
+        let origin = CMTime(value: 100, timescale: 1)
+        XCTAssertFalse(start.observe(.invalid, seekableStart: origin))
+        XCTAssertFalse(start.observe(.zero, seekableStart: origin))
+        XCTAssertNil(start.sample)
+        XCTAssertTrue(start.observe(CMTime(value: 100350, timescale: 1000), seekableStart: origin))
+        XCTAssertEqual(start.sample?["positionMs"] as? Int, 350)
     }
 
     func testConstantBpmBeatsAreEvenlySpaced() {
