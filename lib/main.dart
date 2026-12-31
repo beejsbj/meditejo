@@ -211,7 +211,7 @@ class _ParentWidgetState extends ConsumerState<ParentWidget>
     super.initState();
     _setUpSystemUi();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(_recoverPreviousSession());
+    unawaited(recoverPreviousSession(isIOS: Platform.isIOS));
     unawaited(prepareDharmaSeed(ref));
     unawaited(startFeedRefresh(ref));
     unawaited(startUpdateCheck(ref));
@@ -225,11 +225,6 @@ class _ParentWidgetState extends ConsumerState<ParentWidget>
   }
 
   Timer? _dayTick;
-
-  Future<void> _recoverPreviousSession() async {
-    await retryCompletionReminders();
-    if (Platform.isIOS) await processPendingCompletedTracks();
-  }
 
   void _setUpSystemUi() {
     // Set default system UI style - will be updated in build method when theme is available

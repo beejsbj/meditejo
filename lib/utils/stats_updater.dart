@@ -115,6 +115,7 @@ Future<void> _rescheduleReminders({
       prefs: prefs,
       reminders: ReminderProvider(),
       onIncomplete: onIncomplete,
+      onChoiceRepaired: _refreshRecoveredChoice,
     );
     final context = navigatorKey.currentContext;
     await scheduler.rescheduleAfterSession(
@@ -254,6 +255,22 @@ Future<void> get pendingCompletionReminders =>
 // so the marker carries no listening details and cannot revive a deletion.
 int _refreshAttempt = 0;
 
+// A platform preference reply can be lost. Calendar repair must never
+// hold up credit for listening already recorded in the iOS queue.
+Future<int> recoverPreviousSession({required bool isIOS}) async {
+  unawaited(retryCompletionReminders());
+  if (isIOS) return processPendingCompletedTracks();
+  return 0;
+}
+
+void _refreshRecoveredChoice() {
+  final context = navigatorKey.currentContext;
+  if (context == null || !context.mounted) return;
+  final container = ProviderScope.containerOf(context, listen: false);
+  container.invalidate(reminderEnabledProvider);
+  container.invalidate(reminderTimeProvider);
+}
+
 Future<void> retryCompletionReminders() async {
   try {
     final prefs = await SharedPreferences.getInstance();
@@ -267,6 +284,7 @@ Future<void> retryCompletionReminders() async {
       await DailyRemindersScheduler(
         prefs: prefs,
         reminders: ReminderProvider(),
+        onChoiceRepaired: _refreshRecoveredChoice,
       ).retryPendingSeries(
         l10n: context != null && context.mounted
             ? AppLocalizations.of(context)

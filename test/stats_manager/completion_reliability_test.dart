@@ -320,6 +320,62 @@ void main() {
     );
   }
 
+  test('a stalled calendar repair cannot delay cold iOS credit', () async {
+    const enabled = SharedPreferenceConstants.dailyReminderEnabled;
+    const pending = SharedPreferenceConstants.reminderSeriesPending;
+    const hour = SharedPreferenceConstants.savedHours;
+    await storeTrackCompletion(prefs, payload());
+    await prefs.setBool(enabled, true);
+    await prefs.setString(
+      pending,
+      jsonEncode({
+        'choice': true,
+        'minuteOfDay': 1200,
+        'scheduledAt': now.millisecondsSinceEpoch,
+        'firstAlarm': now.add(const Duration(hours: 8)).millisecondsSinceEpoch,
+      }),
+    );
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final finished = Completer<void>();
+    store.onWrite = (key, value, persist) async {
+      if (key != 'flutter.$hour') return persist();
+      entered.complete();
+      await release.future;
+      final result = await persist();
+      finished.complete();
+      return result;
+    };
+    var acknowledged = 0;
+    try {
+      final drain = recoverPreviousSession(isIOS: true);
+      await entered.future;
+      expect(await drain.timeout(const Duration(seconds: 5)), 1);
+      await pendingCompletionReminders;
+      expect(prefs.getString(pending), isNotNull);
+      expect((await manager.localAllStats).totalTimeListened, 600000);
+      await DailyRemindersService(
+        prefs: prefs,
+        reminders: _Schedule(),
+        onChoiceSaved: () => acknowledged++,
+      ).disable();
+    } finally {
+      release.complete();
+      await finished.future;
+      store.onWrite = null;
+    }
+    for (var launch = 0; launch < 2; launch++) {
+      await restart();
+      expect(await processPendingCompletedTracks(prefs), 0);
+      final stats = await manager.localAllStats;
+      expect(stats.totalTimeListened, 600000);
+      expect(stats.completionReceipts, hasLength(1));
+      expect(prefs.getBool(enabled), isFalse);
+      expect(prefs.getString(pending), isNull);
+      expect(acknowledged, 1);
+    }
+  });
+
   test('a cold launch finishes an acknowledged reminder refresh', () async {
     const marker = SharedPreferenceConstants.reminderRefreshPending;
     await prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true);

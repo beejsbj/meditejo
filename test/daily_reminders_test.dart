@@ -483,6 +483,20 @@ void main() {
         expect(reminders.issued, isEmpty);
 
         store.onWrite = null;
+        if (prefs.getBool(enabled) == true) {
+          // A completion can arrive before launch reloads the preferences
+          // cache. It must not erase the only complete copy of this time.
+          final now = service.clock();
+          await DailyRemindersScheduler(
+            prefs: prefs,
+            reminders: reminders,
+            clock: () => now,
+          ).rescheduleAfterSession(
+            endMs: now.millisecondsSinceEpoch,
+            durationMs: 0,
+          );
+          expect(notified, isFalse);
+        }
         await relaunch(service.clock());
         if (key == enabled ||
             key == SharedPreferenceConstants.reminderSeriesPending) {
@@ -499,8 +513,78 @@ void main() {
         reminders.issued.clear();
         await relaunch(service.clock());
         expect(reminders.issued, isEmpty);
+        if (prefs.getBool(enabled) == true) checkSeries(2, 30);
+      });
+
+      if (key == SharedPreferenceConstants.dailyReminderEnabled ||
+          key == SharedPreferenceConstants.reminderSeriesPending) {
+        continue;
+      }
+      test('an immediate retry confirms a rejected $key on disk', () async {
+        final store = StatsPreferencesStore.install({});
+        prefs = await SharedPreferences.getInstance();
+        var notified = false;
+        service = DailyRemindersService(
+          prefs: prefs,
+          reminders: reminders,
+          clock: service.clock,
+          onChoiceSaved: () => notified = true,
+        );
+        store.onWrite = (name, value, persist) async =>
+            name == 'flutter.$key' ? false : persist();
+        await expectLater(service.enableAt(selected), throwsStateError);
+        store.onWrite = null;
+        // No reload. The cache already contains the rejected value.
+        var repaired = 0;
+        await DailyRemindersScheduler(
+          prefs: prefs,
+          reminders: reminders,
+          clock: service.clock,
+          onChoiceRepaired: () => repaired++,
+        ).retryPendingSeries();
+        expect(repaired, 1);
+        checkSeries(2, 30);
+        reminders.issued.clear();
+        for (var launch = 0; launch < 2; launch++) {
+          await relaunch(service.clock());
+          checkSeries(2, 30);
+          expect(
+            prefs.getInt(SharedPreferenceConstants.reminderChosenAt),
+            service.clock().millisecondsSinceEpoch,
+          );
+          expect(reminders.issued, isEmpty);
+          expect(notified, isFalse);
+        }
       });
     }
+
+    test('a rejected marker cannot replace an already enabled time', () async {
+      const pending = SharedPreferenceConstants.reminderSeriesPending;
+      final store = StatsPreferencesStore.install({});
+      prefs = await SharedPreferences.getInstance();
+      service = DailyRemindersService(
+        prefs: prefs,
+        reminders: reminders,
+        clock: service.clock,
+      );
+      await service.enableAt(selected);
+      reminders.issued.clear();
+      store.onWrite = (name, value, persist) async =>
+          name == 'flutter.$pending' ? false : persist();
+      await expectLater(
+        service.enableAt(const TimeOfDay(hour: 6, minute: 0)),
+        throwsStateError,
+      );
+      store.onWrite = null;
+      await DailyRemindersScheduler(
+        prefs: prefs,
+        reminders: reminders,
+        clock: service.clock,
+      ).retryPendingSeries();
+      await relaunch(service.clock());
+      checkSeries(2, 30);
+      expect(reminders.issued, isEmpty);
+    });
 
     for (final legacy in [false, true]) {
       for (final interrupted in [false, true]) {
@@ -545,6 +629,84 @@ void main() {
           },
         );
       }
+    }
+
+    for (final next in ['retry', 'disable', 'change']) {
+      test(
+        'completion during a delayed hour write followed by $next',
+        () async {
+          final store = StatsPreferencesStore.install({});
+          prefs = await SharedPreferences.getInstance();
+          final entered = Completer<void>();
+          final release = Completer<void>();
+          const hour = SharedPreferenceConstants.savedHours;
+          store.onWrite = (name, value, persist) async {
+            if (name == 'flutter.$hour' && value == 20) {
+              if (!entered.isCompleted) entered.complete();
+              await release.future;
+              if (next == 'retry') return false;
+            }
+            return persist();
+          };
+          var now = DateTime(2026, 3, 8, 12);
+          var acknowledgements = 0;
+          service = DailyRemindersService(
+            prefs: prefs,
+            reminders: reminders,
+            clock: () => now,
+            onChoiceSaved: () => acknowledgements++,
+          );
+          const first = TimeOfDay(hour: 20, minute: 0);
+          const later = TimeOfDay(hour: 21, minute: 45);
+          final change = service.enableAt(first);
+          await entered.future;
+          now = now.add(const Duration(milliseconds: 1));
+          await DailyRemindersScheduler(
+            prefs: prefs,
+            reminders: reminders,
+            clock: () => now,
+          ).rescheduleAfterSession(
+            endMs: now.millisecondsSinceEpoch,
+            durationMs: 600000,
+          );
+          expect(reminders.issued, isEmpty);
+          expect(acknowledgements, 0);
+          if (next == 'disable') await service.disable();
+          if (next == 'change') await service.enableAt(later);
+          release.complete();
+          if (next == 'retry') {
+            await expectLater(change, throwsStateError);
+          } else {
+            await change;
+          }
+          if (next == 'change') {
+            // A late disk commit must not leave a mixed time until launch.
+            final disk = await store.getAll();
+            expect(disk['flutter.$hour'], later.hour);
+            expect(
+              disk['flutter.${SharedPreferenceConstants.savedMinutes}'],
+              later.minute,
+            );
+          }
+          store.onWrite = null;
+          for (var launch = 0; launch < 2; launch++) {
+            reminders.issued.clear();
+            await relaunch(now);
+            expect(acknowledgements, next == 'retry' ? 0 : 1);
+            expect(
+              prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled),
+              next != 'disable',
+            );
+            if (next == 'disable') {
+              expect(reminders.items, isEmpty);
+            } else {
+              final wanted = next == 'change' ? later : first;
+              checkSeries(wanted.hour, wanted.minute);
+            }
+            if (launch == 1) expect(reminders.issued, isEmpty);
+          }
+        },
+      );
     }
 
     test('a completion cannot schedule from an unconfirmed enable', () async {

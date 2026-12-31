@@ -22,6 +22,9 @@ int _generation = 0;
 // The preference cache exposes true before the platform accepts it. A
 // second choice or a replay must not take that value as a saved preference.
 ({int generation, bool? previous})? _enabling;
+int _timeWrites = 0;
+bool get _savingChoice =>
+    _enabling?.generation == _generation || _timeWrites > 0;
 int _writesInFlight = 0;
 _ReminderPlan? _desired;
 
@@ -56,19 +59,38 @@ Future<void> _save(Future<bool> Function() write) async {
 Future<void> _saveTime(
   SharedPreferences prefs,
   int minutes,
-  int chosenAt, {
-  bool repair = false,
-}) async {
+  int chosenAt,
+) async {
   final fields = {
     SharedPreferenceConstants.savedHours: minutes ~/ 60,
     SharedPreferenceConstants.savedMinutes: minutes % 60,
     SharedPreferenceConstants.reminderChosenAt: chosenAt,
   };
-  await Future.wait([
-    for (final field in fields.entries)
-      if (!repair || prefs.getInt(field.key) != field.value)
+  // An older field can reach disk even after a newer choice returned.
+  // Retain that newer choice until a fresh check can repair it.
+  final generation = _generation;
+  _timeWrites++;
+  try {
+    await Future.wait([
+      for (final field in fields.entries)
         _save(() => prefs.setInt(field.key, field.value)),
-  ]);
+    ]);
+  } finally {
+    _timeWrites--;
+    // If this write landed last, undo its stale fields before returning.
+    // The newer journal also survives a kill during this correction.
+    if (generation != _generation &&
+        !_savingChoice &&
+        prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) == true) {
+      if (_calendarData(prefs.getString(_pendingSeries)) case {
+        'choice': true,
+        'minuteOfDay': final int newer,
+        'scheduledAt': final int at,
+      }) {
+        await _saveTime(prefs, newer, at);
+      }
+    }
+  }
 }
 
 Future<void> _retainSeries(SharedPreferences prefs, String payload) async {
@@ -238,16 +260,23 @@ class DailyRemindersService {
     final generation = ++_generation;
     final now = clock();
     final payload = _calendar(series, now, choice: true);
+    final previousPayload = prefs.getString(_pendingSeries);
     _enabling = (generation: generation, previous: previous);
     try {
       await _save(() => prefs.setString(_pendingSeries, payload));
       if (generation != _generation) return series.onDay(1);
       if (previous != true) await _save(() => prefs.setBool(enabled, true));
     } catch (_) {
-      if (generation == _generation && prefs.getBool(enabled) != previous) {
-        await (previous == null
-            ? prefs.remove(enabled)
-            : prefs.setBool(enabled, previous));
+      if (generation == _generation) {
+        await Future.wait([
+          if (prefs.getBool(enabled) != previous)
+            previous == null
+                ? prefs.remove(enabled)
+                : prefs.setBool(enabled, previous),
+          previousPayload == null
+              ? prefs.remove(_pendingSeries)
+              : prefs.setString(_pendingSeries, previousPayload),
+        ]);
       }
       rethrow;
     } finally {
@@ -306,9 +335,11 @@ class DailyRemindersScheduler {
   final DateTime Function() clock;
 
   final VoidCallback? onIncomplete;
+  final VoidCallback? onChoiceRepaired;
 
   DailyRemindersScheduler({
     this.onIncomplete,
+    this.onChoiceRepaired,
     required this.prefs,
     required this.reminders,
     this.clock = DateTime.now,
@@ -435,7 +466,7 @@ class DailyRemindersScheduler {
     }
     // Older writes can still commit after all our own replies, even if
     // both corrections fail. Keep this calendar for a fresh OS snapshot.
-    var complete = _writesInFlight == 0;
+    var complete = _writesInFlight == 0 && _timeWrites == 0;
     if (!complete) onIncomplete?.call();
     if (repair == null || repair.isNotEmpty) {
       // No installed tag may survive until launch. Keep the intended first
@@ -467,9 +498,30 @@ class DailyRemindersScheduler {
     return series.onDay(1);
   }
 
+  // The cache can contain a rejected value. Before either a completion
+  // or launch can consume the marker, confirm all three fields on disk.
+  Future<void>? _finishChoice(String? payload) {
+    if (_calendarData(payload) case {
+      'choice': true,
+      'minuteOfDay': final int minutes,
+      'scheduledAt': final int at,
+    }) {
+      if (prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) !=
+          true) {
+        // Interrupted before enabling. Leave any legacy saved time alone.
+        return prefs.remove(_pendingSeries);
+      }
+      final generation = _generation;
+      return _saveTime(prefs, minutes, at).then((_) {
+        if (generation == _generation) onChoiceRepaired?.call();
+      });
+    }
+    return null;
+  }
+
   /// Settings can leave work even when there is no completion to replay.
   Future<void> retryPendingSeries({AppLocalizations? l10n}) async {
-    if (_enabling?.generation == _generation) return;
+    if (_savingChoice) return;
     final payload = prefs.getString(_pendingSeries);
     final enabled = prefs.getBool(
       SharedPreferenceConstants.dailyReminderEnabled,
@@ -493,20 +545,9 @@ class DailyRemindersScheduler {
         generation == _generation &&
         identical(previous, _desired) &&
         prefs.getString(_pendingSeries) == payload;
-    // Settings records one complete choice before updating the separate
-    // preference keys. Finish an interrupted update before reading the time.
-    if (_calendarData(payload) case {
-      'choice': true,
-      'minuteOfDay': final int minutes,
-      'scheduledAt': final int at,
-    }) {
-      // The process can stop after recording the choice but before enabling.
-      // Keep any pre-existing legacy time, without installing this choice.
-      if (enabled == null) {
-        await prefs.remove(_pendingSeries);
-        return;
-      }
-      await _saveTime(prefs, minutes, at, repair: true);
+    final repair = _finishChoice(payload);
+    if (repair != null) {
+      await repair;
       if (!current()) return;
     }
     final now = clock();
@@ -554,9 +595,21 @@ class DailyRemindersScheduler {
     AppLocalizations? l10n,
   }) async {
     final generation = _generation;
-    if (_enabling?.generation == generation) {
+    if (_savingChoice) {
       onIncomplete?.call();
       return;
+    }
+    final previous = _desired;
+    final repair = _finishChoice(prefs.getString(_pendingSeries));
+    if (repair != null) {
+      try {
+        await repair;
+      } catch (e) {
+        onIncomplete?.call();
+        AppLogger.w('REMINDER', 'Could not finish reminder choice: $e');
+        return;
+      }
+      if (generation != _generation) return;
     }
     // A retained receipt may predate an explicit reminder choice, even
     // across a relaunch. Ignore an obsolete future date after clock repair.
@@ -582,7 +635,6 @@ class DailyRemindersScheduler {
         (beforeChoice ||
             endMs <
                 DateTime(now.year, now.month, now.day).millisecondsSinceEpoch);
-    final previous = _desired;
     bool stillCurrent() {
       final currentEnd = _desired?.endMs;
       return identical(previous, _desired) ||
