@@ -77,6 +77,10 @@ Future<void> _refreshStatsAndUpNext() async {
 Future<void> Function({required int endMs, required int durationMs})?
 reminderReschedulerOverride;
 
+// Exercise calendar recovery itself without opening a native plugin.
+@visibleForTesting
+ReminderProvider? completionReminderProviderOverride;
+
 /// Reschedules the Daily reminder series so its anchor and the streak /
 /// consistency values baked into each day's copy reflect the latest session
 /// state. Safe to call from any stats-mutating path (real completions, manual
@@ -113,7 +117,7 @@ Future<void> _rescheduleReminders({
 
     final scheduler = DailyRemindersScheduler(
       prefs: prefs,
-      reminders: ReminderProvider(),
+      reminders: completionReminderProviderOverride ?? ReminderProvider(),
       onIncomplete: onIncomplete,
       onChoiceRepaired: _refreshRecoveredChoice,
     );
@@ -283,7 +287,7 @@ Future<void> retryCompletionReminders() async {
       final context = navigatorKey.currentContext;
       await DailyRemindersScheduler(
         prefs: prefs,
-        reminders: ReminderProvider(),
+        reminders: completionReminderProviderOverride ?? ReminderProvider(),
         onChoiceRepaired: _refreshRecoveredChoice,
       ).retryPendingSeries(
         l10n: context != null && context.mounted

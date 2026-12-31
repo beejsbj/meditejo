@@ -324,6 +324,9 @@ void main() {
     const enabled = SharedPreferenceConstants.dailyReminderEnabled;
     const pending = SharedPreferenceConstants.reminderSeriesPending;
     const hour = SharedPreferenceConstants.savedHours;
+    final notifications = _Schedule();
+    completionReminderProviderOverride = notifications;
+    addTearDown(() => completionReminderProviderOverride = null);
     await storeTrackCompletion(prefs, payload());
     await prefs.setBool(enabled, true);
     await prefs.setString(
@@ -356,7 +359,7 @@ void main() {
       expect((await manager.localAllStats).totalTimeListened, 600000);
       await DailyRemindersService(
         prefs: prefs,
-        reminders: _Schedule(),
+        reminders: notifications,
         onChoiceSaved: () => acknowledged++,
       ).disable();
     } finally {
