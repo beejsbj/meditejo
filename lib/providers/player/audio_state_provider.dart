@@ -46,7 +46,7 @@ class AudioStateProvider implements MeditoAudioServiceCallbackApi {
         TypeConstants.guideIdKey: completionData.guideId,
         TypeConstants.timestampIdKey: completionData.timestamp,
         TypeConstants.realDurationIdKey: completionData.realDuration,
-      });
+      }, legacyReplay: completionData.firstCreditMs == null);
     } on Exception catch (_) {
       return false;
     }
@@ -55,14 +55,18 @@ class AudioStateProvider implements MeditoAudioServiceCallbackApi {
   // only used on Android
   @override
   Future<bool> handleRepeatPlaythrough(CompletionData completionData) {
-    return stats_updater.handleRepeatPlaythrough({
-      TypeConstants.trackIdKey: completionData.trackId,
-      TypeConstants.durationIdKey: completionData.duration,
-      TypeConstants.fileIdKey: completionData.fileId,
-      TypeConstants.guideIdKey: completionData.guideId,
-      TypeConstants.timestampIdKey: completionData.timestamp,
-      TypeConstants.realDurationIdKey: completionData.realDuration,
-    });
+    return stats_updater.handleRepeatPlaythrough(
+      {
+        TypeConstants.trackIdKey: completionData.trackId,
+        TypeConstants.durationIdKey: completionData.duration,
+        TypeConstants.fileIdKey: completionData.fileId,
+        TypeConstants.guideIdKey: completionData.guideId,
+        TypeConstants.timestampIdKey: completionData.timestamp,
+        TypeConstants.realDurationIdKey: completionData.realDuration,
+      },
+      retainedUntilAcknowledged: true,
+      firstCreditMs: completionData.firstCreditMs,
+    );
   }
 }
 

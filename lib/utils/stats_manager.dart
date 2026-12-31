@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:medito/constants/strings/shared_preference_constants.dart';
@@ -196,6 +197,7 @@ class StatsManager {
     int? realDuration,
     bool updateWidget = true,
     String? completionId,
+    bool legacyReplay = false,
     String? kind,
     String? courseId,
     String? courseTitle,
@@ -220,26 +222,97 @@ class StatsManager {
       duration: elapsed,
     )) {
       audioCompleted = audioCompleted.copyWith(
+        creditTimeMs: completionId == null ? null : audioCompleted.timestamp,
         timestamp: audioCompleted.timestamp - elapsed,
       );
     }
 
     if (completionId != null) {
-      if (_allStats!.completionReceipts.contains(completionId)) return;
-      // Upgrade a replay from before receipts existed without counting it
-      // twice. Match the attributed history timestamp, including midnight.
-      final alreadyRecorded = (_allStats!.audioCompleted ?? []).any(
+      final receipts = _allStats!.completionReceipts;
+      final replay = receipts.contains(completionId);
+      // Upgraded histories can include repeats in the displayed duration.
+      // A replay gives us the original elapsed time even when that history
+      // already has a receipt. Never recreate a deleted row.
+      final history = _allStats!.audioCompleted ?? <LocalAudioCompleted>[];
+      var legacy = history.indexWhere(
         (entry) =>
+            // A keyed midnight play can start at an older session's end.
+            // Only an old pending payload could have written a shifted
+            // row without its exact credit. This also protects deletions.
+            (legacyReplay || audioCompleted.creditTimeMs == null) &&
             entry.id == audioCompleted.id &&
-            entry.timestamp == audioCompleted.timestamp,
+            entry.timestamp == audioCompleted.timestamp &&
+            entry.creditTimeMs == null &&
+            // A repeat delivered first can only snapshot the previous
+            // aggregate. The matching normal payload has the exact length.
+            (replay && audioCompleted.creditTimeMs == null
+                ? (entry.initialElapsedMs ?? entry.realOrDurationMs) != elapsed
+                : !receipts.contains(
+                    jsonEncode(['completion', entry.id, entry.timestamp]),
+                  )),
       );
-      _allStats = _allStats!.copyWith(
-        completionReceipts: [..._allStats!.completionReceipts, completionId],
-      );
-      if (alreadyRecorded) {
+      final end = audioCompleted.creditTimeMs ?? audioCompleted.timestamp;
+      if (replay &&
+          history.any(
+            (r) => r.id == audioCompleted.id && r.creditTimeMs == end,
+          )) {
+        return;
+      }
+      if (legacy >= 0) {
+        final row = history[legacy];
+        final prior = AudioCompletionTracker.unambiguousCredit(
+          row,
+          receipts.toSet(),
+          history,
+        );
+        // Both an unshifted and a shifted replay can be a tombstone.
+        // Ambiguity must never relabel a row or swallow a new play.
+        if (prior == null || (replay && prior != end)) {
+          legacy = -1;
+        } else if (!replay && prior != row.timestamp && prior != end) {
+          // A deleted play keeps its receipt. Don't give that inferred
+          // credit to a pending midnight play whose start and elapsed
+          // time match the surviving row. Later credits stay distinct.
+          final deletedAt = _allStats!.lastSessionDeletionMs;
+          final matchesPending =
+              legacyReplay &&
+              audioCompleted.creditTimeMs != null &&
+              (row.initialElapsedMs ?? row.realOrDurationMs) == elapsed &&
+              deletedAt != null &&
+              prior <= deletedAt;
+          if (!matchesPending) {
+            final rows = [...history];
+            rows[legacy] = row.copyWith(
+              creditTimeMs: prior,
+              initialElapsedMs: prior - row.timestamp,
+            );
+            _allStats = _allStats!.copyWith(audioCompleted: rows);
+            legacy = -1;
+          }
+        }
+      }
+      if (replay) {
+        if (legacy < 0) return;
+      } else {
+        _allStats = _allStats!.copyWith(
+          completionReceipts: [...receipts, completionId],
+        );
+      }
+      if (legacy >= 0) {
+        // Preserve the replay's reminder anchor alongside the receipt.
+        // A legacy row with unknown minutes must still display as unknown.
+        final rows = [...history];
+        rows[legacy] = rows[legacy].copyWith(
+          creditTimeMs: end,
+          initialElapsedMs: elapsed,
+        );
+        _allStats = _allStats!.copyWith(audioCompleted: rows);
         await _saveLocalAllStatsToSharedPrefs();
         return;
       }
+      // Record even an unshifted end. A later midnight play can have
+      // exactly the same display time, including after a restart.
+      audioCompleted = audioCompleted.copyWith(creditTimeMs: end);
     }
 
     // Update stats with the completed audio
@@ -300,6 +373,7 @@ class StatsManager {
   /// recent session, so the day it was sat shows them in the stats page.
   Future<void> addRepeatListeningTime(
     int duration, {
+    int? repeatEndMs,
     int? realDuration,
     String? completionId,
     String? trackId,
@@ -313,6 +387,7 @@ class StatsManager {
 
     _allStats = AudioCompletionTracker.addRepeatListeningTime(
       stats: _allStats,
+      repeatEndMs: repeatEndMs,
       duration: duration,
       realDuration: trackId != null && isTimerSessionId(trackId)
           ? _timerRealMs(duration, realDuration)
@@ -331,16 +406,20 @@ class StatsManager {
         if (_allStats == null) return;
 
         final currentList = _allStats!.audioCompleted ?? [];
-        final updatedList = currentList
-            .where(
-              (a) => !(a.id == session.id && a.timestamp == session.timestamp),
-            )
-            .toList();
-
-        if (updatedList.length == currentList.length) {
-          // Nothing matched — don't write an update
-          return;
-        }
+        final length = session.durationMs;
+        // Crossing midnight can give separate plays the same display time.
+        final index = currentList.indexWhere(
+          (a) =>
+              a.id == session.id &&
+              a.timestamp == session.timestamp &&
+              a.creditTimeMs == session.creditTimeMs &&
+              (length == null || a.durationMs == length),
+        );
+        // A replay may have repaired the raw time while confirmation was
+        // open. Refresh the selection instead of guessing by display time.
+        if (index < 0) throw StateError('Session changed before deletion');
+        final updatedList = [...currentList];
+        final removed = updatedList.removeAt(index);
 
         final newTotalTracks = (_allStats!.totalTracksCompleted - 1).clamp(
           0,
@@ -349,20 +428,19 @@ class StatsManager {
 
         // Take back the minutes the entry recorded (an older entry recorded
         // none, and its minutes stay in the total as they always did).
-        final removed = currentList.firstWhere(
-          (a) => a.id == session.id && a.timestamp == session.timestamp,
-        );
         final newTotalTime =
             (_allStats!.totalTimeListened - (removed.durationMs ?? 0)).clamp(
               0,
               9007199254740991,
             );
 
+        final deletedAt = _getCurrentDate().millisecondsSinceEpoch;
         _allStats = _allStats!.copyWith(
+          lastSessionDeletionMs: deletedAt,
           audioCompleted: updatedList,
           totalTimeListened: newTotalTime,
           totalTracksCompleted: newTotalTracks,
-          updated: _getCurrentDate().millisecondsSinceEpoch,
+          updated: deletedAt,
         );
 
         _allStats = calculateStreak(_allStats!);

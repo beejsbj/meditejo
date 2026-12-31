@@ -17,6 +17,8 @@ import 'completed_tracks_storage.dart';
 import 'health_kit_manager.dart';
 import 'stats_manager.dart';
 import '../models/local_audio_completed.dart';
+import '../models/timer/timer_session.dart';
+import 'audio_completion_tracker.dart';
 import 'logger.dart';
 import 'pending_end_screen.dart';
 import '../services/home_widget_service.dart';
@@ -75,6 +77,10 @@ Future<void> _refreshStatsAndUpNext() async {
 Future<void> Function({required int endMs, required int durationMs})?
 reminderReschedulerOverride;
 
+// Exercise calendar recovery itself without opening a native plugin.
+@visibleForTesting
+ReminderProvider? completionReminderProviderOverride;
+
 /// Reschedules the Daily reminder series so its anchor and the streak /
 /// consistency values baked into each day's copy reflect the latest session
 /// state. Safe to call from any stats-mutating path (real completions, manual
@@ -82,9 +88,14 @@ reminderReschedulerOverride;
 Future<void> _rescheduleReminders({
   required int endMs,
   required int durationMs,
+  int? revision,
+  bool manualEdit = false,
+  bool recovering = false,
+  void Function()? onIncomplete,
 }) async {
   try {
     final prefs = await SharedPreferences.getInstance();
+    if (revision != null && revision != DailyRemindersService.revision) return;
     final hasSaved =
         prefs.getInt(SharedPreferenceConstants.savedHours) != null &&
         prefs.getInt(SharedPreferenceConstants.savedMinutes) != null;
@@ -106,10 +117,14 @@ Future<void> _rescheduleReminders({
 
     final scheduler = DailyRemindersScheduler(
       prefs: prefs,
-      reminders: ReminderProvider(),
+      reminders: completionReminderProviderOverride ?? ReminderProvider(),
+      onIncomplete: onIncomplete,
+      onChoiceRepaired: _refreshRecoveredChoice,
     );
     final context = navigatorKey.currentContext;
     await scheduler.rescheduleAfterSession(
+      manualEdit: manualEdit,
+      recovering: recovering,
       endMs: endMs,
       durationMs: durationMs,
       l10n: context != null && context.mounted
@@ -127,12 +142,12 @@ Future<void> _rescheduleReminders({
       }
     }
   } catch (reminderError) {
+    onIncomplete?.call();
     AppLogger.e('STATS', 'Failed to schedule Daily reminder', reminderError);
   }
 }
 
-// Only in-flight work lives in memory. Durable receipts in LocalAllStats are
-// the authority after completion, failure, or an engine restart.
+// Join duplicate callbacks until all side effects have settled.
 final Map<String, Future<bool>> _inFlightCompletions = {};
 
 String _completionId(String kind, Map<String, dynamic> payload) => jsonEncode([
@@ -140,6 +155,246 @@ String _completionId(String kind, Map<String, dynamic> payload) => jsonEncode([
   payload[TypeConstants.trackIdKey],
   payload[TypeConstants.timestampIdKey],
 ]);
+
+// Compare raw event times. History may move a session crossing midnight
+// to its starting date. Older installations can also contain opaque IDs.
+({String track, int end})? _normalReceipt(String id) {
+  try {
+    if (jsonDecode(id) case ['completion', final String track, final int end]) {
+      return (track: track, end: end);
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
+}
+
+// A retained repeat depends on its first stats write, not on reminder or
+// Health callbacks. Keep a failed result until native replay retries that
+// exact normal receipt. After restart Android resends normal receipts first.
+final _sessionWrites = <String, ({Future<bool> done, int started})>{};
+
+// Native replay dispatches ordinary sessions before their repeats, but
+// platform messages do not wait for a slow course lookup or stats write.
+Future<bool> _sessionReady(
+  Map<String, dynamic> repeat,
+  StatsManager manager,
+  int? firstCreditMs,
+) async {
+  // New repeats carry the exact first play through a clock correction.
+  // Only pre-upgrade receipts need the event-order fallback below.
+  if (firstCreditMs != null) {
+    final key = jsonEncode([
+      'completion',
+      repeat[TypeConstants.trackIdKey],
+      firstCreditMs,
+    ]);
+    final normal = _sessionWrites[key];
+    if (normal != null) return normal.done;
+    return (await manager.localAllStats).completionReceipts.contains(key);
+  }
+  Future<bool>? pending;
+  final overlapping = <({Future<bool> done, int started})>[];
+  int? latest;
+  final end = repeat[TypeConstants.timestampIdKey] as int;
+  for (final entry in _sessionWrites.entries) {
+    final session = _normalReceipt(entry.key);
+    if (session == null || session.track != repeat[TypeConstants.trackIdKey]) {
+      continue;
+    }
+    // A later midnight play can appear earlier than this repeat until
+    // replay restores its raw time. A prior loop may have lengthened the
+    // row, so the original timestamp cannot be inferred from its length.
+    if (session.end > end) {
+      if (entry.value.started <= end) overlapping.add(entry.value);
+    } else if (latest == null || session.end > latest) {
+      latest = session.end;
+      pending = entry.value.done;
+    }
+  }
+  if (overlapping.isNotEmpty) {
+    final stats = await manager.localAllStats;
+    for (final repair in overlapping) {
+      // Only a backdated legacy row could take this earlier repeat.
+      final needsRepair =
+          stats.audioCompleted?.any(
+            (row) =>
+                row.id == repeat[TypeConstants.trackIdKey] &&
+                row.timestamp == repair.started &&
+                row.creditTimeMs == null &&
+                !stats.completionReceipts.contains(
+                  jsonEncode(['completion', row.id, row.timestamp]),
+                ),
+          ) ??
+          false;
+      if (needsRepair && !await repair.done) return false;
+    }
+  }
+  if (pending == null) return true;
+  // An older failed write must not block a later successful play.
+  final stats = await manager.localAllStats;
+  for (final id in stats.completionReceipts.reversed) {
+    final saved = _normalReceipt(id);
+    if (saved != null &&
+        saved.track == repeat[TypeConstants.trackIdKey] &&
+        saved.end <= end &&
+        saved.end > latest!) {
+      return true;
+    }
+  }
+  return pending;
+}
+
+// Observe the newest refresh for tests. A platform reply can be lost, so
+// neither new refreshes nor stats acknowledgements may wait on older work.
+// The per-ID writer reasserts the latest series if an old call returns.
+Future<void>? _reminderTail;
+
+@visibleForTesting
+Future<void> get pendingCompletionReminders =>
+    _reminderTail ?? Future<void>.value();
+
+// A normal receipt may be acknowledged while the OS is still scheduling.
+// Persist one bit first. On launch derive the work from surviving history,
+// so the marker carries no listening details and cannot revive a deletion.
+int _refreshAttempt = 0;
+
+// A platform preference reply can be lost. Calendar repair must never
+// hold up credit for listening already recorded in the iOS queue.
+Future<int> recoverPreviousSession({required bool isIOS}) async {
+  unawaited(retryCompletionReminders());
+  if (isIOS) return processPendingCompletedTracks();
+  return 0;
+}
+
+void _refreshRecoveredChoice() {
+  final context = navigatorKey.currentContext;
+  if (context == null || !context.mounted) return;
+  final container = ProviderScope.containerOf(context, listen: false);
+  container.invalidate(reminderEnabledProvider);
+  container.invalidate(reminderTimeProvider);
+}
+
+Future<void> retryCompletionReminders() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    // Finish a half-written calendar first, even if Settings chose it and
+    // there is no session. A newer session can still supersede it below.
+    const pending = SharedPreferenceConstants.reminderSeriesPending;
+    if (prefs.getString(pending) != null ||
+        prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
+            false) {
+      final context = navigatorKey.currentContext;
+      await DailyRemindersScheduler(
+        prefs: prefs,
+        reminders: completionReminderProviderOverride ?? ReminderProvider(),
+        onChoiceRepaired: _refreshRecoveredChoice,
+      ).retryPendingSeries(
+        l10n: context != null && context.mounted
+            ? AppLocalizations.of(context)
+            : null,
+      );
+      if (prefs.getString(pending) != null) return;
+    }
+    if (prefs.getBool(SharedPreferenceConstants.reminderRefreshPending) ==
+        true) {
+      await _scheduleLatestCompletion(
+        StatsManager(),
+        null,
+        DailyRemindersService.revision,
+      );
+    }
+  } catch (e) {
+    AppLogger.w('STATS', 'Could not retry reminder refresh: $e');
+  }
+}
+
+Future<void> _scheduleLatestCompletion(
+  StatsManager manager,
+  String? trigger,
+  int revision,
+) async {
+  final prefs = await SharedPreferences.getInstance();
+  if (revision != DailyRemindersService.revision) return;
+  const marker = SharedPreferenceConstants.reminderRefreshPending;
+  final enabled =
+      prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ??
+      (prefs.getInt(SharedPreferenceConstants.savedHours) != null &&
+          prefs.getInt(SharedPreferenceConstants.savedMinutes) != null);
+  if (!enabled) return;
+  final attempt = ++_refreshAttempt;
+  // An unanswered reminder write must not hold the entire credit queue.
+  // Keep this receipt for retry just as we do for a rejected write.
+  if (trigger != null &&
+      !await prefs.setBool(marker, true).timeout(const Duration(seconds: 2))) {
+    throw StateError('Could not retain the reminder refresh');
+  }
+  final turn = manager.localAllStats
+      .then((stats) async {
+        if (revision != DailyRemindersService.revision) return;
+        final receipts = stats.completionReceipts.toSet();
+        // Receipt tombstones prevent replay after deletion. Only a surviving
+        // session can anchor the streak and score shown in the reminder.
+        // Ignore credits ahead of a corrected clock without deleting them.
+        final now = manager.currentDate.millisecondsSinceEpoch;
+        var survives = trigger == null;
+        int? latest;
+        int? duration;
+        for (final row in stats.audioCompleted ?? <LocalAudioCompleted>[]) {
+          final end = row.creditTimeMs ?? row.timestamp;
+          if (end > now) continue;
+          final elapsed = row.initialElapsedMs ?? row.realOrDurationMs;
+          final key = jsonEncode(['completion', row.id, end]);
+          if (key == trigger) survives = true;
+          if ((latest == null || end > latest) && receipts.contains(key)) {
+            latest = end;
+            // An unshifted normal receipt started on its own day. A
+            // legacy aggregate crossing midnight includes later loops.
+            // Keep the active series until a reliable anchor is available.
+            duration = elapsed;
+            if (elapsed != null &&
+                row.creditTimeMs == null &&
+                AudioCompletionTracker.checkTrackCrossedMidnight(
+                  endTimestamp: end,
+                  duration: elapsed,
+                )) {
+              duration = null;
+            }
+          }
+        }
+        // Deletion deliberately schedules from now. A duplicate of the
+        // deleted receipt cannot replace that series with yesterday's.
+        if (!survives || latest == null || duration == null) return;
+        final deleted = stats.lastSessionDeletionMs ?? 0;
+        if (latest < deleted && deleted <= now) return;
+        // A surviving older replay can arrive in the same batch as that
+        // tombstone. Do not use it to move the anchor backwards either.
+        for (final receipt in receipts) {
+          final normal = _normalReceipt(receipt);
+          if (normal != null && normal.end > latest && normal.end <= now) {
+            return;
+          }
+        }
+        var complete = true;
+        await _rescheduleReminders(
+          endMs: latest,
+          durationMs: duration,
+          revision: revision,
+          recovering: trigger == null,
+          onIncomplete: () => complete = false,
+        );
+        if (complete && attempt == _refreshAttempt) await prefs.remove(marker);
+      })
+      .catchError((Object error) {
+        AppLogger.e('STATS', 'Could not check reminder anchor', error);
+      });
+  _reminderTail = turn;
+  unawaited(
+    turn.then((_) {
+      if (identical(_reminderTail, turn)) _reminderTail = null;
+    }),
+  );
+}
 
 Future<bool> _joinCompletion(String id, Future<bool> Function() operation) {
   final pending = _inFlightCompletions[id];
@@ -154,17 +409,41 @@ Future<bool> _joinCompletion(String id, Future<bool> Function() operation) {
 Future<bool> handleStats(
   Map<String, dynamic> payload, {
   StatsManager? statsManager,
+  bool legacyReplay = false,
 }) {
   final id = _completionId('completion', payload);
-  return _joinCompletion(id, () => _handleStats(payload, id, statsManager));
+  return _joinCompletion(
+    id,
+    () => _handleStats(payload, id, statsManager, legacyReplay),
+  );
 }
 
 Future<bool> _handleStats(
   Map<String, dynamic> payload,
   String completionId,
   StatsManager? statsManager,
+  bool legacyReplay,
 ) async {
+  final revision = DailyRemindersService.revision;
+  final write = Completer<bool>();
   try {
+    final end = payload[TypeConstants.timestampIdKey] as int;
+    final length = payload[TypeConstants.durationIdKey] as int;
+    final actual = _elapsedOf(payload);
+    // Match StatsManager's normalized history key. Only a timer has a
+    // minimum duration. A fast recording can take less than its length.
+    final elapsed =
+        actual < length && isTimerSessionId(payload[TypeConstants.trackIdKey])
+        ? length
+        : actual;
+    final shifted = AudioCompletionTracker.checkTrackCrossedMidnight(
+      endTimestamp: end,
+      duration: elapsed,
+    );
+    _sessionWrites[completionId] = (
+      done: write.future,
+      started: shifted ? end - elapsed : end,
+    );
     statsManager ??= StatsManager();
     await statsManager.initialize();
 
@@ -181,10 +460,13 @@ Future<bool> _handleStats(
       duration,
       realDuration: _realDurationOf(payload),
       completionId: completionId,
+      legacyReplay: legacyReplay,
       kind: label.kind,
       courseId: label.courseId,
       courseTitle: label.courseTitle,
     );
+    write.complete(true);
+    _sessionWrites.remove(completionId);
     AppLogger.d(
       'STATS',
       'Stats updated successfully for track ${newAudioCompleted.id}',
@@ -221,10 +503,7 @@ Future<bool> _handleStats(
       );
     }
 
-    await _rescheduleReminders(
-      endMs: payload[TypeConstants.timestampIdKey] as int,
-      durationMs: _elapsedOf(payload),
-    );
+    await _scheduleLatestCompletion(statsManager, completionId, revision);
 
     // Optional Health writes follow local recording and never request permission.
     await _syncHealthKit(payload).catchError((e) {
@@ -233,6 +512,7 @@ Future<bool> _handleStats(
 
     return true;
   } catch (e) {
+    if (!write.isCompleted) write.complete(false);
     AppLogger.e('STATS', 'Failed to update stats', e);
     return false;
   }
@@ -245,18 +525,36 @@ Future<bool> _handleStats(
 Future<bool> handleRepeatPlaythrough(
   Map<String, dynamic> payload, {
   StatsManager? statsManager,
+  bool retainedUntilAcknowledged = false,
+  int? firstCreditMs,
 }) {
   final id = _completionId('repeat', payload);
-  return _joinCompletion(
-    id,
-    () => _handleRepeatPlaythrough(payload, id, statsManager),
-  );
+  return _joinCompletion(id, () async {
+    // Android keeps unacknowledged repeats. iOS queues a failed repeat
+    // with its exact parent. Only legacy events may lack both protections.
+    if (retainedUntilAcknowledged || firstCreditMs != null) {
+      try {
+        if (!await _sessionReady(
+          payload,
+          statsManager ?? StatsManager(),
+          firstCreditMs,
+        )) {
+          return false;
+        }
+      } catch (e) {
+        AppLogger.e('STATS', 'Could not check first play', e);
+        return false;
+      }
+    }
+    return _handleRepeatPlaythrough(payload, id, statsManager, firstCreditMs);
+  });
 }
 
 Future<bool> _handleRepeatPlaythrough(
   Map<String, dynamic> payload,
   String completionId,
   StatsManager? statsManager,
+  int? firstCreditMs,
 ) async {
   try {
     statsManager ??= StatsManager();
@@ -265,6 +563,8 @@ Future<bool> _handleRepeatPlaythrough(
       payload[TypeConstants.durationIdKey] as int,
       realDuration: _realDurationOf(payload),
       completionId: completionId,
+      repeatEndMs:
+          firstCreditMs ?? payload[TypeConstants.timestampIdKey] as int,
       trackId: payload[TypeConstants.trackIdKey] as String?,
     );
     AppLogger.d(
@@ -318,19 +618,25 @@ Future<int> processPendingCompletedTracks([SharedPreferences? prefs]) async {
       return 0;
     }
 
-    int successCount = 0;
     final acknowledgedTracks = <String>[];
+    final repeats = <({String raw, int first, Map<String, dynamic> event})>[];
 
-    // Process each pending track
+    // Always deliver ordinary completions first.
     for (var trackJson in pendingTracksJson) {
       try {
         final payload = Map<String, dynamic>.from(
           jsonDecode(trackJson) as Map<dynamic, dynamic>,
         );
 
-        final success = await handleStats(payload);
-        if (success) {
-          successCount++;
+        if (payload case {
+          'repeatOf': final int first,
+          'repeat': final Map<String, dynamic> event,
+        }) {
+          repeats.add((raw: trackJson, first: first, event: event));
+        } else if (await handleStats(
+          payload,
+          legacyReplay: !payload.containsKey('firstCreditMs'),
+        )) {
           acknowledgedTracks.add(trackJson);
         }
       } catch (e) {
@@ -338,11 +644,20 @@ Future<int> processPendingCompletedTracks([SharedPreferences? prefs]) async {
       }
     }
 
+    for (final repeat in repeats) {
+      if (await handleRepeatPlaythrough(
+        repeat.event,
+        firstCreditMs: repeat.first,
+      )) {
+        acknowledgedTracks.add(repeat.raw);
+      }
+    }
+
     // Remove only acknowledged snapshot entries from the current queue.
     // Enqueues that happened while awaiting a completion must survive.
     await storage.removeCompletedTracks(acknowledgedTracks);
 
-    return successCount;
+    return acknowledgedTracks.length;
   } catch (e) {
     AppLogger.e('STATS', 'Error processing pending tracks', e);
     return 0;
@@ -358,7 +673,13 @@ Future<void> storeTrackCompletion(
   Map<String, dynamic> payload,
 ) async {
   final storage = CompletedTracksStorage(prefs);
-  await storage.addCompletedTrack(payload);
+  // Preserve the origin of new iOS plays on retry. Older queued sessions
+  // have no firstCreditMs and may already exist in receipt-less history.
+  await storage.addCompletedTrack({
+    ...payload,
+    if (payload.containsKey(TypeConstants.timestampIdKey))
+      'firstCreditMs': payload[TypeConstants.timestampIdKey],
+  });
 }
 
 @visibleForTesting
@@ -492,6 +813,7 @@ Future<bool> deleteSession({
     return true;
   } catch (e) {
     AppLogger.e('STATS', 'Failed to delete session', e);
+    await _refreshStatsAndUpNext();
     return false;
   }
 }
@@ -541,7 +863,11 @@ Future<bool> addManualSession({
     // Refresh stats from local; upNextProvider rebuilds reactively.
     await _refreshStatsAndUpNext();
 
-    await _rescheduleReminders(endMs: timestamp, durationMs: durationMs);
+    await _rescheduleReminders(
+      endMs: timestamp,
+      durationMs: durationMs,
+      manualEdit: true,
+    );
 
     // Update home widget with latest stats (fire-and-forget to avoid blocking)
     try {
@@ -634,7 +960,11 @@ Future<int> addManualSessions({
       );
     }
 
-    await _rescheduleReminders(endMs: latestTimestamp, durationMs: durationMs);
+    await _rescheduleReminders(
+      endMs: latestTimestamp,
+      durationMs: durationMs,
+      manualEdit: true,
+    );
   }
 
   return added;

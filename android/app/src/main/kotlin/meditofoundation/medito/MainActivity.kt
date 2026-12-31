@@ -16,6 +16,7 @@ import io.flutter.embedding.engine.FlutterShellArgs
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.plugins.GeneratedPluginRegistrant
+import io.flutter.embedding.engine.renderer.FlutterUiDisplayListener
 import io.flutter.plugin.common.MethodChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -49,6 +50,7 @@ import meditofoundation.medito.youtube.YoutubeExtractorBridge
 class MainActivity : FlutterFragmentActivity(), MeditoAndroidAudioServiceManager, MeditoWidgetManager {
 
     private var meditoAudioApi: MeditoAudioServiceCallbackApi? = null
+    private val replay = CompletionReplay(::checkAndSendCompletionData)
     private val activityJob = SupervisorJob()
     private val activityScope = CoroutineScope(Dispatchers.Main + activityJob)
 
@@ -142,7 +144,17 @@ class MainActivity : FlutterFragmentActivity(), MeditoAndroidAudioServiceManager
         }
 
         meditoAudioApi = MeditoAudioServiceCallbackApi(flutterEngine.dartExecutor.binaryMessenger)
-        checkAndSendCompletionData()
+        // main.dart installs the Pigeon handlers before runApp. A cold
+        // channel only buffers one message until its handler is registered.
+        val renderer = flutterEngine.renderer
+        renderer.addIsDisplayingFlutterUiListener(object : FlutterUiDisplayListener {
+            override fun onFlutterUiDisplayed() {
+                renderer.removeIsDisplayingFlutterUiListener(this)
+                if (activityJob.isActive) replay.firstFrame()
+            }
+
+            override fun onFlutterUiNoLongerDisplayed() = Unit
+        })
         
         // Set up platform channel for widget updates
         val widgetChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "medito.app/widget")
@@ -197,7 +209,7 @@ class MainActivity : FlutterFragmentActivity(), MeditoAndroidAudioServiceManager
 
     override fun onResume() {
         super.onResume()
-        checkAndSendCompletionData()
+        replay.resume()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -515,14 +527,14 @@ class MainActivity : FlutterFragmentActivity(), MeditoAndroidAudioServiceManager
 
     private fun checkAndSendCompletionData() {
         activityScope.launch(Dispatchers.IO) {
-            val completionData = SharedPreferencesManager.getCompletionData(this@MainActivity)
-            if (completionData != null) {
+            val (pending, pendingRepeats) = SharedPreferencesManager.pendingPlayback(this@MainActivity)
+            for (completionData in pending) {
                 try {
                     withContext(Dispatchers.Main) {
                         meditoAudioApi?.handleCompletedTrack(completionData) {
                             if (it.getOrNull() == true) {
                                 activityScope.launch(Dispatchers.IO) {
-                                    SharedPreferencesManager.clearCompletionData(this@MainActivity)
+                                    SharedPreferencesManager.acknowledgeCompletion(this@MainActivity, completionData)
                                 }
                             }
                         }
@@ -532,7 +544,6 @@ class MainActivity : FlutterFragmentActivity(), MeditoAndroidAudioServiceManager
                 }
             }
 
-            val pendingRepeats = SharedPreferencesManager.getPendingRepeats(this@MainActivity)
             if (pendingRepeats.isNotEmpty()) {
                 withContext(Dispatchers.Main) {
                     pendingRepeats.forEach { repeat ->

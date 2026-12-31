@@ -5,10 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:medito/constants/icons/medito_icons.dart';
 import 'package:medito/l10n/app_localizations.dart';
-import 'package:medito/providers/notification/reminder_provider.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/services/reminders/reminder_slots.dart';
-import 'package:medito/services/reminders/daily_reminders_service.dart';
 import 'package:medito/utils/notification_permission_flow.dart';
 import 'package:medito/utils/permission_handler.dart';
 import 'package:medito/views/home/widgets/bottom_sheet/row_item_widget.dart';
@@ -66,11 +64,6 @@ class _ReminderTileState extends ConsumerState<ReminderTile> {
       setState(() => _notificationsBlocked = status.isPermanentlyDenied);
     }
   }
-
-  DailyRemindersService _service() => DailyRemindersService(
-    prefs: ref.read(sharedPreferencesProvider),
-    reminders: ref.read(reminderProvider),
-  );
 
   Future<void> _openSheet() async {
     if (_busy) return;
@@ -155,9 +148,9 @@ class _ReminderTileState extends ConsumerState<ReminderTile> {
     try {
       if (!await _ensurePermission() || !mounted) return;
 
-      await _service().enableAt(time, l10n: AppLocalizations.of(context));
-      await ref.read(reminderEnabledProvider.notifier).setEnabled(true);
-      await ref.read(reminderTimeProvider.notifier).setTime(time);
+      await ref
+          .read(dailyRemindersServiceProvider)
+          .enableAt(time, l10n: AppLocalizations.of(context));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -166,8 +159,7 @@ class _ReminderTileState extends ConsumerState<ReminderTile> {
   Future<void> _disable() async {
     setState(() => _busy = true);
     try {
-      await ref.read(reminderEnabledProvider.notifier).setEnabled(false);
-      await _service().disable();
+      await ref.read(dailyRemindersServiceProvider).disable();
     } finally {
       if (mounted) setState(() => _busy = false);
     }

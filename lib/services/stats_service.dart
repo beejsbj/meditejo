@@ -19,6 +19,8 @@ class StatsService {
         );
         if (stored == null || stored == 'null') return LocalAllStats.empty();
         try {
+          // A receipt can outlive its deleted row. A matching duration
+          // alone cannot identify a legacy session across midnight.
           return LocalAllStats.fromJson(
             jsonDecode(stored) as Map<String, dynamic>,
           );

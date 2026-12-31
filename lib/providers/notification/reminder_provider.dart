@@ -57,127 +57,44 @@ class ReminderProvider {
     }
   }
 
-  Future<void> scheduleReminderSeries(List<ScheduledReminder> items) async {
+  Future<void> scheduleReminder(ScheduledReminder item) async {
     await _initFuture;
-    AppLogger.d(
-      'XXXX',
-      'scheduleReminderSeries called with ${items.length} items',
+    await _flutterLocalNotificationsPlugin.zonedSchedule(
+      id: item.id,
+      title: item.title,
+      body: item.body,
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      scheduledDate: item.scheduledDate,
+      notificationDetails: const NotificationDetails(
+        android: AndroidNotificationDetails(
+          androidNotificationChannelId,
+          androidNotificationChannelName,
+          channelDescription: androidNotificationChannelDescription,
+          icon: androidNotificationIcon,
+          importance: Importance.max,
+          priority: Priority.high,
+        ),
+      ),
+      payload: item.payload,
     );
-    try {
-      for (final item in items) {
-        try {
-          final payload = item.payload;
-          AppLogger.d(
-            'REMINDER',
-            'Scheduling reminder ${item.id} with payload: $payload',
-          );
-          AppLogger.d(
-            'XXXX',
-            'Scheduling reminder ID=${item.id}, scheduledDate=${item.scheduledDate}, payload=$payload, title=${item.title}',
-          );
-          await _flutterLocalNotificationsPlugin.zonedSchedule(
-            id: item.id,
-            title: item.title,
-            body: item.body,
-            androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-            scheduledDate: item.scheduledDate,
-            notificationDetails: const NotificationDetails(
-              android: AndroidNotificationDetails(
-                androidNotificationChannelId,
-                androidNotificationChannelName,
-                channelDescription: androidNotificationChannelDescription,
-                icon: androidNotificationIcon,
-                importance: Importance.max,
-                priority: Priority.high,
-              ),
-            ),
-            payload: payload,
-          );
-          AppLogger.d(
-            'XXXX',
-            'Successfully scheduled reminder ID=${item.id} at ${item.scheduledDate}',
-          );
-        } catch (e, s) {
-          AppLogger.e(
-            'REMINDER',
-            'Error scheduling reminder ${item.id} at ${item.scheduledDate}: $e',
-            s,
-          );
-          AppLogger.e(
-            'XXXX',
-            'Error scheduling reminder ID=${item.id} at ${item.scheduledDate}: $e',
-          );
-        }
-      }
-      AppLogger.d(
-        'XXXX',
-        'Finished scheduling ${items.length} reminders, checking pending notifications...',
-      );
-      final pending = await getPendingNotifications();
-      AppLogger.d(
-        'XXXX',
-        'Pending notifications after scheduling: ${pending.length} found',
-      );
-      for (final notification in pending) {
-        AppLogger.d(
-          'XXXX',
-          'Pending notification: ID=${notification.id}, payload=${notification.payload}',
-        );
-      }
-    } catch (e, s) {
-      AppLogger.e('REMINDER', 'Error scheduling daily reminder series: $e', s);
-      AppLogger.e('XXXX', 'Error scheduling daily reminder series: $e');
-
-      rethrow;
-    }
   }
 
-  Future<void> cancelReminderSeries() async {
+  Future<void> cancelReminder(int id) async {
     await _initFuture;
-    try {
-      var cancelledCount = 0;
-      for (var i = 0; i < reminderSeriesCount; i++) {
-        try {
-          await _flutterLocalNotificationsPlugin.cancel(
-            id: reminderSeriesBaseId + i,
-          );
-          cancelledCount++;
-        } catch (e, s) {
-          AppLogger.e(
-            'REMINDER',
-            'Error cancelling daily reminder ${reminderSeriesBaseId + i}: $e',
-            s,
-          );
-        }
-      }
-      try {
-        await _flutterLocalNotificationsPlugin.cancel(
-          id: reminderSeriesBaseId + 15,
-        );
-        cancelledCount++;
-      } catch (e, s) {
-        AppLogger.e(
-          'REMINDER',
-          'Error cancelling day 30 reminder ${reminderSeriesBaseId + 15}: $e',
-          s,
-        );
-      }
-      AppLogger.d(
-        'REMINDER',
-        'Cancelled $cancelledCount daily reminders (including day 30)',
-      );
-    } catch (e, s) {
-      AppLogger.e('REMINDER', 'Error cancelling daily reminder series: $e', s);
-    }
-    try {
-      await clearBadge();
-    } catch (e, s) {
-      AppLogger.e(
-        'REMINDER',
-        'Error clearing badge after cancelling daily reminders: $e',
-        s,
-      );
-    }
+    await _flutterLocalNotificationsPlugin.cancel(id: id);
+  }
+
+  Future<Map<int, String?>> pendingSeries({bool includeDaily = false}) async {
+    await _initFuture;
+    final pending = await _flutterLocalNotificationsPlugin
+        .pendingNotificationRequests();
+    return {
+      for (final item in pending)
+        if ((includeDaily && item.id == dailyNotificationId) ||
+            (item.id >= reminderSeriesBaseId &&
+                item.id <= reminderSeriesBaseId + reminderSeriesCount))
+          item.id: item.payload,
+    };
   }
 
   Future<List<PendingNotificationRequest>> getPendingNotifications() async {

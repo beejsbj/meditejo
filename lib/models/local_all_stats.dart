@@ -17,6 +17,10 @@ class LocalAllStats {
   final List<String>? tracksChecked;
   final List<LocalAudioCompleted>? audioCompleted;
   final int updated;
+
+  /// A deletion re-anchors daily reminders even if a later play survives.
+  /// Replayed receipts older than this edit must not move them back.
+  final int? lastSessionDeletionMs;
   final int? streakFreezes;
   final int? maxStreakFreezes;
   @JsonKey(defaultValue: [])
@@ -39,6 +43,7 @@ class LocalAllStats {
     required this.tracksChecked,
     required this.audioCompleted,
     required this.updated,
+    this.lastSessionDeletionMs,
     this.streakFreezes = 0,
     this.maxStreakFreezes = 0,
     required this.freezeUsageDates,
@@ -75,6 +80,7 @@ class LocalAllStats {
     List<String>? tracksChecked,
     List<LocalAudioCompleted>? audioCompleted,
     int? updated,
+    int? lastSessionDeletionMs,
     int? streakFreezes,
     int? maxStreakFreezes,
     List<int>? freezeUsageDates,
@@ -89,6 +95,8 @@ class LocalAllStats {
       tracksChecked: tracksChecked ?? this.tracksChecked,
       audioCompleted: audioCompleted ?? this.audioCompleted,
       updated: updated ?? this.updated,
+      lastSessionDeletionMs:
+          lastSessionDeletionMs ?? this.lastSessionDeletionMs,
       streakFreezes: streakFreezes ?? this.streakFreezes,
       maxStreakFreezes: maxStreakFreezes ?? this.maxStreakFreezes,
       freezeUsageDates: freezeUsageDates ?? this.freezeUsageDates,

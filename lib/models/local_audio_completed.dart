@@ -39,6 +39,16 @@ class LocalAudioCompleted {
   /// sessions sat in this app.
   final String? title;
 
+  /// Exact receipt time, even if the displayed time did not move.
+  /// Legacy entries have only the displayed timestamp.
+  @JsonKey(includeIfNull: false)
+  final int? creditTimeMs;
+
+  /// Elapsed time before the first repeat extended this history row.
+  /// Replaying a different receipt must preserve this reminder anchor.
+  @JsonKey(includeIfNull: false)
+  final int? initialElapsedMs;
+
   static const kindPractice = 'practice';
   static const kindTalks = 'talks';
 
@@ -57,6 +67,8 @@ class LocalAudioCompleted {
     this.courseId,
     this.courseTitle,
     this.title,
+    this.creditTimeMs,
+    this.initialElapsedMs,
   });
 
   factory LocalAudioCompleted.fromJson(Map<String, dynamic> json) =>
@@ -87,6 +99,8 @@ class LocalAudioCompleted {
     String? courseId,
     String? courseTitle,
     String? title,
+    int? creditTimeMs,
+    int? initialElapsedMs,
   }) {
     return LocalAudioCompleted(
       timestamp: timestamp ?? this.timestamp,
@@ -97,6 +111,8 @@ class LocalAudioCompleted {
       courseId: courseId ?? this.courseId,
       courseTitle: courseTitle ?? this.courseTitle,
       title: title ?? this.title,
+      creditTimeMs: creditTimeMs ?? this.creditTimeMs,
+      initialElapsedMs: initialElapsedMs ?? this.initialElapsedMs,
     );
   }
 }

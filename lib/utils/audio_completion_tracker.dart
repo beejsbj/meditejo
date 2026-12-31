@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:medito/models/local_audio_completed.dart';
 import 'package:medito/models/local_all_stats.dart';
 import 'package:medito/models/timer/timer_session.dart';
@@ -61,14 +63,75 @@ class AudioCompletionTracker {
     );
   }
 
+  // An older midnight row can include several loops. Its displayed
+  // duration is an upper bound, not its original elapsed time. Use the
+  // sole unclaimed normal receipt inside that span for ordering only.
+  // Leave the actual row and reminder anchor for its original replay.
+  static int creditForOrdering(
+    LocalAudioCompleted row,
+    Set<String> receipts,
+    List<LocalAudioCompleted> rows,
+  ) => unambiguousCredit(row, receipts, rows) ?? row.timestamp;
+
+  // A displayed end and one or more shifted ends can all fit a row.
+  // The ordering fallback is not evidence that this row owns a receipt.
+  static int? unambiguousCredit(
+    LocalAudioCompleted row,
+    Set<String> receipts,
+    List<LocalAudioCompleted> rows,
+  ) {
+    final known = row.creditTimeMs;
+    if (known != null) return known;
+    final shown = row.timestamp;
+    final length = row.realOrDurationMs;
+    if (length == null ||
+        !checkTrackCrossedMidnight(
+          endTimestamp: shown + length,
+          duration: length,
+        )) {
+      return shown;
+    }
+    int? candidate =
+        receipts.contains(jsonEncode(['completion', row.id, shown]))
+        ? shown
+        : null;
+    for (final id in receipts) {
+      try {
+        if (jsonDecode(id) case [
+          'completion',
+          final String track,
+          final int time,
+        ] when track == row.id && time > shown && time <= shown + length) {
+          if (!checkTrackCrossedMidnight(
+                endTimestamp: time,
+                duration: time - shown,
+              ) ||
+              rows.any(
+                (other) =>
+                    other.id == track &&
+                    (other.creditTimeMs ?? other.timestamp) == time,
+              )) {
+            continue;
+          }
+          if (candidate != null) return null;
+          candidate = time;
+        }
+      } on FormatException {
+        // Older receipts may be opaque.
+        continue;
+      }
+    }
+    return candidate ?? shown;
+  }
+
   /// Adds the minutes of a repeated play-through (repeat once / forever).
   /// The first play-through is already recorded as the session via
   /// [updateStatsWithCompletedAudio]; repetitions only add listening time so
   /// looping one track does not inflate the session count.
   ///
   /// With [trackId], [duration] is also added to that track's most recent
-  /// entry that has a recorded length, so the stats page shows it on the day
-  /// of the session. No such entry (an older history, with no recorded length)
+  /// entry with a recorded length at or before [repeatEndMs], so it appears
+  /// on the session day. No such entry (an older history, with no recorded length)
   /// leaves only the running total. If the session it repeats was deleted,
   /// the minutes go to the track's latest remaining session instead.
   ///
@@ -80,6 +143,7 @@ class AudioCompletionTracker {
   static LocalAllStats addRepeatListeningTime({
     required LocalAllStats? stats,
     required int duration,
+    int? repeatEndMs,
     int? realDuration,
     String? trackId,
   }) {
@@ -87,12 +151,16 @@ class AudioCompletionTracker {
     var entries = base.audioCompleted;
     if (trackId != null && entries != null) {
       var latest = -1;
+      int? latestCredit;
+      final receipts = base.completionReceipts.toSet();
       for (var i = 0; i < entries.length; i++) {
         final entry = entries[i];
-        if (entry.id == trackId &&
-            entry.durationMs != null &&
-            (latest < 0 || entry.timestamp >= entries[latest].timestamp)) {
+        if (entry.id != trackId || entry.durationMs == null) continue;
+        final credited = creditForOrdering(entry, receipts, entries);
+        if ((repeatEndMs == null || credited <= repeatEndMs) &&
+            (latestCredit == null || credited >= latestCredit)) {
           latest = i;
+          latestCredit = credited;
         }
       }
       if (latest >= 0) {
@@ -102,6 +170,7 @@ class AudioCompletionTracker {
             ? null
             : entry.realOrDurationMs! + (realDuration ?? duration);
         entries[latest] = entry.copyWith(
+          initialElapsedMs: entry.initialElapsedMs ?? entry.realOrDurationMs,
           durationMs: entry.durationMs! + duration,
           realMs: realMs,
         );

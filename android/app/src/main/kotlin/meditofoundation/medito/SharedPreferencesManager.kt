@@ -15,63 +15,40 @@ object SharedPreferencesManager {
 
     fun saveCompletionData(context: Context, completionData: CompletionData): Boolean {
         return try {
-            val jsonData = JSONObject().apply {
-                put("trackId", completionData.trackId)
-                put("duration", completionData.duration)
-                put("fileId", completionData.fileId)
-                put("guideId", completionData.guideId)
-                put("timestamp", completionData.timestamp)
-                completionData.realDuration?.let { put("realDuration", it) }
-            }
-
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putString(KEY_LAST_COMPLETED_TRACK, jsonData.toString())
+                .putString(PendingCompletions.key(completionData), PendingCompletions.encode(completionData))
                 .apply()
             true
         } catch (e: JSONException) {
-            Log.e(TAG, "Error saving completion data: ${e.message}")
+            Log.e(TAG, "Could not encode completion")
             false
         }
     }
 
-    fun getCompletionData(context: Context): CompletionData? {
-        val completionString = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_LAST_COMPLETED_TRACK, null)
+    // Snapshot once. A repeat saved while the normal batch is being
+    // dispatched belongs to the next replay, along with its normal credit.
+    fun pendingPlayback(context: Context): Pair<List<CompletionData>, List<CompletionData>> {
+        val entries = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).all
+        val normal = PendingCompletions.read(entries, KEY_LAST_COMPLETED_TRACK)
+        return normal to repeats(parseRepeats(entries[KEY_PENDING_REPEATS] as? String))
+    }
 
-        return try {
-            completionString?.let {
-                val json = JSONObject(it)
-                if (json.has("trackId") && json.has("duration") && json.has("fileId") && json.has("timestamp")) {
-                    CompletionData(
-                        trackId = json.getString("trackId"),
-                        duration = json.getLong("duration"),
-                        fileId = json.getString("fileId"),
-                        guideId = json.optString("guideId", "None"),
-                        timestamp = json.getLong("timestamp"),
-                        realDuration = realDurationOf(json),
-                    )
-                } else {
-                    Log.w(TAG, "Missing required fields in stored completion data")
-                    null
-                }
-            }
-        } catch (e: JSONException) {
-            Log.e(TAG, "Error parsing completion data: ${e.message}")
+    fun acknowledgeCompletion(context: Context, receipt: CompletionData) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val change = prefs.edit().remove(PendingCompletions.key(receipt))
+        // Android throws on a type mismatch. A damaged legacy entry must
+        // not block a valid receipt's acknowledgement.
+        val legacy = try {
+            prefs.getString(KEY_LAST_COMPLETED_TRACK, null)
+        } catch (_: ClassCastException) {
             null
         }
+        if (PendingCompletions.matchesLegacy(legacy, receipt)) change.remove(KEY_LAST_COMPLETED_TRACK)
+        change.apply()
     }
 
-    fun clearCompletionData(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .remove(KEY_LAST_COMPLETED_TRACK)
-            .apply()
-    }
-
-    // Repeat play-throughs not yet acknowledged by Dart. A list (not a single
-    // slot like the completion) because repeat forever can finish several
-    // loops while the engine is unavailable. Keyed by timestamp.
+    // Repeat play-throughs not yet acknowledged by Dart, keyed by timestamp.
     @Synchronized
     fun addPendingRepeat(context: Context, completionData: CompletionData) {
         val pending = readPendingRepeats(context)
@@ -81,14 +58,13 @@ object SharedPreferencesManager {
             put("fileId", completionData.fileId)
             put("guideId", completionData.guideId)
             put("timestamp", completionData.timestamp)
+            completionData.firstCreditMs?.let { put("firstCreditMs", it) }
             completionData.realDuration?.let { put("realDuration", it) }
         })
         writePendingRepeats(context, pending)
     }
 
-    @Synchronized
-    fun getPendingRepeats(context: Context): List<CompletionData> {
-        val pending = readPendingRepeats(context)
+    private fun repeats(pending: JSONArray): List<CompletionData> {
         return (0 until pending.length()).mapNotNull { i ->
             try {
                 val json = pending.getJSONObject(i)
@@ -99,6 +75,7 @@ object SharedPreferencesManager {
                     guideId = json.optString("guideId", "None"),
                     timestamp = json.getLong("timestamp"),
                     realDuration = realDurationOf(json),
+                    firstCreditMs = if (json.has("firstCreditMs")) json.getLong("firstCreditMs") else null,
                 )
             } catch (e: JSONException) {
                 Log.e(TAG, "Error parsing pending repeat: ${e.message}")
@@ -125,7 +102,12 @@ object SharedPreferencesManager {
 
     private fun readPendingRepeats(context: Context): JSONArray {
         val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_PENDING_REPEATS, null) ?: return JSONArray()
+            .getString(KEY_PENDING_REPEATS, null)
+        return parseRepeats(raw)
+    }
+
+    private fun parseRepeats(raw: String?): JSONArray {
+        if (raw == null) return JSONArray()
         return try {
             JSONArray(raw)
         } catch (e: JSONException) {
