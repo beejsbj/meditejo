@@ -369,6 +369,7 @@ class IosAudioHandler extends BaseAudioHandler {
   void Function(Track track, int positionMs)? _onRestart;
   void Function(Track track, int positionMs)? _onPausedSeek;
   int? _closingSeek;
+  Future<int?>? _seekPosition;
 
   // Either the notification or the stop reply may arrive first. Only a
   // matching AVPlayer sample proves playback, never just_audio's projected
@@ -381,7 +382,7 @@ class IosAudioHandler extends BaseAudioHandler {
       return;
     }
     // A pause and the first receipt can both beat the native seek reply.
-    // Hold that receipt until we know the landing, or Stop retires the seek.
+    // Keep them together even if Stop delivers the first receipt.
     if (_verifyingSeek) {
       _pendingStart ??= start;
       return;
@@ -671,12 +672,15 @@ class IosAudioHandler extends BaseAudioHandler {
     // just_audio publishes the target before seeking. Its Darwin bridge
     // discards AVPlayer's finished flag and can echo that target on failure.
     _verifyingSeek = true;
+    _seekPosition = null;
     _checkProgress = true;
     try {
       await _player.seek(position);
-      if (generation != _cueGeneration) return;
+      if (generation != _cueGeneration && sequence != _closingSeek) return;
       final recording = _startedRecording;
-      final actual = await _recordingPosition();
+      final actual = sequence == _seekSequence
+          ? await (_seekPosition ??= _recordingPosition())
+          : null;
       final closing = sequence == _closingSeek;
       if (generation != _cueGeneration && !closing) return;
       if (sequence != _seekSequence) {
@@ -698,25 +702,34 @@ class IosAudioHandler extends BaseAudioHandler {
           !sessionCompleted) {
         _onPausedSeek?.call(recording, actual);
       }
+      // The first receipt can arrive in Stop, before or after this reply.
+      // Deliver one historical start at the measured position in either case.
+      if (_voiceRequested && recording == null && landed) {
+        _seekBeforeStart = actual;
+      }
       if (closing) return;
       _checkProgress = !landed;
       if (actual == null) return;
-      if (_voiceRequested && _startedRecording == null && landed) {
-        _seekBeforeStart = actual;
-      }
       _landings.add(Duration(milliseconds: actual));
     } finally {
-      if (generation == _cueGeneration && sequence == _seekSequence) {
+      if (sequence == _seekSequence &&
+          (generation == _cueGeneration || sequence == _closingSeek)) {
         _finishRecordingSeek();
       }
     }
   }
 
   void _finishRecordingSeek() {
-    _verifyingSeek = false;
     final start = _pendingStart;
-    _pendingStart = null;
+    _resetRecordingSeek();
     if (start != null) _recordingStarted(start);
+  }
+
+  void _resetRecordingSeek() {
+    _verifyingSeek = false;
+    _pendingStart = null;
+    _closingSeek = null;
+    _seekPosition = null;
   }
 
   @override
@@ -800,10 +813,17 @@ class IosAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> stop() async {
-    if (_verifyingSeek && _startedRecording != null && _onPausedSeek != null) {
+    if (_verifyingSeek && _voiceRequested && _onRestart != null) {
       _closingSeek = _seekSequence;
+      // just_audio may still owe its seek reply. Ask Swift for the actual
+      // position before stop releases the item. Neither reply delays Stop.
+      _seekPosition ??= _recordingPosition().catchError((Object error) {
+        AppLogger.e('IOS', 'Could not measure the closing seek: $error');
+        return null;
+      });
+    } else {
+      _finishRecordingSeek();
     }
-    _finishRecordingSeek();
     _cancelPauseDeactivationTimer();
     _nativeTailRelease?.cancel();
     final stopCues = _nativeCues;
@@ -877,7 +897,7 @@ class IosAudioHandler extends BaseAudioHandler {
     _resumePending = false;
     _onRestart = request.restart ? onRestart : null;
     _onPausedSeek = request.restart ? onPausedSeek : null;
-    _closingSeek = null;
+    _resetRecordingSeek();
     _voiceRequested = false;
     _seekBeforeStart = null;
     _nativeTailRelease?.cancel();
@@ -1063,7 +1083,8 @@ class IosAudioHandler extends BaseAudioHandler {
     PlaybackRequest request,
     Track trackData,
   ) async {
-    _closingSeek = null;
+    _resetRecordingSeek();
+    _voiceRequested = false;
     _resumePending = usesNativeCues && request.startPositionMs > 0;
     await ensureInitialized();
     // just_audio stays "playing" after a completion; the next source would
@@ -1098,8 +1119,6 @@ class IosAudioHandler extends BaseAudioHandler {
     _startedRecording = null;
     _voiceRequested = false;
     _seekBeforeStart = null;
-    _pendingStart = null;
-    _verifyingSeek = false;
     _checkProgress = false;
     _onRestart = null;
     _trackStateSubject.add(trackData);

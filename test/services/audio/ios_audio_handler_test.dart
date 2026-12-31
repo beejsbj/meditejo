@@ -832,12 +832,29 @@ void main() {
     verifyNever(() => player.play());
   });
 
-  for (final countdown in [0, 5]) {
+  registerFallbackValue(AudioSource.uri(Uri.parse(_guided.remoteUrl)));
+  for (final (countdown, local) in [
+    (0, true),
+    (0, false),
+    (5, true),
+    (5, false),
+  ]) {
+    final source = local ? 'file' : 'stream';
     for (final delivery in [
       'early',
       'earlyDuring',
       'earlyCloseDuring',
+      'lateCloseDuring',
+      'stopCloseDuring',
+      'cancelledCloseDuring',
       'earlyRetryDuring',
+      'lateRetryDuring',
+      'stopRetryDuring',
+      'earlyClosePlugin',
+      'lateClosePlugin',
+      'stopClosePlugin',
+      'cancelledEarlyClosePlugin',
+      'earlyRetryPlugin',
       'cancelledEarlyDuring',
       'late',
       'stop',
@@ -849,14 +866,17 @@ void main() {
       'rejected',
       'stale',
     ]) {
-      test('Restart, ${countdown}s countdown, $delivery receipt', () async {
+      test('Restart $source ${countdown}s, $delivery receipt', () async {
         final start = {'sourceId': 'voice', 'positionMs': 350};
         final cancelled = delivery.startsWith('cancelled');
         final during = delivery.toLowerCase().endsWith('during');
         final early = delivery.toLowerCase().contains('early');
+        final plugin = delivery.endsWith('Plugin');
+        final retry = delivery.contains('Retry');
         final reading = Completer<int>();
+        final seekReply = Completer<void>();
         final actual = cancelled ? 350 : 17510;
-        _mockSwift({
+        final calls = _mockSwift({
           'begin': countdown * 1000,
           'recordingPosition': during ? reading.future : actual,
           if (delivery != 'rejected')
@@ -864,16 +884,28 @@ void main() {
         });
         final player = _Streams().player();
         final handler = _NativeHandler(player);
-        const path = '/documents/file.mp3';
+        final path = local ? '/documents/file.mp3' : null;
         const seek = Duration(milliseconds: 17500);
-        when(() => player.setFilePath(path, tag: any(named: 'tag'))).thenAnswer(
-          (call) async {
-            (call.namedArguments[#tag] as IosRecordingSource).id = 'voice';
-            return const Duration(hours: 1);
-          },
-        );
+        var loads = 0;
+        Future<Duration> load(Object? tag) async {
+          (tag as IosRecordingSource).id = ++loads == 1 ? 'voice' : 'retry';
+          return const Duration(hours: 1);
+        }
+
+        if (path != null) {
+          when(
+            () => player.setFilePath(path, tag: any(named: 'tag')),
+          ).thenAnswer((call) => load(call.namedArguments[#tag]));
+        } else {
+          when(() => player.setAudioSource(any())).thenAnswer((call) {
+            final source = call.positionalArguments.single as UriAudioSource;
+            return load(source.tag);
+          });
+        }
         when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
-        when(() => player.seek(seek)).thenAnswer((_) async {});
+        when(() => player.seek(seek)).thenAnswer((_) async {
+          if (plugin) await seekReply.future;
+        });
         when(() => player.stop()).thenAnswer((_) async {});
         when(() => handler.sessionBells.disable()).thenAnswer((_) async {});
         final request = _guided.copyWith(restart: true);
@@ -906,23 +938,26 @@ void main() {
         if (delivery != 'short') {
           when(() => player.position).thenReturn(seek);
           final seeking = handler.seek(seek);
-          if (during) {
+          // Hold either Swift's playhead read or just_audio's seek reply.
+          if (during || plugin) {
             await _settle();
             await player.pause();
             when(() => player.playing).thenReturn(false);
-            if (!early) {
+            if (!early && !delivery.startsWith('stop')) {
               await _fromSwift('recordingStarted', start);
-              expect(starts, isEmpty);
             }
-            if (delivery == 'earlyCloseDuring' ||
-                delivery == 'earlyRetryDuring') {
+            if (delivery.contains('Close') || retry) {
               await handler.stop();
-              if (delivery == 'earlyRetryDuring') {
-                await handler.setUrl(path, request, track);
-              }
+              expect(
+                calls.where((c) => c.method == 'recordingPosition'),
+                hasLength(1),
+              );
+              if (retry) await handler.setUrl(path, request, track);
             }
+            if (!early) expect(starts, isEmpty);
             expect(pausedSeeks, isEmpty, reason: 'still verifying the seek');
-            reading.complete(actual);
+            if (plugin) seekReply.complete();
+            if (during) reading.complete(actual);
           }
           await seeking;
           if (cancelled) {
@@ -939,7 +974,9 @@ void main() {
         await handler.stop();
         await _fromSwift('recordingStarted', start);
         expect(pausedSeeks, switch (delivery) {
-          'earlyDuring' || 'earlyCloseDuring' => [(42, 17510)],
+          'earlyDuring' ||
+          'earlyCloseDuring' ||
+          'earlyClosePlugin' => [(42, 17510)],
           _ => isEmpty,
         });
         expect(starts, switch (delivery) {
@@ -947,12 +984,22 @@ void main() {
           'earlyDuring' ||
           'earlyCloseDuring' ||
           'earlyRetryDuring' ||
+          'earlyClosePlugin' ||
+          'earlyRetryPlugin' ||
+          'cancelledEarlyClosePlugin' ||
+          'cancelledCloseDuring' ||
           'cancelledEarlyDuring' ||
           'short' ||
           'cancelled' ||
           'cancelledStop' ||
           'cancelledDuring' => [350],
-          'late' || 'stop' || 'during' => [17510],
+          'late' ||
+          'stop' ||
+          'during' ||
+          'lateCloseDuring' ||
+          'stopCloseDuring' ||
+          'lateClosePlugin' ||
+          'stopClosePlugin' => [17510],
           _ => <int>[],
         });
       });
