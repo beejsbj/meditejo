@@ -37,9 +37,7 @@ Future<void> startSession(
   required String path,
   String? courseId,
 
-  /// Play from the beginning: the saved place is forgotten right before the
-  /// player is prepared, after the last wait, so a session that never starts
-  /// (offline) keeps it.
+  /// Request a restart. The position tracker keeps the old place until play.
   bool fromStart = false,
 }) async {
   await noteSessionOrigin(ref.read(libraryStoreProvider), trackId, courseId);
@@ -76,7 +74,7 @@ Future<void> startSession(
             guideName: guideName,
             durationMs: preferredDuration,
           );
-    var request = PlaybackRequest.fromTrack(
+    final request = PlaybackRequest.fromTrack(
       track,
       selection.voice,
       selection.file,
@@ -85,16 +83,13 @@ Future<void> startSession(
     final player = ref.read(playerProvider.notifier);
     final navigator = Navigator.of(context);
     if (fromStart) {
-      // Forgetting the place may rebuild the list this was started from and
-      // unmount its card, so nothing below reads the context or ref.
-      await ref.read(libraryStoreProvider).clearPosition(trackId);
+      player.prepareRestart(request);
     } else {
-      request = await withResumePosition(ref, request);
+      final resumed = await withResumePosition(ref, request);
       if (!context.mounted) return;
+      player.prepare(resumed);
     }
-    // Prepare + open the player immediately; PlayerView starts playback and
-    // shows its own loading state. Callers' spinners cover only the fetch.
-    player.prepare(request);
+    // PlayerView starts playback and shows its own loading state.
     unawaited(
       navigator.push(
         MaterialPageRoute(builder: (context) => const PlayerView()),

@@ -100,7 +100,12 @@ class NativeCueController {
 
   static Future<int> countdownRemainingMs() async =>
       await channel.invokeMethod<int>('countdownRemainingMs') ?? 0;
-  static Future<void> stop() => channel.invokeMethod<void>('stop');
+  static Future<void> stop({
+    void Function(Map<Object?, Object?>)? onRecordingStart,
+  }) async {
+    final receipt = await channel.invokeMethod<Object>('stop');
+    if (receipt is Map<Object?, Object?>) onRecordingStart?.call(receipt);
+  }
 
   /// Pauses the session in [after], fading the voice out over its last 10 s,
   /// on the audio service's own clock (it keeps time with the screen off).

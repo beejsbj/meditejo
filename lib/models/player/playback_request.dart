@@ -29,6 +29,9 @@ abstract class PlaybackRequest with _$PlaybackRequest {
     /// starts from the beginning.
     @Default(0) int startPositionMs,
 
+    /// An explicit restart replaces a bookmark only once this recording plays.
+    @Default(false) bool restart,
+
     /// The background sound for this session only, in
     /// [SoundscapeSelection]'s grammar (`preset:<id>`, `sound:<id>`, …), for
     /// a start that names its own (Home's preset tiles). Null follows the

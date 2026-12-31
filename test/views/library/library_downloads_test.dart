@@ -86,8 +86,10 @@ class _Engine extends Fake implements IosAudioHandler {
   @override
   Future<void> configureCues(
     CueSettings settings,
-    PlaybackRequest request,
-  ) async {}
+    PlaybackRequest request, {
+    void Function(pigeon.Track track, int positionMs)? onRestart,
+    void Function(pigeon.Track track, int positionMs)? onPausedSeek,
+  }) async {}
 }
 
 class _SilentBackground extends BackgroundSoundsNotifier {

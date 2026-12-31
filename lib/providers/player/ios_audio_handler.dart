@@ -1,9 +1,14 @@
 import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/services/audio/native_cue_controller.dart';
+
 import 'dart:async';
 import 'dart:io';
+
 import 'package:flutter/foundation.dart' show protected, visibleForTesting;
+
+import '../../services/audio/ios_recording_source.dart';
 import '../../services/audio/ios_session_bells.dart';
+
 import 'package:medito/models/models.dart' show PlaybackRequest;
 import 'package:medito/providers/background_sounds/background_sounds_notifier.dart';
 import 'package:audio_service/audio_service.dart';
@@ -351,6 +356,42 @@ class IosAudioHandler extends BaseAudioHandler {
   bool get nativeHold => _nativeCountdown || _nativeExtending;
 
   final _trackStateSubject = BehaviorSubject<Track>();
+  String? _sourceId;
+  Track? _startedRecording;
+  bool _voiceRequested = false;
+  bool _resumePending = false;
+  int? _seekBeforeStart;
+  int _seekSequence = 0;
+  bool _verifyingSeek = false;
+  Map<Object?, Object?>? _pendingStart;
+  bool _checkProgress = false;
+  final _landings = StreamController<Duration>.broadcast();
+  void Function(Track track, int positionMs)? _onRestart;
+  void Function(Track track, int positionMs)? _onPausedSeek;
+  int? _closingSeek;
+  Future<int?>? _seekPosition;
+
+  // Either the notification or the stop reply may arrive first. Only a
+  // matching AVPlayer sample proves playback, never just_audio's projected
+  // progress while it is still requesting activation.
+  void _recordingStarted(Map<Object?, Object?> start) {
+    if (!_voiceRequested ||
+        _sourceId == null ||
+        start['sourceId'] != _sourceId ||
+        _startedRecording != null) {
+      return;
+    }
+    // A pause and the first receipt can both beat the native seek reply.
+    // Keep them together even if Stop delivers the first receipt.
+    if (_verifyingSeek) {
+      _pendingStart ??= start;
+      return;
+    }
+    final track = trackState;
+    _startedRecording = track;
+    // Only a matching native playhead may replace a historical start.
+    _onRestart?.call(track, _seekBeforeStart ?? start['positionMs'] as int);
+  }
 
   Track get trackState => _trackStateSubject.value;
 
@@ -402,7 +443,7 @@ class IosAudioHandler extends BaseAudioHandler {
   Stream<IosStateData> get iosStateStream =>
       Rx.combineLatest7<
         double,
-        PlayerState,
+        ({PlayerState state, Track? owner}),
         Track,
         Duration,
         Duration,
@@ -411,13 +452,37 @@ class IosAudioHandler extends BaseAudioHandler {
         IosStateData
       >(
         _player.speedStream,
-        _player.playerStateStream,
+        // setUrl publishes its track only after the source loads. Keep the
+        // owner of each transport sample so combineLatest cannot replay the
+        // last source's playing state against the new id in the meantime.
+        _player.playerStateStream.map(
+          (state) => (state: state, owner: _trackStateSubject.valueOrNull),
+        ),
         _trackStateStream,
-        _player.positionStream,
+        Rx.merge([
+          _player.positionStream
+              .where((_) => !_verifyingSeek)
+              .asyncMap<Duration?>(
+                (tick) => _checkProgress ? _correctedTick(tick) : tick,
+              )
+              .whereNotNull(),
+          _landings.stream,
+        ]),
         _player.bufferedPositionStream,
         _player.durationStream,
         _sessionCompleted.stream,
-        (speed, state, track, position, bufferedPosition, duration, completed) {
+        (
+          speed,
+          transport,
+          track,
+          position,
+          bufferedPosition,
+          duration,
+          completed,
+        ) {
+          final state = identical(transport.owner, track)
+              ? transport.state
+              : PlayerState(false, ProcessingState.ready);
           return IosStateData(
             speed,
             (_nativeCountdown || _nativeExtending)
@@ -430,6 +495,12 @@ class IosAudioHandler extends BaseAudioHandler {
             position,
             bufferedPosition,
             duration ?? Duration.zero,
+            identical(_startedRecording, track) &&
+                !nativeHold &&
+                state.playing &&
+                state.processingState == ProcessingState.ready &&
+                _player.playing &&
+                _player.processingState == ProcessingState.ready,
           );
         },
       );
@@ -565,9 +636,100 @@ class IosAudioHandler extends BaseAudioHandler {
     await storeTrackCompletion(prefs, payload);
   }
 
+  Future<int?> _recordingPosition() async {
+    final id = _sourceId;
+    if (id == null) return null;
+    return NativeCueController.channel.invokeMethod<int>('recordingPosition', {
+      'sourceId': id,
+    });
+  }
+
+  // Darwin can continue to echo a cancelled target until the next native
+  // transport update. During that interval only publish the actual item.
+  Future<Duration?> _correctedTick(Duration tick) async {
+    final generation = _cueGeneration;
+    final sequence = _seekSequence;
+    final actual = await _recordingPosition();
+    if (generation != _cueGeneration ||
+        sequence != _seekSequence ||
+        actual == null) {
+      return null;
+    }
+    final position = Duration(milliseconds: actual);
+    if ((tick - position).abs() <= const Duration(seconds: 1)) {
+      _checkProgress = false;
+    }
+    return position;
+  }
+
   @override
-  Future<void> seek(Duration position) {
-    return _player.seek(position);
+  Future<void> seek(Duration position) async {
+    if (!_resumePending && (!_voiceRequested || _onRestart == null)) {
+      return _player.seek(position);
+    }
+    final generation = _cueGeneration;
+    final sequence = ++_seekSequence;
+    // just_audio publishes the target before seeking. Its Darwin bridge
+    // discards AVPlayer's finished flag and can echo that target on failure.
+    _verifyingSeek = true;
+    _seekPosition = null;
+    _checkProgress = true;
+    try {
+      await _player.seek(position);
+      if (generation != _cueGeneration && sequence != _closingSeek) return;
+      final recording = _startedRecording;
+      final actual = sequence == _seekSequence
+          ? await (_seekPosition ??= _recordingPosition())
+          : null;
+      final closing = sequence == _closingSeek;
+      if (generation != _cueGeneration && !closing) return;
+      if (sequence != _seekSequence) {
+        if (_resumePending) throw StateError('iOS Resume seek was replaced');
+        return;
+      }
+      final landed =
+          actual != null && (actual - position.inMilliseconds).abs() <= 1000;
+      if (_resumePending && !landed) {
+        throw StateError('iOS could not seek to the saved position');
+      }
+      // Pause can publish the pre-seek position while Swift is measuring.
+      // Correct it only for an already started recording. Close may retire
+      // transport during this read, but cannot turn the target into proof.
+      if (landed &&
+          recording != null &&
+          (closing || !_player.playing) &&
+          !nativeHold &&
+          !sessionCompleted) {
+        _onPausedSeek?.call(recording, actual);
+      }
+      // The first receipt can arrive in Stop, before or after this reply.
+      // Deliver one historical start at the measured position in either case.
+      if (_voiceRequested && recording == null && landed) {
+        _seekBeforeStart = actual;
+      }
+      if (closing) return;
+      _checkProgress = !landed;
+      if (actual == null) return;
+      _landings.add(Duration(milliseconds: actual));
+    } finally {
+      if (sequence == _seekSequence &&
+          (generation == _cueGeneration || sequence == _closingSeek)) {
+        _finishRecordingSeek();
+      }
+    }
+  }
+
+  void _finishRecordingSeek() {
+    final start = _pendingStart;
+    _resetRecordingSeek();
+    if (start != null) _recordingStarted(start);
+  }
+
+  void _resetRecordingSeek() {
+    _verifyingSeek = false;
+    _pendingStart = null;
+    _closingSeek = null;
+    _seekPosition = null;
   }
 
   @override
@@ -595,6 +757,8 @@ class IosAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> play() async {
+    // A lock-screen command must not start a pending or failed Resume.
+    if (_resumePending) return;
     _cancelPauseDeactivationTimer();
     if (_nativeCues && (_nativeCountdown || _nativeExtending)) {
       _nativeHoldPaused = false;
@@ -607,7 +771,12 @@ class IosAudioHandler extends BaseAudioHandler {
     }
 
     final session = await AudioSession.instance;
-    await session.setActive(true);
+    if (!await session.setActive(true)) {
+      if (_nativeNeedsBegin) {
+        throw StateError('iOS denied audio session activation');
+      }
+      return;
+    }
 
     if (_nativeCues && _nativeNeedsBegin) {
       _nativeNeedsBegin = false;
@@ -619,6 +788,7 @@ class IosAudioHandler extends BaseAudioHandler {
         return;
       }
     }
+    _voiceRequested = true;
     unawaited(_player.play());
     // Bells follow _player on their own; resume the ambient sound if any.
     if (iosAmbientActive) unawaited(iosBackgroundPlayer.play());
@@ -643,18 +813,32 @@ class IosAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> stop() async {
+    if (_verifyingSeek && _voiceRequested && _onRestart != null) {
+      _closingSeek = _seekSequence;
+      // just_audio may still owe its seek reply. Ask Swift for the actual
+      // position before stop releases the item. Neither reply delays Stop.
+      _seekPosition ??= _recordingPosition().catchError((Object error) {
+        AppLogger.e('IOS', 'Could not measure the closing seek: $error');
+        return null;
+      });
+    } else {
+      _finishRecordingSeek();
+    }
     _cancelPauseDeactivationTimer();
     _nativeTailRelease?.cancel();
-    if (_nativeCues) await NativeCueController.stop();
+    final stopCues = _nativeCues;
     _nativeCues = false;
     _cueGeneration++;
     _nativeCountdown = false;
     _nativeExtending = false;
-    await sessionBells.disable();
-    // Await the players so their audio I/O has actually stopped before we
-    // deactivate; iOS rejects deactivation while the shared session is busy.
-    await _player.stop();
-    await iosBackgroundPlayer.pause();
+    // A missing cue reply must not leave the recording playing.
+    await Future.wait<void>([
+      if (stopCues)
+        NativeCueController.stop(onRecordingStart: _recordingStarted),
+      sessionBells.disable(),
+      _player.stop(),
+      iosBackgroundPlayer.pause(),
+    ]);
     unawaited(super.stop());
     await _deactivateSession();
   }
@@ -700,11 +884,22 @@ class IosAudioHandler extends BaseAudioHandler {
   /// individual beat deadlines, and keeps terminal state separate from 90%.
   Future<void> configureCues(
     CueSettings settings,
-    PlaybackRequest request,
-  ) async {
+    PlaybackRequest request, {
+    void Function(Track track, int positionMs)? onRestart,
+    void Function(Track track, int positionMs)? onPausedSeek,
+  }) async {
     _cueGeneration++;
     _nativeCues = usesNativeCues;
     if (!_nativeCues) return;
+    if (request.restart && _sourceId == null) {
+      throw StateError('Cannot identify the iOS recording for Restart');
+    }
+    _resumePending = false;
+    _onRestart = request.restart ? onRestart : null;
+    _onPausedSeek = request.restart ? onPausedSeek : null;
+    _resetRecordingSeek();
+    _voiceRequested = false;
+    _seekBeforeStart = null;
     _nativeTailRelease?.cancel();
     _nativeNeedsBegin = true;
     _nativeCountdown = false;
@@ -721,8 +916,11 @@ class IosAudioHandler extends BaseAudioHandler {
     _lastExtensionRemainingMs = null;
     NativeCueController.channel.setMethodCallHandler((call) async {
       if (!_nativeCues) return;
-      if (call.method == 'countdownFinished') {
+      if (call.method == 'recordingStarted') {
+        _recordingStarted(call.arguments as Map<Object?, Object?>);
+      } else if (call.method == 'countdownFinished') {
         _nativeCountdown = false;
+        _voiceRequested = true;
         unawaited(_player.play());
         if (iosAmbientActive) unawaited(iosBackgroundPlayer.play());
       } else if (call.method == 'sessionEnded') {
@@ -735,6 +933,7 @@ class IosAudioHandler extends BaseAudioHandler {
     });
     await NativeCueController.configure(settings, request);
     await NativeCueController.channel.invokeMethod<void>('resetListening', {
+      'sourceId': _sourceId,
       'trackId': request.trackId,
       'fileId': request.fileId,
     });
@@ -884,6 +1083,9 @@ class IosAudioHandler extends BaseAudioHandler {
     PlaybackRequest request,
     Track trackData,
   ) async {
+    _resetRecordingSeek();
+    _voiceRequested = false;
+    _resumePending = usesNativeCues && request.startPositionMs > 0;
     await ensureInitialized();
     // just_audio stays "playing" after a completion; the next source would
     // start on load, under the countdown. play() decides when it starts.
@@ -902,16 +1104,23 @@ class IosAudioHandler extends BaseAudioHandler {
     final localPath =
         downloadPath ??
         (request.remoteUrl.startsWith('/') ? request.remoteUrl : null);
+    final source = IosRecordingSource();
     if (localPath == null) {
       await _player.setAudioSource(
-        AudioSource.uri(Uri.parse(request.remoteUrl)),
+        AudioSource.uri(Uri.parse(request.remoteUrl), tag: source),
       );
     } else {
-      await _player.setFilePath(localPath);
+      await _player.setFilePath(localPath, tag: source);
     }
 
     await setCustomRepeatMode(_currentRepeatMode);
 
+    _sourceId = source.id;
+    _startedRecording = null;
+    _voiceRequested = false;
+    _seekBeforeStart = null;
+    _checkProgress = false;
+    _onRestart = null;
     _trackStateSubject.add(trackData);
   }
 }
@@ -923,6 +1132,7 @@ class IosStateData {
   final Duration position;
   final Duration bufferedPosition;
   final Duration duration;
+  final bool isRecordingPlaying;
 
   IosStateData(
     this.speed,
@@ -931,5 +1141,6 @@ class IosStateData {
     this.position,
     this.bufferedPosition,
     this.duration,
+    this.isRecordingPlaying,
   );
 }

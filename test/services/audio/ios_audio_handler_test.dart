@@ -4,10 +4,13 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
+import 'package:medito/services/audio/ios_recording_source.dart';
 import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/models/player/playback_request.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:medito/providers/background_sounds/background_sounds_notifier.dart';
+import 'package:medito/providers/player/audio_state_provider.dart';
 import 'package:medito/providers/player/player_provider.dart'
     show iosAudioHandler;
 import 'package:medito/providers/player/ios_audio_handler.dart';
@@ -635,13 +638,513 @@ void main() {
     },
   );
 
+  for (final terminalOnly in [false, true]) {
+    test(
+      'iOS Resume in Extend, ${terminalOnly ? "end before first tick" : "running clock"}',
+      () async {
+        const voice = Duration(minutes: 12);
+        const path = '/documents/file.mp3';
+        final clock = Completer<Map<String, int>>();
+        _mockSwift({'begin': 5000, 'state': clock.future});
+        final streams = _Streams();
+        final player = streams.player();
+        when(() => player.speedStream).thenAnswer((_) => Stream.value(1.0));
+        when(
+          () => player.bufferedPositionStream,
+        ).thenAnswer((_) => Stream.value(voice));
+        when(
+          () => player.durationStream,
+        ).thenAnswer((_) => Stream.value(voice));
+        when(
+          () => player.setFilePath(path, tag: any(named: 'tag')),
+        ).thenAnswer((_) async => voice);
+        when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
+        final handler = _WiredHandler(player);
+        final container = ProviderContainer(
+          overrides: [
+            audioStateProvider.overrideWith(
+              () => AudioStateNotifier(iosHandler: handler),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        pigeon.PlaybackState sample() => container.read(audioStateProvider);
+        sample();
+
+        final request = _guided.copyWith(startPositionMs: 754000);
+        await handler.setUrl(
+          path,
+          request,
+          pigeon.Track(
+            id: request.trackId,
+            fileId: request.fileId,
+            title: request.title,
+            description: '',
+            imageUrl: '',
+            playbackId: 42,
+          ),
+        );
+        await handler.configureCues(
+          const CueSettings(countdownSeconds: 5, extendMinutes: 3),
+          request,
+        );
+        await handler.play();
+        streams.position.add(voice);
+        streams.playerState.add(PlayerState(false, ProcessingState.ready));
+        await _settle();
+        expect(sample().isPlaying, isTrue);
+        expect(sample().isPlayingSilence, isNot(isTrue), reason: 'countdown');
+
+        // A Resume seek can go straight to voice end, without a voice start.
+        await _fromSwift('countdownFinished');
+        streams.playerState.add(PlayerState(true, ProcessingState.completed));
+        streams.processing.add(ProcessingState.completed);
+        await _settle();
+        if (!terminalOnly) {
+          clock.complete({'extensionRemainingMs': 78000});
+          await _settle();
+          expect(sample().track.playbackId, 42);
+          expect(sample().position, 822000);
+          expect(sample().isPlaying, isTrue);
+          expect(sample().isPlayingSilence, isTrue);
+          expect(sample().isRecordingPlaying, isFalse);
+        }
+
+        // just_audio may still have playing=true at the terminal sample.
+        await _fromSwift('sessionEnded', {
+          'extensionFinished': true,
+          'tailMs': 0,
+        });
+        if (terminalOnly) clock.complete({'extensionRemainingMs': 78000});
+        await _settle();
+        expect(sample().isCompleted, isTrue);
+        expect(sample().position, 900000);
+        expect(sample().duration, 900000);
+        expect(sample().isPlaying, isFalse);
+        expect(sample().isPlayingSilence, isFalse);
+      },
+    );
+  }
+
+  test('the native load and recording tag share the exact source ID', () async {
+    _messenger.setMockMethodCallHandler(
+      const MethodChannel('com.ryanheise.just_audio.methods'),
+      (_) async => null,
+    );
+    String? loaded;
+    _messenger.setMockMethodCallHandler(
+      const MethodChannel('com.ryanheise.just_audio.methods.voice'),
+      (call) async {
+        final source = (call.arguments as Map)['audioSource'] as Map;
+        loaded = ((source['children'] as List).single as Map)['id'] as String;
+        return {'duration': 1000000};
+      },
+    );
+    final player = await IosRecordingPlatform().init(InitRequest(id: 'voice'));
+    final tag = IosRecordingSource();
+    await player.load(
+      LoadRequest(
+        audioSourceMessage: ConcatenatingAudioSourceMessage(
+          id: '',
+          children: [
+            ProgressiveAudioSourceMessage(
+              id: 'recording-1',
+              uri: 'file:///a.mp3',
+              tag: tag,
+            ),
+          ],
+          useLazyPreparation: true,
+          shuffleOrder: [0],
+        ),
+      ),
+    );
+    expect(loaded, 'recording-1');
+    expect(tag.id, loaded);
+  });
+
+  test('a cancelled native Resume seek cannot play from zero', () async {
+    _mockSwift();
+    final player = _Streams().player();
+    final handler = _NativeHandler(player);
+    const path = '/documents/file.mp3';
+    const target = Duration(seconds: 754);
+    when(
+      () => player.setFilePath(path, tag: any(named: 'tag')),
+    ).thenAnswer((_) async => const Duration(hours: 1));
+    when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
+    when(() => player.seek(target)).thenAnswer((_) async {});
+    when(() => player.position).thenReturn(Duration.zero);
+    final request = _guided.copyWith(startPositionMs: 754000);
+    await handler.setUrl(
+      path,
+      request,
+      pigeon.Track(
+        id: request.trackId,
+        fileId: request.fileId,
+        title: request.title,
+        description: '',
+        imageUrl: '',
+      ),
+    );
+    await expectLater(handler.seek(target), throwsStateError);
+    await handler.play();
+    verifyNever(() => player.play());
+    await expectLater(
+      handler.configureCues(
+        const CueSettings(),
+        _guided.copyWith(restart: true),
+      ),
+      throwsStateError,
+    );
+  });
+
+  test('Resume rejects the requested position echoed by Darwin', () async {
+    final calls = _mockSwift({'recordingPosition': 350});
+    final player = _Streams().player();
+    final handler = _NativeHandler(player);
+    const path = '/documents/file.mp3';
+    const target = Duration(seconds: 754);
+    when(() => player.setFilePath(path, tag: any(named: 'tag'))).thenAnswer((
+      call,
+    ) async {
+      (call.namedArguments[#tag] as IosRecordingSource).id = 'voice';
+      return const Duration(hours: 1);
+    });
+    when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
+    when(() => player.seek(target)).thenAnswer((_) async {});
+    when(() => player.position).thenReturn(target);
+    await handler.setUrl(
+      path,
+      _guided.copyWith(startPositionMs: 754000),
+      pigeon.Track(
+        id: _guided.trackId,
+        fileId: _guided.fileId,
+        title: _guided.title,
+        description: '',
+        imageUrl: '',
+      ),
+    );
+    await expectLater(handler.seek(target), throwsStateError);
+    expect(calls.single.method, 'recordingPosition');
+    expect(calls.single.arguments, {'sourceId': 'voice'});
+    when(() => player.position).thenReturn(const Duration(milliseconds: 350));
+    await handler.play();
+    verifyNever(() => player.play());
+  });
+
+  registerFallbackValue(AudioSource.uri(Uri.parse(_guided.remoteUrl)));
+  for (final (countdown, local) in [
+    (0, true),
+    (0, false),
+    (5, true),
+    (5, false),
+  ]) {
+    final source = local ? 'file' : 'stream';
+    for (final delivery in [
+      'early',
+      'earlyDuring',
+      'earlyCloseDuring',
+      'lateCloseDuring',
+      'stopCloseDuring',
+      'cancelledCloseDuring',
+      'earlyRetryDuring',
+      'lateRetryDuring',
+      'stopRetryDuring',
+      'earlyClosePlugin',
+      'lateClosePlugin',
+      'stopClosePlugin',
+      'cancelledEarlyClosePlugin',
+      'earlyRetryPlugin',
+      'cancelledEarlyDuring',
+      'late',
+      'stop',
+      'short',
+      'cancelled',
+      'cancelledStop',
+      'during',
+      'cancelledDuring',
+      'rejected',
+      'stale',
+    ]) {
+      test('Restart $source ${countdown}s, $delivery receipt', () async {
+        final start = {'sourceId': 'voice', 'positionMs': 350};
+        final cancelled = delivery.startsWith('cancelled');
+        final during = delivery.toLowerCase().endsWith('during');
+        final early = delivery.toLowerCase().contains('early');
+        final plugin = delivery.endsWith('Plugin');
+        final retry = delivery.contains('Retry');
+        final reading = Completer<int>();
+        final seekReply = Completer<void>();
+        final actual = cancelled ? 350 : 17510;
+        final calls = _mockSwift({
+          'begin': countdown * 1000,
+          'recordingPosition': during ? reading.future : actual,
+          if (delivery != 'rejected')
+            'stop': delivery == 'stale' ? {...start, 'sourceId': 'old'} : start,
+        });
+        final player = _Streams().player();
+        final handler = _NativeHandler(player);
+        final path = local ? '/documents/file.mp3' : null;
+        const seek = Duration(milliseconds: 17500);
+        var loads = 0;
+        Future<Duration> load(Object? tag) async {
+          (tag as IosRecordingSource).id = ++loads == 1 ? 'voice' : 'retry';
+          return const Duration(hours: 1);
+        }
+
+        if (path != null) {
+          when(
+            () => player.setFilePath(path, tag: any(named: 'tag')),
+          ).thenAnswer((call) => load(call.namedArguments[#tag]));
+        } else {
+          when(() => player.setAudioSource(any())).thenAnswer((call) {
+            final source = call.positionalArguments.single as UriAudioSource;
+            return load(source.tag);
+          });
+        }
+        when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
+        when(() => player.seek(seek)).thenAnswer((_) async {
+          if (plugin) await seekReply.future;
+        });
+        when(() => player.stop()).thenAnswer((_) async {});
+        when(() => handler.sessionBells.disable()).thenAnswer((_) async {});
+        final request = _guided.copyWith(restart: true);
+        final track = pigeon.Track(
+          id: request.trackId,
+          fileId: request.fileId,
+          title: request.title,
+          description: '',
+          imageUrl: '',
+          playbackId: 42,
+        );
+        final starts = <int>[];
+        final pausedSeeks = <(int?, int)>[];
+        await handler.setUrl(path, request, track);
+        await handler.configureCues(
+          CueSettings(countdownSeconds: countdown),
+          request,
+          onRestart: (_, position) => starts.add(position),
+          onPausedSeek: (track, position) =>
+              pausedSeeks.add((track.playbackId, position)),
+        );
+        await handler.play();
+        if (countdown > 0) {
+          await _fromSwift('recordingStarted', start);
+          expect(starts, isEmpty);
+          await _fromSwift('countdownFinished');
+        }
+        when(() => player.playing).thenReturn(true);
+        if (early) await _fromSwift('recordingStarted', start);
+        if (delivery != 'short') {
+          when(() => player.position).thenReturn(seek);
+          final seeking = handler.seek(seek);
+          // Hold either Swift's playhead read or just_audio's seek reply.
+          if (during || plugin) {
+            await _settle();
+            await player.pause();
+            when(() => player.playing).thenReturn(false);
+            if (!early && !delivery.startsWith('stop')) {
+              await _fromSwift('recordingStarted', start);
+            }
+            if (delivery.contains('Close') || retry) {
+              await handler.stop();
+              expect(
+                calls.where((c) => c.method == 'recordingPosition'),
+                hasLength(1),
+              );
+              if (retry) await handler.setUrl(path, request, track);
+            }
+            if (!early) expect(starts, isEmpty);
+            expect(pausedSeeks, isEmpty, reason: 'still verifying the seek');
+            if (plugin) seekReply.complete();
+            if (during) reading.complete(actual);
+          }
+          await seeking;
+          if (cancelled) {
+            when(
+              () => player.position,
+            ).thenReturn(const Duration(milliseconds: 510));
+          }
+          await player.pause();
+        }
+        if (delivery == 'late' || delivery == 'cancelled') {
+          await _fromSwift('recordingStarted', start);
+        }
+        if (delivery == 'stop') expect(starts, isEmpty);
+        await handler.stop();
+        await _fromSwift('recordingStarted', start);
+        expect(pausedSeeks, switch (delivery) {
+          'earlyDuring' ||
+          'earlyCloseDuring' ||
+          'earlyClosePlugin' => [(42, 17510)],
+          _ => isEmpty,
+        });
+        expect(starts, switch (delivery) {
+          'early' ||
+          'earlyDuring' ||
+          'earlyCloseDuring' ||
+          'earlyRetryDuring' ||
+          'earlyClosePlugin' ||
+          'earlyRetryPlugin' ||
+          'cancelledEarlyClosePlugin' ||
+          'cancelledCloseDuring' ||
+          'cancelledEarlyDuring' ||
+          'short' ||
+          'cancelled' ||
+          'cancelledStop' ||
+          'cancelledDuring' => [350],
+          'late' ||
+          'stop' ||
+          'during' ||
+          'lateCloseDuring' ||
+          'stopCloseDuring' ||
+          'lateClosePlugin' ||
+          'stopClosePlugin' => [17510],
+          _ => <int>[],
+        });
+      });
+    }
+  }
+
+  Future<void> checkRecordingStart(int countdown) async {
+    final calls = _mockSwift({'begin': countdown * 1000});
+    final streams = _Streams();
+    final player = streams.player();
+    const path = '/documents/file.mp3';
+    const duration = Duration(hours: 1);
+    when(() => player.speedStream).thenAnswer((_) => Stream.value(1.0));
+    when(
+      () => player.bufferedPositionStream,
+    ).thenAnswer((_) => Stream.value(Duration.zero));
+    when(() => player.durationStream).thenAnswer((_) => Stream.value(duration));
+    when(() => player.playing).thenReturn(true);
+    when(() => player.processingState).thenReturn(ProcessingState.ready);
+    var loads = 0;
+    final loading = Completer<Duration?>();
+    when(() => player.setFilePath(path, tag: any(named: 'tag'))).thenAnswer((
+      call,
+    ) async {
+      (call.namedArguments[#tag] as IosRecordingSource).id =
+          'source-${++loads}';
+      if (loads == 2) return loading.future;
+      return duration;
+    });
+    when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
+    final handler = _NativeHandler(player);
+    final events = <IosStateData>[];
+    final subscription = handler.iosStateStream.listen(events.add);
+    addTearDown(subscription.cancel);
+    pigeon.Track attempt(int id) => pigeon.Track(
+      id: _guided.trackId,
+      fileId: _guided.fileId,
+      title: _guided.title,
+      description: '',
+      imageUrl: '',
+      playbackId: id,
+    );
+
+    final starts = <(int?, int)>[];
+    Future<void> started(int id) => _fromSwift('recordingStarted', {
+      'sourceId': 'source-$id',
+      'positionMs': id == 1 ? 0 : 350,
+    });
+    Future<void> play() async {
+      await handler.configureCues(
+        CueSettings(countdownSeconds: countdown),
+        _guided.copyWith(restart: loads == 2),
+        onRestart: (track, position) =>
+            starts.add((track.playbackId, position)),
+      );
+      expect((calls.last.arguments as Map)['sourceId'], 'source-$loads');
+      await handler.play();
+      if (countdown > 0) {
+        await started(loads);
+        await _fromSwift('countdownFinished');
+      }
+    }
+
+    await handler.setUrl(path, _guided, attempt(1));
+    await play();
+    streams.position.add(const Duration(seconds: 754));
+    streams.playerState.add(PlayerState(true, ProcessingState.ready));
+    await _settle();
+    expect(events.last.isRecordingPlaying, isFalse);
+    // Resume has already sought to 12:34. A late native zero must not
+    // rewind this timeline, even if Close is the very next action.
+    await started(1);
+    await _settle();
+    expect(events.last.position.inMilliseconds, 754000);
+    expect(starts, isEmpty);
+    streams.position.add(const Duration(milliseconds: 754350));
+    await _settle();
+    expect(events.last.isRecordingPlaying, isTrue);
+
+    // Keep the old playing sample cached across a same-file restart.
+    final replacement = handler.setUrl(path, _guided, attempt(2));
+    await _settle();
+    streams.position.add(Duration.zero);
+    await _settle();
+    expect(events.map((e) => e.track.playbackId), everyElement(1));
+
+    loading.complete(duration);
+    await replacement;
+    await _settle();
+    expect(events.last.track.playbackId, 2);
+    expect(events.last.playerState.playing, isFalse);
+    expect(events.last.isRecordingPlaying, isFalse);
+
+    // just_audio publishes playing before activation. Its position can
+    // advance until activation is denied and the ready player pauses.
+    await play();
+    streams.playerState.add(PlayerState(true, ProcessingState.ready));
+    await _settle();
+    streams.position.add(const Duration(seconds: 9));
+    await started(1);
+    await _settle();
+    streams.playerState.add(PlayerState(false, ProcessingState.ready));
+    await _settle();
+    expect(events.last.playerState.playing, isFalse);
+    expect(
+      events.where((e) => e.track.playbackId == 2 && e.isRecordingPlaying),
+      isEmpty,
+    );
+
+    expect(starts, isEmpty);
+
+    // On Retry, the matching one-shot sample survives either ordering.
+    final paused = countdown == 0;
+    final processing = paused
+        ? ProcessingState.ready
+        : ProcessingState.buffering;
+    when(() => player.playing).thenReturn(!paused);
+    when(() => player.processingState).thenReturn(processing);
+    streams.playerState.add(PlayerState(!paused, processing));
+    await _settle();
+    await started(2);
+    await started(2);
+    await _settle();
+    expect(starts, [(2, 350)]);
+    expect(events.last.track.playbackId, 2);
+    expect(events.last.playerState.playing, !paused);
+    expect(events.last.position.inMilliseconds, 9000);
+  }
+
+  test(
+    'iOS distinguishes rejection from a start reported after pause',
+    () => checkRecordingStart(0),
+  );
+  test(
+    'iOS accepts a start reported while buffering after countdown',
+    () => checkRecordingStart(5),
+  );
+
   test(
     'downloaded audio loads from its filesystem path, not the asset bundle',
     () async {
       final player = _Player();
       const path = '/documents/my downloads/lib-track-file.mp3';
       when(
-        () => player.setFilePath(path),
+        () => player.setFilePath(path, tag: any(named: 'tag')),
       ).thenAnswer((_) async => const Duration(minutes: 5));
       when(() => player.setLoopMode(LoopMode.off)).thenAnswer((_) async {});
       when(() => player.pause()).thenAnswer((_) async {});
@@ -669,7 +1172,10 @@ void main() {
 
       // Paused first: a previous session left just_audio "playing", and the
       // new source must not start under a countdown.
-      verifyInOrder([() => player.pause(), () => player.setFilePath(path)]);
+      verifyInOrder([
+        () => player.pause(),
+        () => player.setFilePath(path, tag: any(named: 'tag')),
+      ]);
       verifyNever(() => player.setAsset(any()));
       expect(handler.trackState, same(track));
     },

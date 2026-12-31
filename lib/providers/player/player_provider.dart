@@ -4,6 +4,7 @@ import 'package:medito/providers/cues/cue_settings_provider.dart';
 import 'package:medito/services/audio/native_cue_controller.dart';
 import 'package:medito/models/pauses/pause_hold.dart';
 import 'package:medito/services/pauses/pause_map_service.dart';
+import 'package:medito/services/library/playback_position_tracker.dart';
 import 'package:medito/services/stats/session_label.dart';
 import 'package:medito/providers/library/library_providers.dart';
 
@@ -59,11 +60,6 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     ref.read(audioStateProvider.notifier).resetState();
     await _playTrack(request, generation);
     if (generation != _generation) return;
-    // Resuming: the player is already preparing the file, and a seek issued
-    // now is applied as soon as it is ready.
-    if (request.startPositionMs > 0) {
-      await seekToPosition(request.startPositionMs);
-    }
     state = request;
   }
 
@@ -75,8 +71,16 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   /// Compares the whole request (not just trackId) so switching voice or
   /// duration on the same track still updates the pending file.
   void prepare(PlaybackRequest request) {
+    _closingRestart = null;
     if (state == request) return;
     state = request;
+  }
+
+  /// Until play is requested, even a callback for this exact file belongs
+  /// to an earlier session. Customize can still be dismissed.
+  void prepareRestart(PlaybackRequest request) {
+    _generation++;
+    prepare(request.copyWith(startPositionMs: 0, restart: true));
   }
 
   CueSettings? _cues;
@@ -169,7 +173,43 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     return const [];
   }
 
+  // A native service can outlive its Flutter engine. Start the id sequence
+  // afresh for each provider and invalidate it on stop or replacement.
+  final _positionEpoch = DateTime.now().microsecondsSinceEpoch;
+  PlaybackPositionSession? _positionSession;
+  // Stop retires live ticks immediately, but its reply may carry the first
+  // matching native sample. A replacement retires this permission too.
+  PlaybackPositionSession? _closingRestart;
+  PlaybackPositionSession? get positionSession =>
+      _positionSession?.id == _positionEpoch + _generation
+      ? _positionSession
+      : null;
+
   Future<void> _playTrack(PlaybackRequest request, int generation) async {
+    final session = PlaybackPositionSession(
+      id: _positionEpoch + generation,
+      trackId: request.trackId,
+      fileId: request.fileId,
+      restart: request.restart,
+      resume: request.startPositionMs > 0,
+    );
+    _closingRestart = null;
+    // A tick from the opening seconds cannot replace Resume before its seek.
+    _positionSession = request.startPositionMs > 0 ? null : session;
+    try {
+      await _loadTrack(request, generation, session.id);
+      if (generation == _generation) _positionSession = session;
+    } catch (_) {
+      if (identical(_positionSession, session)) _positionSession = null;
+      rethrow;
+    }
+  }
+
+  Future<void> _loadTrack(
+    PlaybackRequest request,
+    int generation,
+    int playbackId,
+  ) async {
     final scope = await ref.read(cueScopeForRequestProvider(request).future);
     if (generation != _generation) return;
     // The stats page counts this session as the same kind, in the same
@@ -224,6 +264,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
         : ref.read(repeatStateProvider);
 
     final trackData = pigeon.Track(
+      playbackId: playbackId,
       id: request.trackId,
       title: request.title,
       fileId: request.fileId,
@@ -269,6 +310,15 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
       await NativeCueController.configure(_cues!, request, holds: holds);
       if (generation != _generation) return;
       await _playAudioWithRetry(url, trackData, generation);
+      if (generation != _generation) return;
+      if (request.startPositionMs > 0) {
+        try {
+          await seekToPosition(request.startPositionMs);
+        } catch (_) {
+          if (generation == _generation) stop();
+          rethrow;
+        }
+      }
     } else {
       AppLogger.d('PLAYER', 'On iOS - setting up audio');
       // NOTE: errors here intentionally propagate (see comment above for the
@@ -281,11 +331,95 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
       await iosAudioHandler.setUrl(downloadPath, request, trackData);
       if (generation != _generation) return;
       AppLogger.d('PLAYER', 'iOS setUrl succeeded');
-      await iosAudioHandler.configureCues(_cues!, request);
+      // Seek while paused, before either the countdown or the voice starts.
+      if (request.startPositionMs > 0) {
+        await seekToPosition(request.startPositionMs);
+        if (generation != _generation) return;
+      }
+      await iosAudioHandler.configureCues(
+        _cues!,
+        request,
+        onRestart: _recordRestart,
+        onPausedSeek: (track, position) =>
+            _recordRestart(track, position, verifiedPausedSeek: true),
+      );
       if (generation != _generation) return;
       await iosAudioHandler.play();
       AppLogger.d('PLAYER', 'iOS play() called');
     }
+  }
+
+  // Android can send its first recording sample before Stop but Dart may
+  // receive it afterwards. Accept that evidence once without reviving live
+  // progress. Preparing or playing a replacement revokes this permission.
+  Future<void> trackPosition(
+    PlaybackPositionTracker tracker,
+    pigeon.PlaybackState sample,
+  ) {
+    final active = positionSession;
+    final session = active ?? _closingRestart;
+    final track = sample.track;
+    if (active == null) {
+      if (session == null ||
+          !session.restart ||
+          session.id != track.playbackId ||
+          session.trackId != track.id ||
+          session.fileId != track.fileId ||
+          !sample.isPlaying ||
+          sample.isRecordingPlaying != true ||
+          sample.isCompleted) {
+        return Future.value();
+      }
+      _closingRestart = null;
+    }
+    return tracker.onState(
+      session: session,
+      playbackId: track.playbackId,
+      isRecordingPlaying: sample.isRecordingPlaying == true,
+      isPlayingSilence: sample.isPlayingSilence == true,
+      trackId: track.id,
+      fileId: track.fileId,
+      positionMs: sample.position,
+      durationMs: sample.duration,
+      isPlaying: sample.isPlaying,
+      isCompleted: sample.isCompleted,
+      historicalStart: active == null,
+    );
+  }
+
+  // Queue the native sample immediately. By delivery the current transport
+  // can already be paused or buffering, or this attempt can have retired.
+  void _recordRestart(
+    pigeon.Track track,
+    int positionMs, {
+    bool verifiedPausedSeek = false,
+  }) {
+    final session = positionSession ?? _closingRestart;
+    if (!ref.mounted ||
+        session == null ||
+        !session.restart ||
+        session.id != track.playbackId) {
+      return;
+    }
+    _closingRestart = null;
+    final tracker = ref.read(playbackPositionTrackerProvider);
+    unawaited(
+      tracker.onState(
+        session: session,
+        playbackId: track.playbackId,
+        trackId: track.id,
+        fileId: track.fileId,
+        positionMs: positionMs,
+        durationMs:
+            (iosAudioHandler.duration?.inMilliseconds ?? 0) +
+            iosAudioHandler.extensionMs,
+        isPlaying: !verifiedPausedSeek,
+        isRecordingPlaying: !verifiedPausedSeek,
+        historicalStart: !verifiedPausedSeek,
+        verifiedPausedSeek: verifiedPausedSeek,
+        isCompleted: false,
+      ),
+    );
   }
 
   Future<bool> _waitForServiceReadiness() async {
@@ -383,11 +517,10 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   }
 
   void stop() {
+    _closingRestart ??= positionSession;
     _generation++;
-    if (Platform.isAndroid || Platform.isIOS) {
-      NativeCueController.stop();
-    }
     if (Platform.isAndroid) {
+      NativeCueController.stop();
       _api.stopAudio();
     } else {
       iosAudioHandler.stop();

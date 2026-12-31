@@ -1,6 +1,8 @@
 import AVFoundation
+import Combine
 import Flutter
 import Foundation
+import just_audio
 
 // The cue system on iOS. It mirrors CueMath.kt / CueEngine.kt on Android; keep
 // the two in step. Playback itself stays with just_audio in Dart, so the
@@ -898,15 +900,99 @@ final class CueScheduler {
 
 // MARK: - Channel
 
+/// AVPlayer can report a start before the main queue delivers it to Dart.
+/// Each observation belongs to just one source, even across a same-file retry.
+final class RecordingStartReceipt {
+    private let sourceId: String
+    private let lock = NSLock()
+    private var positionMs: Int?
+
+    init(sourceId: String) { self.sourceId = sourceId }
+
+    // Match just_audio's UriAudioSource.position: streams can have a nonzero
+    // seekable origin. Subtract in CMTime before converting to milliseconds.
+    func observe(_ itemTime: CMTime, seekableStart: CMTime? = nil) -> Bool {
+        let seconds = CMTimeSubtract(itemTime, seekableStart ?? .zero).seconds
+        guard seconds.isFinite, seconds >= 0 else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        if positionMs == nil { positionMs = Int(seconds * 1000) }
+        return true
+    }
+
+    var sample: [String: Any]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let positionMs else { return nil }
+        return ["sourceId": sourceId, "positionMs": positionMs]
+    }
+}
+
 /// `meditejo/cues` on iOS. Same methods as Android, plus the ones just_audio
 /// needs: `begin` (run the countdown), `transport` (report the voice) and
-/// `voiceEnded`. Calls back into Dart with `countdownFinished` and `sessionEnded`.
+/// `voiceEnded`. Reports `countdownFinished`, `recordingStarted` and `sessionEnded`.
 final class CueChannel {
     static let name = "meditejo/cues"
     static let listeningPrefix = "meditejo.cue.listening."
 
     private let channel: FlutterMethodChannel
     private let scheduler = CueScheduler()
+    private var recordingStart: AnyCancellable?
+    private var recordingReceipt: RecordingStartReceipt?
+
+    // A paused Resume has no rate change. A time jump identifies the
+    // just_audio item even then. Keep only weak references and read the
+    // actual playhead *after* seek returns, on the same timeline as the
+    // plugin (relative to the seekable range for streams).
+    private var recordingJumps: AnyCancellable?
+    private let recordingItems = NSMapTable<NSString, IndexedPlayerItem>.strongToWeakObjects()
+
+    private func remember(_ item: IndexedPlayerItem) {
+        guard let source = item.audioSource, let id = source.sourceId,
+              source.playerItem === item else { return }
+        recordingItems.setObject(item, forKey: id as NSString)
+    }
+
+    private func recordingPosition(_ id: String) -> Int? {
+        guard let item = recordingItems.object(forKey: id as NSString),
+              let source = item.audioSource, source.sourceId == id,
+              source.playerItem === item, item.status == .readyToPlay else { return nil }
+        let seconds = source.position.seconds
+        guard seconds.isFinite, seconds >= 0 else { return nil }
+        return Int(seconds * 1000)
+    }
+
+    // A rate change identifies the player, but it can still be buffering.
+    // Observe its current and subsequent states, checking the exact loaded
+    // item again after any wait. The ambient player has its own source ID.
+    private func watchRecording(_ sourceId: String?) {
+        recordingStart = nil
+        recordingReceipt = nil
+        guard let sourceId else { return }
+        let receipt = RecordingStartReceipt(sourceId: sourceId)
+        recordingReceipt = receipt
+        recordingStart = NotificationCenter.default.publisher(for: AVPlayer.rateDidChangeNotification)
+            .compactMap { $0.object as? AVPlayer }
+            .filter { ($0.currentItem as? IndexedPlayerItem)?.audioSource?.sourceId == sourceId }
+            .map { player in
+                player.publisher(for: \.timeControlStatus).compactMap { status -> IndexedPlayerItem? in
+                    guard status == .playing,
+                          let item = player.currentItem as? IndexedPlayerItem,
+                          item.audioSource?.sourceId == sourceId else { return nil }
+                    let origin = item.seekableTimeRanges.last?.timeRangeValue.start
+                    guard receipt.observe(item.currentTime(), seekableStart: origin) else { return nil }
+                    return item
+                }
+            }
+            .switchToLatest()
+            .first()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] item in
+                self?.remember(item)
+                self?.channel.invokeMethod("recordingStarted", arguments: receipt.sample)
+            }
+    }
+
     private let listening = ListeningTracker()
     private var listeningCompleted = false
     private var listeningKey: String?
@@ -970,6 +1056,10 @@ final class CueChannel {
 
     init(messenger: FlutterBinaryMessenger) {
         channel = FlutterMethodChannel(name: CueChannel.name, binaryMessenger: messenger)
+        recordingJumps = NotificationCenter.default.publisher(for: AVPlayerItem.timeJumpedNotification)
+            .compactMap { $0.object as? IndexedPlayerItem }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] item in self?.remember(item) }
         scheduler.onCountdownFinished = { [weak self] in
             self?.channel.invokeMethod("countdownFinished", arguments: nil)
         }
@@ -988,6 +1078,17 @@ final class CueChannel {
     private func handle(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
         let args = call.arguments as? [String: Any] ?? [:]
         switch call.method {
+        case "recordingPosition":
+            guard let id = args["sourceId"] as? String else { result(nil); return }
+            if let position = recordingPosition(id) {
+                result(position)
+            } else {
+                // Notification delivery may trail the seek reply. Give it
+                // one bounded chance, then report missing evidence as nil.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    result(self?.recordingPosition(id))
+                }
+            }
         case "configure":
             // A Customize edit after the session ended changes nothing now: it
             // must not cut the autoplay interlude or its hold short.
@@ -1011,9 +1112,12 @@ final class CueChannel {
             scheduler.setHeld((args["held"] as? Bool) ?? false)
             result(nil)
         case "stop":
+            recordingStart = nil
+            let start = recordingReceipt?.sample
+            recordingReceipt = nil
             persistListening(force: true)
             scheduler.stop()
-            result(nil)
+            result(start)
         case "state":
             var s = scheduler.state()
             s["heardMs"] = Int(listening.heardMs)
@@ -1064,6 +1168,7 @@ final class CueChannel {
             listening.startPass()
             result(heardPass)
         case "resetListening":
+            watchRecording(args["sourceId"] as? String)
             restoreListening(args)
             result(nil)
         default:

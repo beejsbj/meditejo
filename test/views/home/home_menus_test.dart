@@ -213,7 +213,7 @@ void main() {
       expect(find.byType(PackView), findsOneWidget);
     });
 
-    testWidgets('Restart plays from the start, forgetting the place', (
+    testWidgets('Restart prepares zero and keeps the place until playback', (
       tester,
     ) async {
       final app = await _pumpHome(
@@ -224,7 +224,7 @@ void main() {
         ],
       );
       await tester.runAsync(
-        () => app.harness.store.savePosition('t1', 120000, 600000),
+        () => app.harness.store.savePosition('t1', 754000, 3600000),
       );
       await tester.longPress(find.byKey(const ValueKey('continue_t1')));
       await settle(tester);
@@ -238,14 +238,14 @@ void main() {
       expect(_prepared, hasLength(1));
       expect(_prepared.single.trackId, 't1');
       expect(_prepared.single.startPositionMs, 0);
-      expect(
-        await tester.runAsync(() => app.harness.store.resumePoint('t1')),
-        isNull,
+      expect(_prepared.single.restart, isTrue);
+      final place = await tester.runAsync(
+        () => app.harness.store.resumePoint('t1'),
       );
+      expect(place?.positionMs, 754000);
     });
 
-    // The place is cleared only once the session is about to start: a failed
-    // fetch must not lose it.
+    // Even a failure while fetching metadata must keep the resume point.
     testWidgets('Restart keeps the place when the session cannot load', (
       tester,
     ) async {
@@ -254,7 +254,7 @@ void main() {
         extra: [tracksProvider(trackId: 't1').overrideWith(_FailingTrack.new)],
       );
       await tester.runAsync(
-        () => app.harness.store.savePosition('t1', 120000, 600000),
+        () => app.harness.store.savePosition('t1', 754000, 3600000),
       );
       await tester.longPress(find.byKey(const ValueKey('continue_t1')));
       await settle(tester);
@@ -285,7 +285,7 @@ void main() {
         ],
       );
       await tester.runAsync(
-        () => app.harness.store.savePosition('t1', 120000, 600000),
+        () => app.harness.store.savePosition('t1', 754000, 3600000),
       );
       await tester.longPress(find.byKey(const ValueKey('continue_t1')));
       await settle(tester);
@@ -307,14 +307,15 @@ void main() {
         await tester.pump(const Duration(milliseconds: 20));
       }
       expect(_prepared.single.startPositionMs, 0);
-      expect(
-        await tester.runAsync(() => app.harness.store.resumePoint('t1')),
-        isNull,
+      expect(_prepared.single.restart, isTrue);
+      final place = await tester.runAsync(
+        () => app.harness.store.resumePoint('t1'),
       );
+      expect(place?.positionMs, 754000);
     });
 
     for (final shrinks in [false, true]) {
-      testWidgets('Restart still starts when clearing the place drops the card '
+      testWidgets('Restart opens even if the card later disappears '
           '(list shrinks: $shrinks)', (tester) async {
         _gate = Completer<void>();
         _prepared.clear();
@@ -346,6 +347,10 @@ void main() {
           );
           await tester.pump(const Duration(milliseconds: 20));
         }
+        // Once the restart actually plays, a position notification may
+        // remove the card. The player must no longer depend on that card.
+        app.harness.store.positionsRevision.value++;
+        await settle(tester);
         expect(_prepared.map((r) => r.trackId), ['b']);
       });
     }
