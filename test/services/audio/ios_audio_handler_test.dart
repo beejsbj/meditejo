@@ -104,7 +104,13 @@ class _WiredHandler extends IosAudioHandler {
   bool get usesNativeCues => true;
 
   int sessions = 0;
-  int repeats = 0;
+  final repeatPayloads = <Map<String, dynamic>>[];
+  int get repeats => repeatPayloads.length;
+
+  Future<void> Function()? ambientPause;
+
+  @override
+  Future<void> pauseAmbient() => ambientPause?.call() ?? super.pauseAmbient();
 
   @override
   Future<void> recordSessionCompletion() async {
@@ -113,8 +119,11 @@ class _WiredHandler extends IosAudioHandler {
   }
 
   @override
-  Future<void> recordRepeatPlaythrough() async {
-    repeats++;
+  Future<void> recordRepeatPlaythrough(
+    Map<String, dynamic> payload, {
+    int? sessionTimestamp,
+  }) async {
+    repeatPayloads.add(payload);
     await creditFollowUp;
   }
 
@@ -387,6 +396,32 @@ void main() {
       await end;
     });
 
+    for (final failure in ['throw', 'error', 'stall']) {
+      test('ambient pause $failure cannot block a timer end', () async {
+        final pause = Completer<void>();
+        var attempts = 0;
+        final handler = _WiredHandler(player)
+          ..ambientPause = () {
+            attempts++;
+            if (failure == 'throw') throw StateError('pause');
+            if (failure == 'error') {
+              return Future<void>.error(StateError('pause'));
+            }
+            return pause.future;
+          };
+        await handler.configureCues(const CueSettings(), timer);
+        final end = _fromSwift('sessionEnded', {'interlude': true});
+        await _settle();
+        expect(attempts, 1);
+        expect(handler.sessions, 1);
+        expect(handler.sessionCompleted, isTrue);
+        await handler.configureCues(const CueSettings(), _guided);
+        pause.complete();
+        await end;
+        expect(handler.sessions, 1);
+      });
+    }
+
     test('a timer that never started is its length', () async {
       final handler = _WiredHandler(player);
       await handler.ensureInitialized();
@@ -462,6 +497,23 @@ void main() {
     late _Streams streams;
     late _WiredHandler handler;
 
+    Future<void> load(String id) async {
+      final request = _guided.copyWith(trackId: id, fileId: 'file-$id');
+      await handler.setUrl(
+        '/talk',
+        request,
+        pigeon.Track(
+          id: request.trackId,
+          fileId: request.fileId,
+          title: _guided.title,
+          description: '',
+          imageUrl: '',
+          artist: 'guide-$id',
+        ),
+      );
+      await handler.configureCues(const CueSettings(), request);
+    }
+
     setUp(() async {
       swift = {'sampleListening': false};
       _mockSwift(swift);
@@ -471,9 +523,11 @@ void main() {
         when(() => player.setLoopMode(mode)).thenAnswer((_) async {});
       }
       when(() => player.seek(Duration.zero)).thenAnswer((_) async {});
+      when(
+        () => player.setFilePath('/talk'),
+      ).thenAnswer((_) async => const Duration(hours: 1));
       handler = _WiredHandler(player);
-      await handler.ensureInitialized();
-      await handler.configureCues(const CueSettings(), _guided);
+      await load('original');
       await handler.play();
       await _settle();
     });
@@ -519,6 +573,51 @@ void main() {
       expect(handler.sessionCompleted, isTrue);
       await end;
     });
+
+    test('a late first pass cannot credit an unheard repeat', () async {
+      await handler.setCustomRepeatMode(pigeon.RepeatMode.infinite);
+      await heardNinetyPercent();
+      final first = Completer<bool>();
+      swift['endPass'] = first.future;
+      streams.loop();
+      await _settle();
+      swift['endPass'] = false;
+      streams.loop();
+      await _settle();
+      first.complete(true);
+      await _settle();
+      expect((handler.sessions, handler.repeats), (1, 0));
+    });
+
+    for (final heard in [true, false]) {
+      test('late endPass belongs to the original play, heard=$heard', () async {
+        await handler.setCustomRepeatMode(pigeon.RepeatMode.once);
+        await heardNinetyPercent();
+        streams.processing.add(ProcessingState.completed);
+        await _settle();
+        final reply = Completer<bool>();
+        swift['endPass'] = reply.future;
+        streams.processing.add(ProcessingState.completed);
+        await _settle();
+        await _fromSwift('sessionEnded', {'interlude': true});
+        expect(handler.sessionCompleted, isTrue);
+        expect(handler.repeats, 0);
+
+        await load('replacement');
+        reply.complete(heard);
+        await _settle();
+        expect(handler.sessionCompleted, isFalse);
+        expect(handler.sessions, 1);
+        expect(handler.repeats, heard ? 1 : 0);
+        if (heard) {
+          final repeat = handler.repeatPayloads.single;
+          expect(repeat['trackId'], 'original');
+          expect(repeat['fileId'], 'file-original');
+          expect(repeat['guide'], 'guide-original');
+          expect(repeat['duration'], 3600000);
+        }
+      });
+    }
 
     test(
       'repeat once: a session earned in pass two is not also a repeat',

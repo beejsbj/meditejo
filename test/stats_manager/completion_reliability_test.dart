@@ -203,6 +203,32 @@ void main() {
     },
   );
 
+  test('a late iOS repeat stays with the original same-file play', () async {
+    final end = DateTime(2026, 10, 15, 0, 3).millisecondsSinceEpoch;
+    final first = payload(end: end);
+    final repeat = payload(end: end + 600000);
+    expect(await handleStats(first), isTrue);
+    expect(await handleStats(payload(duration: 200000)), isTrue);
+    for (var i = 0; i < 2; i++) {
+      expect(
+        await handleRepeatPlaythrough(
+          repeat,
+          sessionTimestamp: sessionHistoryTimestamp(first),
+        ),
+        isTrue,
+      );
+      await restart();
+      final stats = await manager.localAllStats;
+      expect(stats.audioCompleted!.first.timestamp, end - 600000);
+      expect(stats.audioCompleted!.map((row) => row.durationMs), [
+        1200000,
+        200000,
+      ]);
+      expect(stats.totalTimeListened, 1400000);
+      expect(stats.completionReceipts, hasLength(3));
+    }
+  });
+
   test(
     'repeated play-throughs persist distinct receipts without new sessions',
     () async {

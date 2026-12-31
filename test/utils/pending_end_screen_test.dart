@@ -459,41 +459,45 @@ void main() {
   test('a live terminal reply is valid only for the same session', () async {
     await PendingEndScreen.start(prefs, request, null, now: started);
     final id = PendingEndScreen.sessionIdFor(request)!;
+    final now = started.add(const Duration(hours: 2));
     final reply = Completer<int?>();
     PendingEndScreen.readTerminal = (key) => reply.future;
-    final pending = PendingEndScreen.endedNatively(prefs, id);
+    final pending = PendingEndScreen.endedNatively(prefs, id, now: now);
     await PendingEndScreen.start(prefs, request, null, now: started);
     reply.complete(finishedMs);
     expect(await pending, isFalse);
     final next = PendingEndScreen.sessionIdFor(request)!;
     PendingEndScreen.readTerminal = (key) async => key == next ? 0 : null;
-    expect(await PendingEndScreen.endedNatively(prefs, next), isFalse);
+    expect(
+      await PendingEndScreen.endedNatively(prefs, next, now: now),
+      isFalse,
+    );
     PendingEndScreen.readTerminal = (key) async =>
         key == next ? finishedMs : null;
-    expect(await PendingEndScreen.endedNatively(prefs, next), isTrue);
+    expect(await PendingEndScreen.endedNatively(prefs, next, now: now), isTrue);
   });
 
-  test('a matching native end ages from the end after clock rewind', () async {
+  test('live and Home recovery age the same end after clock rewind', () async {
     await PendingEndScreen.start(prefs, request, null, now: started);
     final id = PendingEndScreen.sessionIdFor(request)!;
     final end = started.subtract(const Duration(hours: 2));
     PendingEndScreen.readTerminal = (key) async =>
         key == id ? end.millisecondsSinceEpoch : null;
-    expect(await PendingEndScreen.endedNatively(prefs, id), isTrue);
-    final restored = await PendingEndScreen.claimCompleted(
-      prefs,
-      now: end.add(const Duration(minutes: 5)),
+    final cutoff = end.add(PendingEndScreen.maxAge);
+    expect(
+      await PendingEndScreen.endedNatively(prefs, id, now: cutoff),
+      isTrue,
     );
+    final restored = await PendingEndScreen.claimCompleted(prefs, now: cutoff);
     expect(restored?.completedAt, end);
     restored!.release();
     // The recorded start is still less than 24 hours ago. The end is stale.
+    final expired = cutoff.add(const Duration(milliseconds: 1));
     expect(
-      await PendingEndScreen.claimCompleted(
-        prefs,
-        now: end.add(const Duration(hours: 25)),
-      ),
-      isNull,
+      await PendingEndScreen.endedNatively(prefs, id, now: expired),
+      isFalse,
     );
+    expect(await PendingEndScreen.claimCompleted(prefs, now: expired), isNull);
     expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
   });
 

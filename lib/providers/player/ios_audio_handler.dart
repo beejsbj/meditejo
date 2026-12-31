@@ -63,6 +63,7 @@ class IosAudioHandler extends BaseAudioHandler {
   /// Full play-throughs of the current track, counting repeats. The first is
   /// recorded as the session; each later one only adds its listening time.
   int _completedPlaythroughs = 0;
+  int? _sessionTimestamp;
 
   /// While the player is paused the audio session is kept active so a quick
   /// resume stays seamless and the lock-screen controls remain. If the pause
@@ -452,7 +453,7 @@ class IosAudioHandler extends BaseAudioHandler {
     if (!_nativeCues) {
       return _completedPlaythroughs == 1
           ? recordSessionCompletion()
-          : recordRepeatPlaythrough();
+          : _recordRepeatIfHeard();
     }
     if (!_thresholdRecorded) {
       if (!_nativeCompletionEarned) return;
@@ -464,13 +465,12 @@ class IosAudioHandler extends BaseAudioHandler {
       await _endNativePass();
       return recorded;
     }
-    final generation = _cueGeneration;
-    final heardPass = await _endNativePass();
-    if (generation != _cueGeneration) return;
-    if (_completedPlaythroughs > _completionPlaythroughIndex + 1 &&
-        (heardPass || _isTimer)) {
-      return recordRepeatPlaythrough();
+    // Decide which pass this is before another wrap or autoplay can advance it.
+    final heard = _endNativePass();
+    if (_completedPlaythroughs > _completionPlaythroughIndex + 1) {
+      return _recordRepeatIfHeard(heard: _isTimer ? null : heard);
     }
+    await heard;
   }
 
   /// Closes the pass that just finished in Swift's listening record and starts
@@ -488,22 +488,26 @@ class IosAudioHandler extends BaseAudioHandler {
     }
   }
 
-  @visibleForTesting
-  @protected
-  Future<void> recordRepeatPlaythrough() async {
+  Future<void> _recordRepeatIfHeard({Future<bool>? heard}) async {
     try {
       if (duration == null) return;
-      await handleRepeatPlaythrough({
-        TypeConstants.trackIdKey: trackState.id,
-        TypeConstants.durationIdKey: duration!.inMilliseconds,
-        TypeConstants.realDurationIdKey: completionRealDurationMs,
-        TypeConstants.fileIdKey: trackState.fileId,
-        TypeConstants.guideIdKey: trackState.artist ?? '',
-        TypeConstants.timestampIdKey: DateTime.now().millisecondsSinceEpoch,
-      });
+      // A delayed Swift reply still belongs to the play that just ended.
+      final timestamp = _sessionTimestamp;
+      final payload = _createTrackCompletionPayload();
+      if (heard != null && !await heard) return;
+      await recordRepeatPlaythrough(payload, sessionTimestamp: timestamp);
     } catch (e) {
       AppLogger.e('IOS', 'Error recording repeat play-through: $e');
     }
+  }
+
+  @visibleForTesting
+  @protected
+  Future<void> recordRepeatPlaythrough(
+    Map<String, dynamic> payload, {
+    int? sessionTimestamp,
+  }) async {
+    await handleRepeatPlaythrough(payload, sessionTimestamp: sessionTimestamp);
   }
 
   @visibleForTesting
@@ -512,7 +516,8 @@ class IosAudioHandler extends BaseAudioHandler {
     try {
       if (duration == null) return;
 
-      final payload = await _createTrackCompletionPayload();
+      final payload = _createTrackCompletionPayload();
+      _sessionTimestamp = sessionHistoryTimestamp(payload);
       markAddedRealCounted();
 
       // Try to update stats immediately
@@ -531,7 +536,7 @@ class IosAudioHandler extends BaseAudioHandler {
   }
 
   /// Creates a payload map with all track completion data
-  Future<Map<String, dynamic>> _createTrackCompletionPayload() async {
+  Map<String, dynamic> _createTrackCompletionPayload() {
     return {
       TypeConstants.trackIdKey: trackState.id,
       TypeConstants.durationIdKey: duration?.inMilliseconds ?? 0,
@@ -695,9 +700,10 @@ class IosAudioHandler extends BaseAudioHandler {
   /// running in the background, draining the battery. The
   /// `notifyOthersOnDeactivation` option lets other apps (e.g. music) resume
   /// once we release the session.
-  Future<void> _deactivateSession() async {
+  Future<void> _deactivateSession([int? generation]) async {
     try {
       final session = await AudioSession.instance;
+      if (generation != null && generation != _cueGeneration) return;
       await session.setActive(
         false,
         avAudioSessionSetActiveOptions:
@@ -743,7 +749,7 @@ class IosAudioHandler extends BaseAudioHandler {
             _trackStateSubject.valueOrNull?.endScreenId) {
           return;
         }
-        await _finishNativeSession(
+        _finishNativeSession(
           tailMs: (args['tailMs'] as num?)?.toInt() ?? 0,
           interlude: args['interlude'] == true,
         );
@@ -853,48 +859,55 @@ class IosAudioHandler extends BaseAudioHandler {
   /// and the session is released once the end bell has rung out.
   Future<void> endInterlude() async {
     if (!_nativeCues) return;
+    final generation = _cueGeneration;
     try {
       await NativeCueController.endInterlude();
     } catch (e) {
       AppLogger.e('CUES', 'Could not end the interlude: $e');
     }
-    _releaseAfterTail(_nativeTailMs);
+    if (generation == _cueGeneration) _releaseAfterTail(_nativeTailMs);
   }
 
   int _nativeTailMs = 0;
 
-  Future<void> _finishNativeSession({
-    required int tailMs,
-    bool interlude = false,
-  }) async {
+  @visibleForTesting
+  @protected
+  Future<void> pauseAmbient() => iosBackgroundPlayer.pause();
+
+  void _finishNativeSession({required int tailMs, bool interlude = false}) {
     _nativeExtending = false;
     _nativeCountdown = false;
     // A timer counts at its end; a recording only once 90% was really heard
     // (sampled above). A finished extension after a seek to the end does not.
     _nativeCompletionEarned = _nativeCompletionEarned || _isTimer;
     _cancelPauseDeactivationTimer();
-    final generation = _cueGeneration;
-    await iosBackgroundPlayer.pause();
-    if (generation != _cueGeneration) return;
-    // Start credit for this pass before autoplay can replace the track.
-    // Publishing its end must not wait for reminders or HealthKit.
+    // Capture credit and publish this end before autoplay can change the track.
     unawaited(_recordPlaythrough());
     _sessionCompleted.add((id: _trackStateSubject.valueOrNull?.endScreenId));
     _nativeTailMs = tailMs;
     // With autoplay Swift holds the session through the interlude; the next
     // session or endInterlude releases it.
     if (!interlude) _releaseAfterTail(tailMs);
+
+    // Dispatch the pause now. Its reply must never delay a proven end or
+    // schedule cleanup on a replacement session.
+    unawaited(
+      Future<void>.sync(pauseAmbient).catchError((Object e) {
+        AppLogger.e('IOS', 'Could not pause ambient audio at session end: $e');
+      }),
+    );
   }
 
   /// The Swift bell and silent keep-alive must finish before deactivation.
   void _releaseAfterTail(int tailMs) {
+    final generation = _cueGeneration;
     _nativeTailRelease?.cancel();
     _nativeTailRelease = Timer(Duration(milliseconds: tailMs + 350), () {
       if (_nativeCues &&
           !_nativeExtending &&
           (!_player.playing ||
               _player.processingState == ProcessingState.completed)) {
-        unawaited(_deactivateSession());
+        unawaited(_deactivateSession(generation));
       }
     });
   }
@@ -914,6 +927,7 @@ class IosAudioHandler extends BaseAudioHandler {
     _nativeTailRelease?.cancel();
     _hasReplayedOnce = false;
     _completedPlaythroughs = 0;
+    _sessionTimestamp = null;
     _playedTime.reset();
     _sessionCompleted.add(null);
     sessionBells.reset();

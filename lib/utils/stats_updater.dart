@@ -13,6 +13,7 @@ import '../providers/stats_provider.dart';
 import '../providers/settings/settings_providers.dart';
 import '../routes/routes.dart';
 import '../l10n/app_localizations.dart';
+import 'audio_completion_tracker.dart';
 import 'completed_tracks_storage.dart';
 import 'health_kit_manager.dart';
 import 'stats_manager.dart';
@@ -227,6 +228,13 @@ Future<bool> _handleStats(
   }
 }
 
+/// The history row for a new iOS completion, including across midnight.
+int sessionHistoryTimestamp(Map<String, dynamic> payload) =>
+    AudioCompletionTracker.historyTimestamp(
+      payload[TypeConstants.timestampIdKey] as int,
+      _elapsedOf(payload),
+    );
+
 /// Records a repeated play-through (repeat once / forever) of a track whose
 /// first play-through was already recorded by [handleStats]. Adds its minutes
 /// to total time listened and writes it to Health, but does not count as a new
@@ -234,11 +242,12 @@ Future<bool> _handleStats(
 Future<bool> handleRepeatPlaythrough(
   Map<String, dynamic> payload, {
   StatsManager? statsManager,
+  int? sessionTimestamp,
 }) {
   final id = _completionId('repeat', payload);
   return _joinCompletion(
     id,
-    () => _handleRepeatPlaythrough(payload, id, statsManager),
+    () => _handleRepeatPlaythrough(payload, id, statsManager, sessionTimestamp),
   );
 }
 
@@ -246,6 +255,7 @@ Future<bool> _handleRepeatPlaythrough(
   Map<String, dynamic> payload,
   String completionId,
   StatsManager? statsManager,
+  int? sessionTimestamp,
 ) async {
   try {
     statsManager ??= StatsManager();
@@ -254,6 +264,7 @@ Future<bool> _handleRepeatPlaythrough(
       payload[TypeConstants.durationIdKey] as int,
       realDuration: _realDurationOf(payload),
       completionId: completionId,
+      sessionTimestamp: sessionTimestamp,
       trackId: payload[TypeConstants.trackIdKey] as String?,
     );
     AppLogger.d(

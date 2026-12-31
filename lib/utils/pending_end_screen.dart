@@ -135,15 +135,23 @@ class PendingEndScreen {
 
   /// A surviving player can miss the final playback state while locked.
   /// A same-file replacement during the platform call must win.
-  static Future<bool> endedNatively(SharedPreferences prefs, String id) async {
+  static Future<bool> endedNatively(
+    SharedPreferences prefs,
+    String id, {
+    DateTime? now,
+  }) async {
     final read = readTerminal;
     if (read == null || !ownsSession(id)) return false;
     final time = await _terminalTime(read, id);
-    if (time == null || !ownsSession(id)) return false;
+    if (time == null || !ownsSession(id) || _expired(time, now)) return false;
     // A clock correction can put the true end before the saved wall-clock
     // start. The native lookup already matched this exact play's random ID.
     return _read(prefs)?[_sessionIdKey] == id;
   }
+
+  static bool _expired(int timestampMs, DateTime? now) =>
+      (now ?? DateTime.now()).millisecondsSinceEpoch - timestampMs >
+      maxAge.inMilliseconds;
 
   // A missing marker may still arrive while the service is playing.
   static Future<int?> _terminalTime(
@@ -323,13 +331,12 @@ class PendingEndScreen {
     }
 
     // Both terminal writers verify the play ID. Age a proven end from its own timestamp.
-    final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
     if (completedAt == null || completedAt <= 0) {
       // No native reader can supply a later hint for this request.
-      if (nowMs - startedAt > maxAge.inMilliseconds) await clear(prefs);
+      if (_expired(startedAt, now)) await clear(prefs);
       return null;
     }
-    if (nowMs - completedAt > maxAge.inMilliseconds) {
+    if (_expired(completedAt, now)) {
       await clear(prefs);
       return null;
     }
