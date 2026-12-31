@@ -19,7 +19,6 @@ import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/my_courses/my_course_models.dart';
 import 'package:medito/utils/episode_title.dart';
-import 'package:medito/utils/resume_request.dart';
 import 'package:medito/utils/track_variant_selector.dart';
 import 'package:medito/views/library/item_actions.dart';
 import 'package:medito/views/library/library_format.dart';
@@ -627,6 +626,7 @@ class _TrackViewState extends ConsumerState<TrackView>
     TrackAudioFile file, {
     bool fromStart = false,
   }) async {
+    final expected = ref.read(playerProvider.notifier).preparation;
     if (_isStarting) return;
     fromStart = fromStart || widget.fromStart;
     setState(() => _isStarting = true);
@@ -640,15 +640,37 @@ class _TrackViewState extends ConsumerState<TrackView>
     if (fromStart) {
       await ref.read(libraryStoreProvider).clearPosition(track.id);
     } else {
-      request = await withResumePosition(ref, request);
+      try {
+        request = await PlayerView.resumeRequest(
+          ModalRoute.of(context),
+          ref,
+          request,
+          expected,
+        );
+      } catch (_) {
+        if (!mounted) return;
+        setState(() => _isStarting = false);
+        if (ModalRoute.of(context)?.isCurrent == true) {
+          showSnackBar(
+            context,
+            AppLocalizations.of(context)!.unableToLoadAudio,
+          );
+        }
+        return;
+      }
     }
     if (!mounted) return;
-    ref.read(playerProvider.notifier).prepare(request);
-
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (context) => const PlayerView()),
-    ).whenComplete(() {
+    final route = PlayerView.prepareRoute(
+      ModalRoute.of(context),
+      ref.read(playerProvider.notifier),
+      request,
+      expected: expected,
+    );
+    if (route == null) {
+      setState(() => _isStarting = false);
+      return;
+    }
+    Navigator.push(context, route).whenComplete(() {
       if (mounted) setState(() => _isStarting = false);
     });
   }

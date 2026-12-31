@@ -25,6 +25,7 @@ import 'package:medito/models/local_all_stats.dart';
 import 'package:medito/models/timer/timer_session.dart';
 import 'package:medito/utils/stats_updater.dart' show handleStats;
 import 'package:medito/utils/logger.dart';
+import 'package:medito/utils/resume_request.dart';
 import 'package:medito/utils/pending_end_screen.dart';
 import 'package:medito/utils/utils.dart';
 import 'package:medito/providers/providers.dart';
@@ -85,7 +86,53 @@ int countdownCoverSeconds({
 }) => countdownMs > 0 ? (countdownMs / 1000).ceil() : configuredSeconds;
 
 class PlayerView extends ConsumerStatefulWidget {
-  const PlayerView({super.key, this.skipCustomize = false});
+  const PlayerView({super.key, this.skipCustomize = false, this.preparation});
+
+  final Object? preparation;
+  static final _retire = Expando<VoidCallback>();
+
+  // Reserve the live player's Stop before reading the replacement's place.
+  // prepareRoute checks the same owner again after the asynchronous read.
+  static Future<PlaybackRequest> resumeRequest(
+    ModalRoute<dynamic>? source,
+    WidgetRef ref,
+    PlaybackRequest request,
+    Object expected,
+  ) {
+    if (source?.isCurrent == false ||
+        !identical(expected, ref.read(playerProvider.notifier).preparation)) {
+      throw StateError('Playback was replaced');
+    }
+    _retire[expected]?.call();
+    return withResumePosition(ref, request);
+  }
+
+  // Two lookups from one screen may finish frames apart. Once that
+  // screen is covered, a late result must not replace the active player.
+  static MaterialPageRoute<void>? prepareRoute(
+    ModalRoute<dynamic>? source,
+    PlayerProvider player,
+    PlaybackRequest request, {
+    required Object expected,
+    bool restart = false,
+    bool skipCustomize = false,
+  }) {
+    if (source?.isCurrent == false ||
+        !identical(expected, player.preparation)) {
+      return null;
+    }
+    // A deep link can open another player above a live recording. Retire
+    // it while it still owns stop, even if the next Customize is cancelled.
+    _retire[expected]?.call();
+    // Only an explicit choice changes the starting point. Opening the route
+    // must never erase a saved place, even if the next attempt fails.
+    player.prepare(restart ? request.copyWith(startPositionMs: 0) : request);
+    final owner = player.preparation;
+    return MaterialPageRoute<void>(
+      builder: (_) =>
+          PlayerView(preparation: owner, skipCustomize: skipCustomize),
+    );
+  }
 
   final bool skipCustomize;
 
@@ -97,10 +144,21 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     with WidgetsBindingObserver {
   bool _endScreenOpened = false;
   bool _isClosing = false;
+  bool _popped = false;
+  late Object _preparation;
+  static Object? _pendingOwner;
+
+  bool _retired = false;
+  bool get _ownsPreparation =>
+      mounted &&
+      !_retired &&
+      identical(ref.read(playerProvider.notifier).preparation, _preparation);
   // Set when play() throws (e.g. offline, native audio failed to start). The
   // caller no longer awaits play() before navigating — we own starting
   // playback here — so this is how a start failure surfaces to the user.
   AppError? _startError;
+  PlaybackRequest? _retryRequest;
+  bool _readingPosition = false;
 
   /// Whether playback has actually started on this screen. Until it has, the
   /// play button shows a spinner regardless of the shared audio state, which
@@ -121,6 +179,10 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   ProviderSubscription<CueSettings>? _cueSubscription;
   bool _customized = false;
   bool _playRequested = false;
+  // A stopped queue can share both IDs with a new timer. Wait for a fresh
+  // position after play has accepted this request, even on a warm restart.
+  Object? _timerStateAtLoad;
+  bool _dndRequested = false;
   bool _autoplayPending = false;
   bool _finishing = false;
   bool _cancelAutoplay = false;
@@ -137,6 +199,12 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   @override
   void initState() {
     super.initState();
+    _preparation =
+        widget.preparation ?? ref.read(playerProvider.notifier).preparation;
+    if (_ownsPreparation) {
+      _retryRequest = ref.read(playerProvider);
+      PlayerView._retire[_preparation] = _retirePlayback;
+    }
     PendingEndScreen.playerMounted();
     WidgetsBinding.instance.addObserver(this);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
@@ -154,6 +222,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       _,
       isCompleted,
     ) {
+      if (!_ownsPreparation || _popped || _isClosing) return;
       _completionGate.completionChanged(isCompleted);
       // Here, not in build(): with the screen locked no frame is built, and
       // the end of a session must still start autoplay.
@@ -175,6 +244,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       _expectCountdown(ref.read(cueSettingsProvider(timerCueScope)));
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_ownsPreparation || _popped) return;
       // A new player is a new listen: no sleep timer carried over.
       unawaited(ref.read(sleepTimerProvider.notifier).cancel());
       _startPlayback();
@@ -255,12 +325,20 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   }
 
   Future<void> _pollCueState() async {
+    final owner = _preparation;
+    bool current() =>
+        _ownsPreparation &&
+        identical(owner, _preparation) &&
+        !_popped &&
+        !_isClosing &&
+        _playRequested;
+    if (!current()) return;
     try {
       final cueState = await NativeCueController.state();
-      if (!mounted) return;
+      if (!current()) return;
       ref.read(cueRuntimeProvider.notifier).updateFromMap(cueState);
-      // Seen, or the voice is already playing (no countdown after all): the
-      // phase itself decides from here, however long the source buffered.
+      // The screen may have missed the whole countdown while locked.
+      // Resume can go straight into a hold or tail without playing voice.
       final phase = cueState['phase'];
       var changed = false;
       if (phase == 'countdown' && _skipCountdownPending) {
@@ -269,6 +347,8 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       }
       if (_countdownExpected &&
           (phase == 'countdown' ||
+              phase == 'hold' ||
+              phase == 'extension' ||
               (phase == 'playing' && ref.read(audioStateProvider).isPlaying))) {
         _countdownExpected = false;
         changed = true;
@@ -280,6 +360,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       }
       _syncCuePoll();
     } catch (e) {
+      if (!current()) return;
       AppLogger.e('CUES', 'Countdown state unavailable: $e');
       _cueStateFailed = true;
       if (mounted) {
@@ -299,16 +380,27 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   /// flips [_startError] so build() can show a retryable error instead of a
   /// silent, stuck player.
   Future<void> _startPlayback() async {
+    if (!_ownsPreparation) return;
     final request = ref.read(playerProvider);
-    if (request == null) return;
+    if (request == null || _popped || _isClosing) return;
+    _retryRequest = request;
+    final owner = _preparation;
+    bool ownsStart() =>
+        _ownsPreparation &&
+        identical(owner, _preparation) &&
+        !_popped &&
+        !_isClosing &&
+        identical(ref.read(playerProvider), request);
+    _timerStateAtLoad = null;
     _completionGate.reset();
     ref.read(cueRuntimeProvider.notifier).reset();
     try {
       // Resolved afresh for each start: the course a session was opened from
       // can change between two plays of the same request.
       ref.invalidate(cueScopeForRequestProvider(request));
-      _cueScope = await ref.read(cueScopeForRequestProvider(request).future);
-      if (!mounted || _isClosing) return;
+      final scope = await ref.read(cueScopeForRequestProvider(request).future);
+      if (!ownsStart()) return;
+      _cueScope = scope;
       // The backdrop's course art and Autoplay follow the resolved course.
       setState(() {});
       final settings = ref.read(cueSettingsProvider(_cueScope!));
@@ -322,10 +414,10 @@ class _PlayerViewState extends ConsumerState<PlayerView>
           request: request,
           beforeStart: true,
         );
-        if (!mounted || _isClosing) return;
+        if (!ownsStart()) return;
         if (!start) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) Navigator.of(context).pop();
+            if (ownsStart()) Navigator.of(context).pop();
           });
           return;
         }
@@ -337,16 +429,25 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       }
     } catch (e, st) {
       AppLogger.e('CUES', 'Could not load customization', e, st);
-      if (mounted) setState(() => _startError = const UnknownError());
+      if (ownsStart()) {
+        _stopAudio();
+        setState(() => _startError = const UnknownError());
+      }
       return;
     }
     // So the end screen can be rebuilt if the app is killed before this
     // session's completion gets to open it.
+    _pendingOwner = owner;
     unawaited(PendingEndScreen.start(_prefs, request, _statsAtSessionStart));
     try {
       _playRequested = true;
       await ref.read(playerProvider.notifier).play(request);
-      if (!mounted || _isClosing) return;
+      // Back can cancel a pending start while this route is still mounted.
+      if (!ownsStart() || !_playRequested) return;
+      if (!request.isTimer && ref.read(sleepTimerProvider).endsAt != null) {
+        unawaited(ref.read(sleepTimerProvider.notifier).rearmAfterStart());
+      }
+      if (request.isTimer) _timerStateAtLoad = ref.read(audioStateProvider);
       _completionGate.trackLoaded(
         isCompleted: ref.read(audioStateProvider).isCompleted,
       );
@@ -354,7 +455,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       // stop waiting and show the play button so the user can start it.
       _playbackStartFallback?.cancel();
       _playbackStartFallback = Timer(const Duration(seconds: 3), () {
-        if (mounted && !_playbackStarted) {
+        if (ownsStart() && !_playbackStarted) {
           setState(() => _playbackStarted = true);
         }
       });
@@ -363,6 +464,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         previous,
         settings,
       ) {
+        if (!ownsStart()) return;
         unawaited(
           ref
               .read(playerProvider.notifier)
@@ -394,12 +496,29 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       // The native service must be ready before restoring background audio.
       if (mounted && !_isClosing) unawaited(_initializePlayer());
     } catch (e, st) {
+      if (!ownsStart() || !_playRequested) return;
       AppLogger.e('PLAYER', 'Failed to start playback', e, st);
+      // Android already aborted this attempt. On iOS retain the existing
+      // stop-on-Back behavior if a resume seek failed after playback began.
+      _releaseDnd();
+      if (!Platform.isIOS) {
+        _playRequested = false;
+        // Android aborted the players, but a failed autoplay can still
+        // own the Dart mixer from the previous session.
+        if (Platform.isAndroid &&
+            ref.exists(backgroundSoundsNotifierProvider)) {
+          ref
+              .read(backgroundSoundsNotifierProvider.notifier)
+              .stopBackgroundSound();
+        } else if (ref.exists(soundscapeProvider)) {
+          ref.read(soundscapeProvider.notifier).endSession();
+        }
+      }
+      _countdownPoll?.cancel();
+      _countdownPoll = null;
       _countdownExpected = false;
       _skipCountdownPending = false;
-      if (mounted) {
-        setState(() => _startError = e is AppError ? e : const UnknownError());
-      }
+      setState(() => _startError = e is AppError ? e : const UnknownError());
     }
   }
 
@@ -416,7 +535,57 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     });
   }
 
-  void _retryPlayback() {
+  Future<void> _retryPlayback({bool restart = false}) async {
+    var request = _retryRequest;
+    if ((_startError == null && _ownsPreparation) ||
+        request == null ||
+        _popped ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    // Open Timer can push another player from the error screen. A deliberate
+    // Retry after Back belongs to this route's failed recording.
+    final player = ref.read(playerProvider.notifier);
+    // A late Stop may have landed even before a source failure, without a
+    // replacement ever taking this route's preparation.
+    if (restart || !_ownsPreparation || player.resumeChanged) {
+      final expected = player.preparation;
+      // Downloads can play this same file even while the rejected route
+      // stays on the stack. Recheck every displaced recording on Retry.
+      if (!restart && !request.isTimer) {
+        if (_readingPosition) return;
+        setState(() => _readingPosition = true);
+        try {
+          request = await PlayerView.resumeRequest(
+            ModalRoute.of(context),
+            ref,
+            request,
+            expected,
+          );
+        } catch (e) {
+          // A read failure is not permission to start at zero.
+          AppLogger.w('PLAYER', 'Could not read the current bookmark: $e');
+          return;
+        } finally {
+          if (mounted) setState(() => _readingPosition = false);
+        }
+      }
+      if (!mounted || _popped || _isClosing) return;
+      // Reusing this State would also reuse its cancelled interlude,
+      // polling, completion gate and continuations for the old recording.
+      final route = PlayerView.prepareRoute(
+        ModalRoute.of(context),
+        player,
+        request,
+        expected: expected,
+        restart: restart,
+        skipCustomize: widget.skipCustomize || _customized,
+      );
+      if (route != null) {
+        unawaited(Navigator.of(context).pushReplacement<void, void>(route));
+      }
+      return;
+    }
     setState(() {
       _startError = null;
       _playbackStarted = false;
@@ -434,9 +603,13 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   void dispose() {
     // Gone with this screen either way: the end screen opened, or the
     // session was closed before it finished.
+    PlayerView._retire[_preparation] = null;
     PendingEndScreen.playerUnmounted();
     WidgetsBinding.instance.removeObserver(this);
-    unawaited(PendingEndScreen.clear(_prefs));
+    if (identical(_pendingOwner, _preparation)) {
+      _pendingOwner = null;
+      unawaited(PendingEndScreen.clear(_prefs));
+    }
     _playbackStartFallback?.cancel();
     _countdownPoll?.cancel();
     _cueSubscription?.close();
@@ -506,14 +679,18 @@ class _PlayerViewState extends ConsumerState<PlayerView>
               : ref.read(cueSettingsProvider(scope)).soundscapeSelection),
     );
 
-    // Only enable DND if permission is already granted and toggle is on
-    if (Platform.isAndroid) {
-      final dndNotifier = ref.read(dndProvider.notifier);
-      final hasAccess = await dndNotifier.hasAccess();
-      if (hasAccess) {
-        await dndNotifier.setDndMode(true);
-      }
+    // The notifier checks permission and the user's preference. Enqueue
+    // now so a handoff always releases after this request.
+    if (Platform.isAndroid && _ownsPreparation && !_popped && !_isClosing) {
+      _dndRequested = true;
+      await ref.read(dndProvider.notifier).setDndMode(true);
     }
+  }
+
+  void _releaseDnd() {
+    if (!_dndRequested) return;
+    _dndRequested = false;
+    unawaited(ref.read(dndProvider.notifier).setDndMode(false));
   }
 
   @override
@@ -533,8 +710,30 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       );
     }
 
-    if (_startError case final error?) {
-      return MeditoErrorWidget(error: error, onTap: _retryPlayback);
+    // A Timer deep link can replace a player during startup. Back must
+    // offer a fresh attempt for this recording, not the Timer's controls.
+    final failure =
+        _startError ??
+        (!_ownsPreparation && _retryRequest != null
+            ? const UnknownError()
+            : null);
+    if (failure case final error?) {
+      return PopScope<void>(
+        onPopInvokedWithResult: _onPop,
+        child: _readingPosition
+            ? const Center(child: CircularProgressIndicator())
+            : MeditoErrorWidget(
+                error: error,
+                onTap: _retryPlayback,
+                onStartFromBeginning:
+                    error is TimeoutError &&
+                        Theme.of(context).platform == TargetPlatform.android &&
+                        (_retryRequest?.startPositionMs ?? 0) > 0 &&
+                        !_retryRequest!.isTimer
+                    ? () => _retryPlayback(restart: true)
+                    : null,
+              ),
+      );
     }
 
     final isPlaying = ref.watch(audioStateProvider.select((s) => s.isPlaying));
@@ -568,12 +767,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         : null;
 
     return PopScope<void>(
-      onPopInvokedWithResult: (didPop, result) {
-        if (didPop) {
-          _resetState();
-          _stopAudio();
-        }
-      },
+      onPopInvokedWithResult: _onPop,
       child: Stack(
         children: [
           PlayerScreenLayout(
@@ -675,7 +869,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       final pack = await ref.read(packDataProvider(packId: courseId).future);
       // The listener may have left, or started another session, meanwhile:
       // a late interlude must not hold that one.
-      if (!mounted || _cancelAutoplay || _isClosing) return;
+      if (!_ownsPreparation || _cancelAutoplay || _isClosing) return;
       // A session its source no longer has is skipped, as on the course page.
       final items = pack.playableTracks;
       final index = items.indexWhere((item) => item.id == request.trackId);
@@ -693,11 +887,11 @@ class _PlayerViewState extends ConsumerState<PlayerView>
           Duration(seconds: settings!.interludeSeconds),
         );
       }
-      if (!mounted || _cancelAutoplay || _isClosing) return;
+      if (!_ownsPreparation || _cancelAutoplay || _isClosing) return;
       final track = await ref.read(
         tracksProvider(trackId: items[index + 1].id).future,
       );
-      if (!mounted || _cancelAutoplay || _isClosing) return;
+      if (!_ownsPreparation || _cancelAutoplay || _isClosing) return;
       // The next session belongs to this course too, for its cue scope and
       // for Continue.
       try {
@@ -707,7 +901,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       } catch (e, st) {
         AppLogger.e('CUES', 'Could not note the next session\'s course', e, st);
       }
-      if (!mounted || _cancelAutoplay || _isClosing) return;
+      if (!_ownsPreparation || _cancelAutoplay || _isClosing) return;
       final voice = track.voices.first;
       final next = PlaybackRequest.fromTrack(
         track,
@@ -723,12 +917,19 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       _playbackStarted = false;
       _autoplayPending = false;
       _finishing = false;
+      final previous = _preparation;
       ref.read(playerProvider.notifier).prepare(next);
+      _preparation = ref.read(playerProvider.notifier).preparation;
+      // This same route still owes the previous session its DND release
+      // and pending-screen cleanup while the next cue scope is loading.
+      PlayerView._retire[previous] = null;
+      PlayerView._retire[_preparation] = _retirePlayback;
+      if (identical(_pendingOwner, previous)) _pendingOwner = _preparation;
       if (mounted) setState(() {});
       await _startPlayback();
     } catch (e, st) {
       AppLogger.e('CUES', 'Autoplay could not start next session', e, st);
-      if (mounted && !_cancelAutoplay) {
+      if (_ownsPreparation && !_cancelAutoplay) {
         _releaseInterlude();
         _openEndScreen();
       }
@@ -757,9 +958,17 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     if (request == null || !request.isTimer) return;
     if (_endScreenOpened || _isClosing) return;
 
-    final elapsed = Duration(
-      seconds: ref.read(audioStateProvider).position ~/ 1000,
-    );
+    if (!_ownsPreparation || _popped) return;
+    final sample = ref.read(audioStateProvider);
+    if (!_playRequested ||
+        _timerStateAtLoad == null ||
+        identical(sample, _timerStateAtLoad) ||
+        sample.track.id != request.trackId ||
+        sample.track.fileId != request.fileId) {
+      _handleClose();
+      return;
+    }
+    final elapsed = Duration(seconds: sample.position ~/ 1000);
     final recorded = elapsed >= kMinRecordedTimerSession;
 
     if (!recorded) {
@@ -770,6 +979,9 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       return;
     }
 
+    // End must stop the native timer even if the phone locks before the
+    // replacement route can paint. A second tap cannot record it again.
+    _stopAudio();
     // Same path as a native completion, so stats, history, streak, Health,
     // reminders and the home widget all update, offline included.
     unawaited(
@@ -859,12 +1071,14 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       return;
     }
     _isClosing = true;
+    // A readiness reply can beat the next frame, or the phone can lock.
+    // Cancel the owned start before queuing navigation.
+    _stopAudio();
 
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_ownsPreparation || _popped) return;
       _resetState();
-      _stopAudio();
 
-      await ref.read(dndProvider.notifier).setDndMode(false);
       _endScreenOpened = false;
 
       if (shouldPop && Navigator.canPop(context)) {
@@ -875,7 +1089,29 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     });
   }
 
+  void _onPop(bool didPop, Object? result) {
+    if (!didPop) return;
+    _popped = true;
+    _resetState();
+    _stopAudio();
+  }
+
+  // The next route may never open (Back or a failed bookmark lookup).
+  // Leave this screen retryable and disarm its listeners immediately.
+  void _retirePlayback() {
+    if (!_ownsPreparation || _popped) return;
+    _stopAudio();
+    PlayerView._retire[_preparation] = null;
+    _playbackStartFallback?.cancel();
+    _countdownPoll?.cancel();
+    _cueSubscription?.close();
+    _cueSubscription = null;
+    setState(() => _retired = true);
+  }
+
   void _stopAudio() {
+    if (!_ownsPreparation) return;
+    _releaseDnd();
     if (!_playRequested) return;
     _playRequested = false;
     // Leaving during an autoplay interlude: the native hold goes now.
@@ -892,12 +1128,14 @@ class _PlayerViewState extends ConsumerState<PlayerView>
 
   void _resetState() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!_ownsPreparation) return;
       ref.read(audioStateProvider.notifier).resetState();
     });
   }
 
   void _openEndScreen({VoidCallback? afterStop}) {
+    if (!_ownsPreparation || _popped || _isClosing) return;
+    final owner = _preparation;
     // The end screen waits for a frame, and none comes while the screen is
     // locked. The mix must not wait with it: end its session now, so it
     // finishes its fade and releases the audio output.
@@ -907,7 +1145,13 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       ref.read(soundscapeProvider.notifier).endSession();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_endScreenOpened && mounted) {
+      if (!_ownsPreparation ||
+          !identical(owner, _preparation) ||
+          _popped ||
+          _isClosing) {
+        return;
+      }
+      if (!_endScreenOpened) {
         final endedNatively = ref.read(audioStateProvider).isCompleted;
         unawaited(ref.read(sleepTimerProvider.notifier).cancel());
         _resetState();
@@ -929,7 +1173,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         // statsProvider via refreshFromLocal — so no refresh() is needed
         // here. We pass the pre-session snapshot so EndScreenView can
         // animate from the old streak to the current one.
-        unawaited(ref.read(dndProvider.notifier).setDndMode(false));
+        _releaseDnd();
 
         // pushReplacement swaps whatever route is on top. If a sheet (repeat,
         // speed, background sound) is open when the session ends, that would

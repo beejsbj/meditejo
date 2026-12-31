@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:medito/exceptions/app_error.dart';
 import 'package:medito/views/soundscape/sounds_view.dart';
@@ -8,6 +10,8 @@ import 'package:medito/models/models.dart';
 import 'package:medito/providers/background_sounds/background_sounds_notifier.dart';
 import 'package:medito/views/background_sound/widgets/sound_listtile_widget.dart';
 import 'package:medito/providers/shared_preference/shared_preference_provider.dart';
+import 'package:medito/repositories/downloader/downloader_repository.dart';
+import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/soundscape_fakes.dart';
@@ -55,7 +59,51 @@ class _FakeNotifier extends BackgroundSoundsNotifier {
   }
 }
 
+class _Files extends Mock implements DownloaderRepository {}
+
 void main() {
+  testWidgets(
+    'a replacement Rain request shares the in-flight file and result',
+    (tester) async {
+      final files = _Files();
+      final pending = Completer<void>();
+      when(
+        () => files.deleteDownloadedFile('Rain.mp3'),
+      ).thenAnswer((_) async {});
+      when(
+        () => files.getDownloadedFile('Rain.mp3'),
+      ).thenAnswer((_) async => null);
+      when(
+        () => files.downloadFile(_rain.path, fileName: 'Rain.mp3'),
+      ).thenAnswer((_) => pending.future);
+      final container = ProviderContainer(
+        overrides: [downloaderRepositoryProvider.overrideWithValue(files)],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(
+        backgroundSoundsNotifierProvider.notifier,
+      );
+      notifier.retryDownload(_rain);
+      await tester.pump();
+      notifier.setTimerScope(true);
+      notifier.retryDownload(_rain);
+      await tester.pump();
+      expect(
+        container.read(backgroundSoundsNotifierProvider).downloadingBgSound,
+        _rain,
+      );
+      pending.completeError(StateError('offline'));
+      await tester.pump();
+      verify(
+        () => files.downloadFile(_rain.path, fileName: 'Rain.mp3'),
+      ).called(1);
+      verify(() => files.deleteDownloadedFile('Rain.mp3')).called(1);
+      final state = container.read(backgroundSoundsNotifierProvider);
+      expect(state.downloadingBgSound, isNull);
+      expect(state.failedBgSound, _rain);
+    },
+  );
+
   Future<_FakeNotifier> pump(
     WidgetTester tester,
     BackgroundSoundsState state, {

@@ -60,7 +60,10 @@ internal class ExtendedTimeline(private val clock: () -> Long) {
     /** The silence after the recording: what the holds do not take. */
     val tailMs: Long get() = (extensionMs - heldMs).coerceAtLeast(0L)
 
-    fun durationMs(mediaDurationMs: Long): Long = mediaDurationMs.coerceAtLeast(0L) + heldMs + tailMs
+    // While buffering, Extend alone is never the whole recording. A
+    // zero length leaves the saved listening ranges uncredited.
+    fun durationMs(mediaDurationMs: Long): Long =
+        if (mediaDurationMs > 0L) mediaDurationMs + heldMs + tailMs else 0L
 
     /** The holds before hold number [count], added up. */
     fun heldBeforeMs(count: Int): Long = holds.take(count.coerceIn(0, holds.size)).sumOf { it.holdMs }

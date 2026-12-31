@@ -10,7 +10,6 @@ import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/providers/library/session_origin.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/utils/duration_extensions.dart';
-import 'package:medito/utils/resume_request.dart';
 import 'package:medito/utils/utils.dart';
 import 'package:medito/scaffold_messenger_key.dart';
 import 'package:medito/views/downloads/widgets/download_list_item.dart';
@@ -266,26 +265,38 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
   String _getDuration(String? length) => formatTrackLength(length);
 
   Future<void> _openPlayer(WidgetRef ref, Track track) async {
+    final expected = ref.read(playerProvider.notifier).preparation;
     final voice = track.voices.first;
     final file = voice.audioFiles.first;
-    final request = await withResumePosition(
-      ref,
-      PlaybackRequest.fromTrack(track, voice, file),
-    );
+    var request = PlaybackRequest.fromTrack(track, voice, file);
+    try {
+      request = await PlayerView.resumeRequest(
+        ModalRoute.of(context),
+        ref,
+        request,
+        expected,
+      );
+    } catch (_) {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        showSnackBar(context, AppLocalizations.of(context)!.unableToLoadAudio);
+      }
+      return;
+    }
     if (!mounted) return;
-    // Downloads has no course: forget the one this was last opened from.
+    // Prepare + open the player immediately; PlayerView starts playback and
+    // shows its own loading state (no wait on this screen).
+    final route = PlayerView.prepareRoute(
+      ModalRoute.of(context),
+      ref.read(playerProvider.notifier),
+      request,
+      expected: expected,
+    );
+    if (route == null) return;
+    // Only a committed Downloads launch forgets the previous course.
     unawaited(
       noteSessionOrigin(ref.read(libraryStoreProvider), track.id, null),
     );
-    // Prepare + open the player immediately; PlayerView starts playback and
-    // shows its own loading state (no wait on this screen).
-    ref.read(playerProvider.notifier).prepare(request);
-    unawaited(
-      Navigator.push(
-        context,
-        MaterialPageRoute(builder: (context) => const PlayerView()),
-      ),
-    );
+    unawaited(Navigator.push(context, route));
   }
 
   /// Hides the row at once and offers Undo; the audio file is only deleted

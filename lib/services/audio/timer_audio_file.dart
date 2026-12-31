@@ -25,10 +25,12 @@ class TimerAudioFile {
   static const _filePrefix = 'medito_timer_';
 
   /// Returns the path of a silent WAV lasting [duration], creating it in the
-  /// temporary directory if needed. Older timer files are removed.
+  /// temporary directory if needed. Starting a new timer removes older
+  /// files. Reopening a previous request must not delete a newer timer.
   static Future<String> prepare(
     Duration duration, {
     Directory? directory,
+    bool removeOthers = true,
   }) async {
     final dir = directory ?? await getTemporaryDirectory();
     final file = File('${dir.path}/$_filePrefix${duration.inMilliseconds}.wav');
@@ -45,7 +47,7 @@ class TimerAudioFile {
       }
     }
 
-    await _deleteOthers(dir, keep: file.path);
+    if (removeOthers) await _deleteOthers(dir, keep: file.path);
     return file.path;
   }
 

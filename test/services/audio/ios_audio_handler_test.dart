@@ -283,6 +283,31 @@ void main() {
     },
   );
 
+  test('a delayed completion cannot end a replacement voice', () async {
+    final pending = Completer<void>();
+    final calls = _mockSwift();
+    final streams = _Streams();
+    final handler = _WiredHandler(streams.player());
+    await handler.ensureInitialized();
+    await handler.configureCues(const CueSettings(), _guided);
+    await handler.play();
+    await _settle();
+    calls.clear();
+    _messenger.setMockMethodCallHandler(_cueChannel, (call) async {
+      calls.add(call);
+      if (call.method == 'transport') await pending.future;
+      return null;
+    });
+    streams.processing.add(ProcessingState.completed);
+    await _settle();
+    expect(calls.map((c) => c.method), contains('transport'));
+    await handler.configureCues(const CueSettings(), _guided);
+    pending.complete();
+    await _settle();
+    expect(calls.map((c) => c.method), isNot(contains('voiceEnded')));
+    expect(handler.nativeHold, isFalse);
+  });
+
   test('Swift hears of state changes, not every position tick', () async {
     final calls = _mockSwift({'sampleListening': false});
     final streams = _Streams();
@@ -598,6 +623,38 @@ void main() {
       expect(handler.sessionCompleted, isTrue);
     },
   );
+
+  test('Back stops the Swift hold while the next source loads', () async {
+    final calls = _mockSwift();
+    final player = _endedPlayer();
+    final handler = _NativeHandler(player);
+    final load = Completer<Duration?>();
+    when(() => player.pause()).thenAnswer((_) async {});
+    when(() => player.stop()).thenAnswer((_) async {});
+    when(() => handler.sessionBells.disable()).thenAnswer((_) async {});
+    when(() => player.setFilePath('/next')).thenAnswer((_) => load.future);
+    await handler.configureCues(const CueSettings(autoplay: true), _guided);
+    await _fromSwift('sessionEnded', {'tailMs': 0, 'interlude': true});
+    final next = handler.setUrl(
+      '/next',
+      _guided,
+      pigeon.Track(
+        id: _guided.trackId,
+        fileId: _guided.fileId,
+        title: _guided.title,
+        description: '',
+        imageUrl: '',
+        artist: '',
+      ),
+    );
+    await _settle();
+    verify(() => player.setFilePath('/next')).called(1);
+    await handler.stop();
+    load.complete(const Duration(minutes: 1));
+    await next;
+    expect(calls.where((call) => call.method == 'stop'), hasLength(1));
+    verify(() => player.stop()).called(1);
+  });
 
   test('with autoplay Swift holds the interlude until Dart ends it', () async {
     final calls = _mockSwift();

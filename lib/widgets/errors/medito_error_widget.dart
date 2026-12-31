@@ -14,6 +14,7 @@ class MeditoErrorWidget extends ConsumerWidget {
   const MeditoErrorWidget({
     super.key,
     required this.onTap,
+    this.onStartFromBeginning,
     required this.error,
     this.isLoading = false,
     this.shouldShowCheckDownloadButton = false,
@@ -21,6 +22,7 @@ class MeditoErrorWidget extends ConsumerWidget {
   });
 
   final void Function() onTap;
+  final VoidCallback? onStartFromBeginning;
   final AppError error;
   final bool isLoading;
   final bool shouldShowCheckDownloadButton;
@@ -62,6 +64,14 @@ class MeditoErrorWidget extends ConsumerWidget {
       textStyle,
     );
 
+    if (onStartFromBeginning != null) {
+      return Scaffold(
+        backgroundColor: ColorConstants.ebony,
+        body: SafeArea(
+          child: Center(child: SingleChildScrollView(child: mainBody)),
+        ),
+      );
+    }
     if (isScaffold) {
       return Scaffold(backgroundColor: ColorConstants.ebony, body: mainBody);
     }
@@ -99,8 +109,9 @@ class MeditoErrorWidget extends ConsumerWidget {
                     ),
                   if (isShowCheckDownload)
                     TextSpan(
-                      text: AppLocalizations.of(context)!.downloads
-                          .toLowerCase(),
+                      text: AppLocalizations.of(
+                        context,
+                      )!.downloads.toLowerCase(),
                       style: textStyle?.copyWith(
                         decoration: TextDecoration.underline,
                         color: ColorConstants.accentDark,
@@ -134,6 +145,11 @@ class MeditoErrorWidget extends ConsumerWidget {
                     child: Text(AppLocalizations.of(context)!.retry),
                   ),
                 ),
+                if (onStartFromBeginning != null)
+                  TextButton(
+                    onPressed: onStartFromBeginning,
+                    child: Text(AppLocalizations.of(context)!.libraryFromStart),
+                  ),
                 SizedBox(
                   width: 300,
                   child: ElevatedButton(

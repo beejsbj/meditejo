@@ -4,6 +4,7 @@ import 'package:medito/providers/cues/cue_settings_provider.dart';
 import 'package:medito/services/audio/native_cue_controller.dart';
 import 'package:medito/models/pauses/pause_hold.dart';
 import 'package:medito/services/pauses/pause_map_service.dart';
+import 'package:medito/services/library/playback_position_tracker.dart';
 import 'package:medito/services/stats/session_label.dart';
 import 'package:medito/providers/library/library_providers.dart';
 
@@ -16,7 +17,9 @@ import 'package:medito/models/timer/timer_session.dart';
 
 import '../../models/player/repeat_mode.dart' as app_repeat;
 import '../../src/audio_pigeon.g.dart' as pigeon;
+import '../../utils/resume_request.dart';
 import '../../utils/utils.dart';
+import 'android_playback_start.dart';
 import 'audio_state_provider.dart';
 import 'playback_source.dart';
 import 'playback_speed_provider.dart';
@@ -35,8 +38,40 @@ final playerProvider = NotifierProvider<PlayerProvider, PlaybackRequest?>(() {
 
 class PlayerProvider extends Notifier<PlaybackRequest?> {
   int _generation = 0;
+  // Equal requests can belong to different routes, even before play().
+  Object _preparation = Object();
+  Object get preparation => _preparation;
+  ResumeBookmark? _resume;
+  bool get resumeChanged =>
+      _resume != null &&
+      ref.read(playbackPositionTrackerProvider).resumeChanged(_resume);
+  AndroidPlaybackStart? _androidStart;
+  Future<void>? _iosStop;
+
   @override
-  PlaybackRequest? build() => null;
+  PlaybackRequest? build() {
+    ref.onDispose(_cancelStart);
+    return null;
+  }
+
+  void _cancelStart() {
+    _generation++;
+    final start = _androidStart;
+    if (start == null) return;
+    _androidStart = null;
+    start.cancel();
+    _abortAndroidStart();
+  }
+
+  // Dispatch before the replacement can request its own service. Never
+  // send a second stop from a late reply belonging to the old generation.
+  void _abortAndroidStart() {
+    unawaited(
+      NativeCueController.abortStart().catchError((Object error) {
+        AppLogger.w('PLAYER', 'Could not cancel Android startup: $error');
+      }),
+    );
+  }
 
   /// Starts (or restarts) playback for [request]. The provider's state holds
   /// the same [PlaybackRequest] for the lifetime of the session so the player
@@ -55,14 +90,21 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
 
     // The audio state outlives sessions; drop the previous track's (possibly
     // completed, full-position) values so nothing reads them as this one's.
-    final generation = ++_generation;
+    _cancelStart();
+    final generation = _generation;
     ref.read(audioStateProvider.notifier).resetState();
-    await _playTrack(request, generation);
+    try {
+      await _playTrack(request, generation);
+    } catch (_) {
+      // A failed source lookup can leave the previous autoplay interlude
+      // running. A lost service reply may also have left a player preparing.
+      if (Platform.isAndroid && generation == _generation) _abortAndroidStart();
+      rethrow;
+    }
     if (generation != _generation) return;
-    // Resuming: the player is already preparing the file, and a seek issued
-    // now is applied as soon as it is ready.
-    if (request.startPositionMs > 0) {
+    if (!Platform.isAndroid && request.startPositionMs > 0) {
       await seekToPosition(request.startPositionMs);
+      if (generation != _generation) return;
     }
     state = request;
   }
@@ -75,6 +117,11 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   /// Compares the whole request (not just trackId) so switching voice or
   /// duration on the same track still updates the pending file.
   void prepare(PlaybackRequest request) {
+    // Capture before the equality shortcut. The same file and position can
+    // come from a later read, or an explicit start from the beginning.
+    _resume = resumeBookmarkOf(request);
+    _preparation = Object();
+    _cancelStart();
     if (state == request) return;
     state = request;
   }
@@ -94,22 +141,24 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     if (request == null) return;
     if (Platform.isAndroid || Platform.isIOS) {
       final generation = _generation;
+      bool sameSession() =>
+          generation == _generation && identical(state, request);
+
       final holds = await _holdsFor(settings, request);
-      // Edits that came while the holds were worked out are newer: theirs
-      // win, and a session that began meanwhile is not configured by this one.
-      if (!identical(_cues, settings) ||
-          generation != _generation ||
-          !identical(state, request)) {
-        return;
-      }
+      if (!sameSession() || !identical(_cues, settings)) return;
       await NativeCueController.configure(
         settings,
         request,
         update: true,
         holds: holds,
+        onApplied: () {
+          // A newer edit can still be waiting for its bell, or fail. Show
+          // the duration Swift actually accepted for this session.
+          if (Platform.isIOS && sameSession()) {
+            iosAudioHandler.updateExtension(settings, request);
+          }
+        },
       );
-      // iOS shows the session's length from Dart: it follows the edit too.
-      if (Platform.isIOS) iosAudioHandler.updateExtension(settings, request);
     }
   }
 
@@ -201,6 +250,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
               .read(audioDownloaderProvider.notifier)
               .getTrackPath(_constructFileName(request));
 
+    if (generation != _generation) return;
     final url = await playbackSource(
       request,
       downloadPath: downloadPath,
@@ -234,47 +284,61 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     );
 
     if (Platform.isAndroid) {
-      AppLogger.d(
-        'PLAYER',
-        'On Android - starting service and checking readiness',
-      );
-      // NOTE: errors here intentionally propagate to play() and onwards to the
-      // caller. Previously this was a swallow ('catch (e) { log; }') which
-      // resolved play() successfully despite playback never starting, leading
-      // to a silent-fail player screen. See P0-4 in the audit.
-      await _androidServiceApi.startService();
-      AppLogger.d(
-        'PLAYER',
-        'Service start requested, now waiting briefly before checking readiness',
-      );
-      await Future.delayed(const Duration(milliseconds: 500));
-
-      final isReady = await _waitForServiceReadiness();
-
-      if (isReady) {
-        AppLogger.d('PLAYER', 'Service is ready, proceeding with playback');
-      } else {
-        AppLogger.w(
-          'PLAYER',
-          'Service failed to become ready, attempting playback anyway',
+      final positions = ref.exists(playbackPositionTrackerProvider)
+          ? ref.read(playbackPositionTrackerProvider)
+          : null;
+      final bookmark = _resume;
+      final start = _androidStart = AndroidPlaybackStart();
+      try {
+        await start.run(
+          startService: _androidServiceApi.startService,
+          isServiceReady: _androidServiceApi.isServiceReady,
+          configure: () async {
+            await _api.setRepeatMode(_pigeonMode(repeatMode));
+            if (!start.active) return;
+            await _applySpeed(startSpeed());
+            if (!start.active) return;
+            final holds = await _holdsFor(_cues!, request);
+            if (!start.active) return;
+            await NativeCueController.configure(
+              _cues!,
+              request,
+              holds: holds,
+              cancelled: start.cancelled,
+              canDispatch: () => start.active,
+            );
+          },
+          beforePlay: () => positions?.validateResume(bookmark),
+          onAccepted: () => positions?.beginPlayback(resume: bookmark),
+          playAudio: () =>
+              _api.playAudio(pigeon.AudioData(url: url, track: trackData)),
+          resumeReady: () async =>
+              (await NativeCueController.state())['resumeReady'] == true,
+          resume: request.startPositionMs > 0
+              ? () => _api.seekToPosition(request.startPositionMs)
+              : null,
         );
-        await Future.delayed(const Duration(seconds: 1));
+      } finally {
+        if (identical(_androidStart, start)) _androidStart = null;
+      }
+    } else {
+      // A handoff stop is asynchronous on iOS. Let it finish before
+      // reusing the shared player for a replacement.
+      final stopping = _iosStop;
+      if (stopping != null) {
+        try {
+          await stopping.timeout(const Duration(seconds: 10));
+        } on TimeoutException {
+          // Fail visibly. Retry can use a fresh stop acknowledgement even
+          // when a platform reply to the first request was lost.
+          if (generation == _generation && identical(stopping, _iosStop)) {
+            _stopIosAudio();
+          }
+          rethrow;
+        }
       }
       if (generation != _generation) return;
-      setRepeatMode(repeatMode);
-      await _applySpeed(startSpeed());
-      if (generation != _generation) return;
-      final holds = await _holdsFor(_cues!, request);
-      if (generation != _generation) return;
-      await NativeCueController.configure(_cues!, request, holds: holds);
-      if (generation != _generation) return;
-      await _playAudioWithRetry(url, trackData, generation);
-    } else {
       AppLogger.d('PLAYER', 'On iOS - setting up audio');
-      // NOTE: errors here intentionally propagate (see comment above for the
-      // Android path). _playAudioWithRetry on Android already rethrows after
-      // its retry budget — iOS has no such retry layer, so a single failure
-      // here propagates immediately. That's intentional: callers need to know.
       setRepeatMode(repeatMode);
       await _applySpeed(startSpeed());
       if (generation != _generation) return;
@@ -288,88 +352,13 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     }
   }
 
-  Future<bool> _waitForServiceReadiness() async {
-    const maxAttempts = 10;
-    const initialDelayMs = 500;
-
-    for (var attempt = 0; attempt < maxAttempts; attempt++) {
-      try {
-        AppLogger.d(
-          'PLAYER',
-          'Checking if service is ready (attempt ${attempt + 1})',
-        );
-        final isReady = await _androidServiceApi.isServiceReady();
-        AppLogger.d(
-          'PLAYER',
-          'Service readiness check returned: $isReady (attempt ${attempt + 1})',
-        );
-
-        if (isReady) {
-          AppLogger.d('PLAYER', 'Service is ready');
-          return true;
-        } else {
-          AppLogger.d('PLAYER', 'Service not ready yet, waiting...');
-          final delayMs = initialDelayMs * (1 << attempt);
-          await Future.delayed(Duration(milliseconds: delayMs));
-        }
-      } catch (e) {
-        AppLogger.e(
-          'PLAYER',
-          'Error during service readiness check (attempt ${attempt + 1})',
-          e,
-        );
-        final delayMs = initialDelayMs * (1 << attempt);
-        await Future.delayed(Duration(milliseconds: delayMs));
-      }
-    }
-
-    AppLogger.e('PLAYER', 'Service readiness check timed out');
-    return false;
-  }
-
-  Future<void> _playAudioWithRetry(
-    String url,
-    pigeon.Track trackData,
-    int generation,
-  ) async {
-    const maxAttempts = 3;
-    const initialDelayMs = 300;
-
-    for (var attempt = 0; attempt < maxAttempts; attempt++) {
-      if (generation != _generation) return;
-      try {
-        AppLogger.d(
-          'PLAYER',
-          'Calling playAudio with url: $url (attempt ${attempt + 1})',
-        );
-
-        await _api.playAudio(pigeon.AudioData(url: url, track: trackData));
-
-        AppLogger.d('PLAYER', 'playAudio call succeeded');
-        return;
-      } catch (e) {
-        AppLogger.e(
-          'PLAYER',
-          'Error playing audio (attempt ${attempt + 1}): $e',
-        );
-
-        if (attempt < maxAttempts - 1) {
-          final delayMs = initialDelayMs * (1 << attempt);
-          AppLogger.d('PLAYER', 'Retrying playAudio in ${delayMs}ms...');
-          await Future.delayed(Duration(milliseconds: delayMs));
-        } else {
-          rethrow;
-        }
-      }
-    }
-  }
-
   String _constructFileName(PlaybackRequest request) =>
       audioFileName(request.trackId, request.fileId, request.remoteUrl);
 
   Future<void> seekToPosition(int position) async {
     if (Platform.isAndroid) {
       // A position on the session's timeline: the recording and its Extend.
+      if (_androidStart != null) return;
       await _api.seekToPosition(position);
     } else {
       // iOS holds Extend after the recording, which a seek cannot enter: a
@@ -382,16 +371,37 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     }
   }
 
+  Future<void> _stopAndroidAudio() async {
+    try {
+      final request = state;
+      final stopped = NativeCueController.stopPlayback(request);
+      if (request == null || request.isTimer) {
+        await stopped;
+      } else {
+        await ref
+            .read(playbackPositionTrackerProvider)
+            .onStop(request.trackId, request.fileId, stopped);
+      }
+    } catch (e) {
+      AppLogger.w('PLAYER', 'Could not stop or save Android playback: $e');
+    }
+  }
+
   void stop() {
-    _generation++;
-    if (Platform.isAndroid || Platform.isIOS) {
-      NativeCueController.stop();
-    }
+    final starting = _androidStart != null;
+    _cancelStart();
+    if (starting) return;
     if (Platform.isAndroid) {
-      _api.stopAudio();
+      unawaited(_stopAndroidAudio());
     } else {
-      iosAudioHandler.stop();
+      _stopIosAudio();
     }
+  }
+
+  void _stopIosAudio() {
+    _iosStop = iosAudioHandler.stop().catchError((Object error) {
+      AppLogger.w('PLAYER', 'Could not stop iOS audio: $error');
+    });
   }
 
   void setSpeed(double speed) => unawaited(_applySpeed(speed));
@@ -415,12 +425,14 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     }
   }
 
+  pigeon.RepeatMode _pigeonMode(app_repeat.RepeatMode mode) => switch (mode) {
+    app_repeat.RepeatMode.none => pigeon.RepeatMode.none,
+    app_repeat.RepeatMode.once => pigeon.RepeatMode.once,
+    app_repeat.RepeatMode.infinite => pigeon.RepeatMode.infinite,
+  };
+
   void setRepeatMode(app_repeat.RepeatMode mode) {
-    final pigeonMode = switch (mode) {
-      app_repeat.RepeatMode.none => pigeon.RepeatMode.none,
-      app_repeat.RepeatMode.once => pigeon.RepeatMode.once,
-      app_repeat.RepeatMode.infinite => pigeon.RepeatMode.infinite,
-    };
+    final pigeonMode = _pigeonMode(mode);
     if (Platform.isAndroid) {
       _api.setRepeatMode(pigeonMode);
     } else {
@@ -430,7 +442,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
 
   void skip10SecondsForward() {
     if (Platform.isAndroid) {
-      _api.skip10SecondsForward();
+      if (_androidStart == null) _api.skip10SecondsForward();
     } else {
       iosAudioHandler.seek(
         iosAudioHandler.position + const Duration(seconds: 15),
@@ -440,7 +452,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
 
   void skip10SecondsBackward() {
     if (Platform.isAndroid) {
-      _api.skip10SecondsBackward();
+      if (_androidStart == null) _api.skip10SecondsBackward();
     } else {
       iosAudioHandler.seek(
         iosAudioHandler.position - const Duration(seconds: 15),

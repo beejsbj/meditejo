@@ -16,7 +16,6 @@ import 'package:medito/providers/meditation/track_provider.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/routes/routes.dart';
 import 'package:medito/utils/logger.dart';
-import 'package:medito/utils/resume_request.dart';
 import 'package:medito/utils/track_variant_selector.dart';
 import 'package:medito/views/player/player_view.dart';
 
@@ -42,8 +41,13 @@ Future<void> startSession(
   /// (offline) keeps it.
   bool fromStart = false,
 }) async {
+  final source = ModalRoute.of(context);
+  final player = ref.read(playerProvider.notifier);
+  final expected = player.preparation;
+  bool current() =>
+      source?.isCurrent != false && identical(expected, player.preparation);
   await noteSessionOrigin(ref.read(libraryStoreProvider), trackId, courseId);
-  if (!context.mounted) return;
+  if (!context.mounted || !current()) return;
   final guideName = ref.read(guideNamePreferenceProvider);
   final preferredDuration = ref.read(durationPreferenceProvider);
 
@@ -58,7 +62,7 @@ Future<void> startSession(
     final onlyChoice =
         track.voices.length == 1 && track.voices.first.audioFiles.length == 1;
     if (!onlyChoice && (guideName == null || preferredDuration == null)) {
-      if (!context.mounted) return;
+      if (!context.mounted || !current()) return;
       handleNavigation(
         TypeConstants.track,
         [trackId, path],
@@ -66,6 +70,7 @@ Future<void> startSession(
         ref: ref,
         courseId: courseId,
         fromStart: fromStart,
+        canOpenTrack: current,
       );
       return;
     }
@@ -81,30 +86,35 @@ Future<void> startSession(
       selection.voice,
       selection.file,
     );
-    if (!context.mounted) return;
-    final player = ref.read(playerProvider.notifier);
+    if (!context.mounted || !current()) return;
     final navigator = Navigator.of(context);
     if (fromStart) {
       // Forgetting the place may rebuild the list this was started from and
       // unmount its card, so nothing below reads the context or ref.
       await ref.read(libraryStoreProvider).clearPosition(trackId);
     } else {
-      request = await withResumePosition(ref, request);
-      if (!context.mounted) return;
+      request = await PlayerView.resumeRequest(
+        ModalRoute.of(context),
+        ref,
+        request,
+        expected,
+      );
+      if (!context.mounted || !current()) return;
     }
     // Prepare + open the player immediately; PlayerView starts playback and
     // shows its own loading state. Callers' spinners cover only the fetch.
-    player.prepare(request);
-    unawaited(
-      navigator.push(
-        MaterialPageRoute(builder: (context) => const PlayerView()),
-      ),
+    final route = PlayerView.prepareRoute(
+      source,
+      player,
+      request,
+      expected: expected,
     );
+    if (route != null) unawaited(navigator.push(route));
   } catch (e, st) {
     // The track fetch failed (offline / bad response) so we never reached
     // the player — surface it rather than leaving a dead tap.
     AppLogger.e('START_SESSION', 'Failed to start session $trackId', e, st);
-    if (!context.mounted) return;
+    if (!context.mounted || !current()) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(

@@ -107,6 +107,20 @@ class SleepTimerNotifier extends Notifier<SleepTimerState> {
     await _guard(() => _engine.arm(after));
   }
 
+  /// The choice can precede service registration, or an aborted start
+  /// can disarm the service. Keep the original deadline across Retry.
+  Future<void> rearmAfterStart() async {
+    final choice = state;
+    final left = choice.remaining(now());
+    if (left == null || left <= Duration.zero) return;
+    try {
+      await _engine.arm(left);
+    } catch (e, st) {
+      AppLogger.e('PLAYER', 'Could not restore sleep timer', e, st);
+      if (ref.mounted && identical(choice, state)) await cancel();
+    }
+  }
+
   /// Plays to the end of this track, then stops: no repeat, no autoplay.
   Future<void> setEndOfTrack() async {
     _timer?.cancel();

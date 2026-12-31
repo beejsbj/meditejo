@@ -224,42 +224,41 @@ class IosAudioHandler extends BaseAudioHandler {
     _player.processingStateStream.listen((state) async {
       if (state != ProcessingState.completed) _sessionCompleted.add(false);
       if (state == ProcessingState.completed) {
+        final generation = _cueGeneration;
         // Handle repeat once mode
         if (_currentRepeatMode == RepeatMode.once && !_hasReplayedOnce) {
           _hasReplayedOnce = true;
           unawaited(_recordPlaythrough());
           await _player.seek(Duration.zero);
+          if (generation != _cueGeneration) return;
           await _player.play();
           return;
         }
 
         if (_nativeCues) {
           await _reportNativeTransport();
+          if (generation != _cueGeneration || !_nativeCues) return;
           _nativeExtending = true;
           _lastExtensionRemainingMs = _extensionMs;
           _nativeHoldPaused = false;
           _sessionCompleted.add(false);
           await NativeCueController.channel.invokeMethod<void>('voiceEnded');
+          if (generation != _cueGeneration || !_nativeCues) return;
           unawaited(_followExtension());
           return;
         }
         _sessionCompleted.add(true);
 
-        // Playback has finished and is not repeating. Release the audio
-        // session first so iOS does not keep the app alive in the background,
-        // which otherwise drains battery for as long as the session stays
-        // active after the meditation ends. Recording the completion runs
-        // afterwards because local storage and platform updates can be slow and must
-        // not delay session release.
+        // Snapshot the finished play before a replacement changes the
+        // source. Neither storage nor platform updates should delay release.
         _cancelPauseDeactivationTimer();
-        // The ambient background player loops and keeps rendering audio after
-        // the narration ends; pause it first so the shared session is idle and
-        // iOS will actually let us deactivate it (a busy session is rejected).
-        await iosBackgroundPlayer.pause();
+        final pausing = iosBackgroundPlayer.pause();
+        unawaited(_recordPlaythrough());
+        await pausing;
+        if (generation != _cueGeneration) return;
         await sessionBells.disable();
-        await _deactivateSession();
-
-        await _recordPlaythrough();
+        if (generation != _cueGeneration) return;
+        await _deactivateSession(generation);
       }
     });
 
@@ -459,7 +458,9 @@ class IosAudioHandler extends BaseAudioHandler {
       await _endNativePass();
       return recorded;
     }
+    final generation = _cueGeneration;
     final heardPass = await _endNativePass();
+    if (generation != _cueGeneration) return;
     if (_completedPlaythroughs > _completionPlaythroughIndex + 1 &&
         (heardPass || _isTimer)) {
       return recordRepeatPlaythrough();
@@ -595,24 +596,29 @@ class IosAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> play() async {
+    final generation = _cueGeneration;
     _cancelPauseDeactivationTimer();
     if (_nativeCues && (_nativeCountdown || _nativeExtending)) {
       _nativeHoldPaused = false;
       await NativeCueController.channel.invokeMethod<void>('setHeld', {
         'held': false,
       });
+      if (generation != _cueGeneration) return;
       _sessionCompleted.add(false);
       if (iosAmbientActive) unawaited(iosBackgroundPlayer.play());
       return;
     }
 
     final session = await AudioSession.instance;
+    if (generation != _cueGeneration) return;
     await session.setActive(true);
+    if (generation != _cueGeneration) return;
 
     if (_nativeCues && _nativeNeedsBegin) {
       _nativeNeedsBegin = false;
       final countdown =
           await NativeCueController.channel.invokeMethod<int>('begin') ?? 0;
+      if (generation != _cueGeneration) return;
       if (countdown > 0) {
         _nativeCountdown = true;
         _countdownSatMs = _countdownMs;
@@ -626,11 +632,13 @@ class IosAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> pause() async {
+    final generation = _cueGeneration;
     if (_nativeCues && (_nativeCountdown || _nativeExtending)) {
       _nativeHoldPaused = true;
       await NativeCueController.channel.invokeMethod<void>('setHeld', {
         'held': true,
       });
+      if (generation != _cueGeneration) return;
       _sessionCompleted.add(false);
     }
     unawaited(_player.pause());
@@ -645,29 +653,35 @@ class IosAudioHandler extends BaseAudioHandler {
   Future<void> stop() async {
     _cancelPauseDeactivationTimer();
     _nativeTailRelease?.cancel();
-    if (_nativeCues) await NativeCueController.stop();
+    final generation = ++_cueGeneration;
     _nativeCues = false;
-    _cueGeneration++;
     _nativeCountdown = false;
     _nativeExtending = false;
-    await sessionBells.disable();
-    // Await the players so their audio I/O has actually stopped before we
-    // deactivate; iOS rejects deactivation while the shared session is busy.
-    await _player.stop();
-    await iosBackgroundPlayer.pause();
+    // Dispatch all stops before awaiting any platform reply. A missing
+    // cue response must not leave the primary player playing.
+    await Future.wait<void>([
+      // Swift can still hold the previous interlude while setUrl loads
+      // the next source with transport reporting disabled.
+      if (usesNativeCues) NativeCueController.stop(),
+      sessionBells.disable(),
+      _player.stop(),
+      iosBackgroundPlayer.pause(),
+    ]);
+    if (generation != _cueGeneration) return;
     unawaited(super.stop());
-    await _deactivateSession();
+    await _deactivateSession(generation);
   }
 
   /// Schedules release of the audio session after [_pauseGracePeriod] if the
   /// player is still paused, so an abandoned pause does not keep the app in
   /// background-audio state indefinitely.
   void _schedulePauseDeactivation() {
+    final generation = _cueGeneration;
     _pauseDeactivationTimer?.cancel();
     _pauseDeactivationTimer = Timer(_pauseGracePeriod, () {
       if ((!_player.playing ||
           _player.processingState == ProcessingState.completed)) {
-        unawaited(_deactivateSession());
+        unawaited(_deactivateSession(generation));
       }
     });
   }
@@ -683,9 +697,10 @@ class IosAudioHandler extends BaseAudioHandler {
   /// running in the background, draining the battery. The
   /// `notifyOthersOnDeactivation` option lets other apps (e.g. music) resume
   /// once we release the session.
-  Future<void> _deactivateSession() async {
+  Future<void> _deactivateSession(int generation) async {
     try {
       final session = await AudioSession.instance;
+      if (generation != _cueGeneration) return;
       await session.setActive(
         false,
         avAudioSessionSetActiveOptions:
@@ -702,7 +717,7 @@ class IosAudioHandler extends BaseAudioHandler {
     CueSettings settings,
     PlaybackRequest request,
   ) async {
-    _cueGeneration++;
+    final generation = ++_cueGeneration;
     _nativeCues = usesNativeCues;
     if (!_nativeCues) return;
     _nativeTailRelease?.cancel();
@@ -734,6 +749,7 @@ class IosAudioHandler extends BaseAudioHandler {
       }
     });
     await NativeCueController.configure(settings, request);
+    if (generation != _cueGeneration || !_nativeCues) return;
     await NativeCueController.channel.invokeMethod<void>('resetListening', {
       'trackId': request.trackId,
       'fileId': request.fileId,
@@ -836,12 +852,13 @@ class IosAudioHandler extends BaseAudioHandler {
   /// and the session is released once the end bell has rung out.
   Future<void> endInterlude() async {
     if (!_nativeCues) return;
+    final generation = _cueGeneration;
     try {
       await NativeCueController.endInterlude();
     } catch (e) {
       AppLogger.e('CUES', 'Could not end the interlude: $e');
     }
-    _releaseAfterTail(_nativeTailMs);
+    if (generation == _cueGeneration) _releaseAfterTail(_nativeTailMs);
   }
 
   int _nativeTailMs = 0;
@@ -856,8 +873,11 @@ class IosAudioHandler extends BaseAudioHandler {
     // (sampled above). A finished extension after a seek to the end does not.
     _nativeCompletionEarned = _nativeCompletionEarned || _isTimer;
     _cancelPauseDeactivationTimer();
-    await iosBackgroundPlayer.pause();
-    await _recordPlaythrough();
+    final generation = _cueGeneration;
+    final pausing = iosBackgroundPlayer.pause();
+    // Capture this session's credit before a replacement can take over.
+    await Future.wait<void>([pausing, _recordPlaythrough()]);
+    if (generation != _cueGeneration) return;
     // The true end is terminal whether or not it earned the stats above.
     _sessionCompleted.add(true);
     _nativeTailMs = tailMs;
@@ -868,13 +888,14 @@ class IosAudioHandler extends BaseAudioHandler {
 
   /// The Swift bell and silent keep-alive must finish before deactivation.
   void _releaseAfterTail(int tailMs) {
+    final generation = _cueGeneration;
     _nativeTailRelease?.cancel();
     _nativeTailRelease = Timer(Duration(milliseconds: tailMs + 350), () {
       if (_nativeCues &&
           !_nativeExtending &&
           (!_player.playing ||
               _player.processingState == ProcessingState.completed)) {
-        unawaited(_deactivateSession());
+        unawaited(_deactivateSession(generation));
       }
     });
   }
@@ -884,13 +905,15 @@ class IosAudioHandler extends BaseAudioHandler {
     PlaybackRequest request,
     Track trackData,
   ) async {
+    final generation = ++_cueGeneration;
     await ensureInitialized();
+    if (generation != _cueGeneration) return;
     // just_audio stays "playing" after a completion; the next source would
     // start on load, under the countdown. play() decides when it starts.
     await _player.pause();
 
+    if (generation != _cueGeneration) return;
     _nativeCues = false;
-    _cueGeneration++;
     _nativeTailRelease?.cancel();
     _hasReplayedOnce = false;
     _completedPlaythroughs = 0;
@@ -910,7 +933,9 @@ class IosAudioHandler extends BaseAudioHandler {
       await _player.setFilePath(localPath);
     }
 
+    if (generation != _cueGeneration) return;
     await setCustomRepeatMode(_currentRepeatMode);
+    if (generation != _cueGeneration) return;
 
     _trackStateSubject.add(trackData);
   }

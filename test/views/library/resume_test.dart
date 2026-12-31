@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medito/constants/types/type_constants.dart';
 import 'package:medito/l10n/app_localizations.dart';
 import 'package:medito/models/models.dart';
+import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/providers/pack/pack_provider.dart';
 import 'package:medito/services/library/import_models.dart';
 import 'package:medito/services/library/library_models.dart';
@@ -227,5 +230,33 @@ void main() {
       () => withResumePosition(captured, base.copyWith(trackId: 'lib-track-9')),
     );
     expect(fresh!.startPositionMs, 0);
+
+    await tester.runAsync(() async {
+      final tracker = captured.read(playbackPositionTrackerProvider);
+      final reply = Completer<({int positionMs, int durationMs})?>();
+      final stop = tracker.onStop(base.trackId, base.fileId, reply.future);
+      final opening = withResumePosition(captured, base);
+      await Future<void>.delayed(Duration.zero);
+      reply.complete((positionMs: 145000, durationMs: 600000));
+      await stop;
+      expect((await opening).startPositionMs, 145000);
+
+      tracker.beginPlayback();
+      await tracker.onStop(
+        base.trackId,
+        base.fileId,
+        Future.value((positionMs: 590000, durationMs: 600000)),
+      );
+      expect((await withResumePosition(captured, base)).startPositionMs, 0);
+
+      tracker.beginPlayback();
+      final failed = tracker.onStop(
+        base.trackId,
+        base.fileId,
+        Future.error(StateError('lost stop reply')),
+      );
+      await expectLater(failed, throwsA(anything));
+      await expectLater(withResumePosition(captured, base), throwsStateError);
+    });
   });
 }

@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
@@ -145,8 +147,22 @@ void main() {
   });
 
   test('a timer always starts at 1×', () async {
+    final directory = await Directory.systemTemp.createTemp('timer-speed');
+    addTearDown(() => directory.delete(recursive: true));
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'getTemporaryDirectory');
+      return directory.path;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     final c = await container(stored);
     await c.read(playerProvider.notifier).play(_timer);
+    expect(
+      directory.listSync().whereType<File>().single.lengthSync(),
+      44 + 600 * 8000 * 2,
+    );
     expect(engine.speeds, [1.0]);
   });
 

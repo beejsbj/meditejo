@@ -30,20 +30,50 @@ class NativeCueController {
   // Configurations go to the native engine in the order they were asked for,
   // even when one waits on a bell's file and a later one does not.
   static Future<void> _last = Future.value();
+  static int _session = 0;
+
+  static void _retireSession() {
+    _session++;
+    _last = Future.value();
+  }
 
   static Future<void> configure(
     CueSettings settings,
     PlaybackRequest request, {
     bool update = false,
     List<PauseHold> holds = const [],
+    Future<void>? cancelled,
+    bool Function()? canDispatch,
+    void Function()? onApplied,
   }) {
-    final turn = _last
-        .catchError((Object _) {})
-        .then(
-          (_) => _configure(settings, request, update: update, holds: holds),
-        );
-    _last = turn;
-    return turn;
+    // Live edits on an abandoned session can still be resolving a file.
+    // Keep ordering within a session, never across Android start attempts.
+    if (cancelled != null && !update) _retireSession();
+    final session = _session;
+    var stale = false;
+    final turn = _last.catchError((Object _) {}).then((_) {
+      if (stale || session != _session) return Future<void>.value();
+      return _configure(
+        settings,
+        request,
+        update: update,
+        holds: holds,
+        stale: () =>
+            stale || session != _session || canDispatch?.call() == false,
+        onApplied: onApplied,
+      );
+    });
+    // A lost platform reply must not block the next startup indefinitely.
+    // A lookup still in progress must not dispatch after cancellation.
+    _last = cancelled == null
+        ? turn
+        : Future.any<void>([
+            turn,
+            cancelled.then<void>((_) {
+              stale = true;
+            }),
+          ]);
+    return _last;
   }
 
   static Future<void> _configure(
@@ -51,6 +81,8 @@ class NativeCueController {
     PlaybackRequest request, {
     required bool update,
     required List<PauseHold> holds,
+    required bool Function() stale,
+    required void Function()? onApplied,
   }) async {
     final config = settings.nativeConfiguration(
       durationMs: request.duration,
@@ -73,6 +105,7 @@ class NativeCueController {
       }
       config['spokenLines'] = CueSchedule.spokenOrder(files, spokenSeed());
     }
+    if (stale()) return;
     await channel.invokeMethod<void>('configure', {
       ...config,
       'trackId': request.trackId,
@@ -80,6 +113,7 @@ class NativeCueController {
       'startPositionMs': request.startPositionMs,
       'update': update,
     });
+    if (!stale()) onApplied?.call();
   }
 
   /// Waits out the autoplay interlude. With autoplay configured it began at
@@ -100,7 +134,32 @@ class NativeCueController {
 
   static Future<int> countdownRemainingMs() async =>
       await channel.invokeMethod<int>('countdownRemainingMs') ?? 0;
-  static Future<void> stop() => channel.invokeMethod<void>('stop');
+  static Future<void> stop() {
+    _retireSession();
+    return channel.invokeMethod<void>('stop');
+  }
+
+  /// On Android the service owns both the cues and the playback queue.
+  static Future<({int positionMs, int durationMs})?> stopPlayback(
+    PlaybackRequest? request,
+  ) async {
+    _retireSession();
+    final sample = await channel.invokeMapMethod<String, Object?>('stop');
+    if (sample == null) return null;
+    if (sample['trackId'] != request?.trackId ||
+        sample['fileId'] != request?.fileId) {
+      throw StateError('Unexpected recording at Stop');
+    }
+    return (
+      positionMs: sample['positionMs'] as int,
+      durationMs: sample['durationMs'] as int,
+    );
+  }
+
+  static Future<void> abortStart() {
+    _retireSession();
+    return channel.invokeMethod<void>('abortStart');
+  }
 
   /// Pauses the session in [after], fading the voice out over its last 10 s,
   /// on the audio service's own clock (it keeps time with the screen off).

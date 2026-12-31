@@ -11,7 +11,7 @@ import io.flutter.plugin.common.MethodChannel
  *  - `skipCountdown`   end the countdown now
  *  - `holdInterlude`   wait out the autoplay interlude (the rest of it, when it began at the end)
  *  - `endInterlude`    no autoplay after all: finish once the end bell has rung out
- *  - `stop`            cancel every timer, sound and the configuration
+ *  - `stop`            stop audio and cues, returning the last recording position when available
  *  - `state`           map: phase (idle, countdown, playing, hold, extension, ended), countdownRemainingMs,
  *                      extensionRemainingMs, holdRemainingMs, extensionLeftMs, sessionMs, paused, heardMs
  *  - `countdownRemainingMs`  int
@@ -26,11 +26,15 @@ internal object CueChannel {
 
     fun attach(messenger: BinaryMessenger) {
         MethodChannel(messenger, NAME).setMethodCallHandler { call, result ->
+            // Back can arrive before the foreground intent is delivered.
+            if (call.method == "stop" || call.method == "abortStart") {
+                AudioPlayerService.cancelPendingStart()
+            }
             val service = AudioPlayerService.instance
             if (service == null) {
                 when (call.method) {
                     // Nothing is playing, so there is nothing to cancel or report.
-                    "stop", "skipCountdown", "resetListening", "endInterlude", "cancelSleep" -> result.success(null)
+                    "abortStart", "stop", "skipCountdown", "resetListening", "endInterlude", "cancelSleep" -> result.success(null)
                     "sleepRemainingMs" -> result.success(0L)
                     "state" -> result.success(mapOf("phase" to "idle"))
                     "countdownRemainingMs" -> result.success(0L)
@@ -51,7 +55,8 @@ internal object CueChannel {
                     }
                     "endInterlude" -> { service.endInterlude(); result.success(null) }
                     "skipCountdown" -> { service.skipCountdown(); result.success(null) }
-                    "stop" -> { service.stopCues(); result.success(null) }
+                    "abortStart" -> { service.abortStart(); result.success(null) }
+                    "stop" -> result.success(service.stopWithPosition())
                     "state" -> result.success(service.cueState())
                     "countdownRemainingMs" -> result.success(service.cueState()["countdownRemainingMs"] ?: 0L)
                     "sampleListening" -> result.success(service.sampleListening())

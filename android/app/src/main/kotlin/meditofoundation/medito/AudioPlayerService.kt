@@ -45,8 +45,6 @@ import android.media.AudioFocusRequest
 import android.content.Context
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
-import android.os.Binder
-import android.os.IBinder
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.app.ForegroundServiceStartNotAllowedException
@@ -57,13 +55,6 @@ import meditofoundation.medito.pigeon.*
 @UnstableApi
 class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioServiceApi {
 
-    // Inner class that allows binding to this service
-    inner class LocalBinder : Binder() {
-        val service: AudioPlayerService
-            get() = this@AudioPlayerService
-    }
-    
-    private val binder = LocalBinder()
     private lateinit var notification: Notification
     private var backgroundMusicVolume: Float = 0.0F
     private var backgroundSoundUri: String? = null
@@ -112,21 +103,15 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     // recorded as the session; each later one only adds its listening time.
     private var completedPlaythroughs = 0
 
-    // Result callback when service is ready
-    private var readinessCallback: ((Boolean) -> Unit)? = null
-
     private val serviceJob = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.Main + serviceJob)
-    private val backgroundScope = CoroutineScope(Dispatchers.Default + serviceJob)
     private var positionUpdateJob: Job? = null
     private val fadeOutDurationMillis = 10000
     private val handler = Handler(Looper.myLooper() ?: Looper.getMainLooper())
-    @Volatile
-    private var isUpdatingPlaybackState = false
 
     private fun startPositionUpdates() {
         positionUpdateJob?.cancel()
-        positionUpdateJob = backgroundScope.launch {
+        positionUpdateJob = serviceScope.launch {
             while (isActive) {
                 updatePlaybackState()
                 delay(1000) // 1 second interval
@@ -138,61 +123,34 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         positionUpdateJob?.cancel()
     }
 
-    private suspend fun updatePlaybackState() {
+    // Sample and send on main in one turn. A handler post could deliver the
+    // old position after Stop, registration or even a same-timer restart.
+    private fun updatePlaybackState() {
+        if (notificationOwner == null || !launch.canUseQueue(startPending)) return
         if (!::primaryPlayer.isInitialized) return
-        
-        // Skip if previous update is still in progress to prevent accumulation
-        if (isUpdatingPlaybackState) {
-            return
-        }
-
         try {
-            isUpdatingPlaybackState = true
-            
-            // ExoPlayer methods should be called on main thread for thread safety
-            val state = withContext(Dispatchers.Main) {
-                if (!::primaryPlayer.isInitialized) return@withContext null
-                
-                sampleListeningFromPlayer()
-                // The countdown and the silence are part of the session: report it as running.
-                val sessionRunning = primaryPlayer.isPlaying || (::cues.isInitialized && cues.isHoldRunning())
-                // A guided session reads as if the recording were longer by Extend.
-                PlaybackState(
-                    isPlaying = sessionRunning,
-                    position = sessionPositionMs(),
-                    volume = primaryPlayer.volume.toLong(),
-                    speed = Speed(primaryPlayer.playbackParameters.speed.toDouble()),
-                    isBuffering = primaryPlayer.playbackState == Player.STATE_BUFFERING,
-                    duration = sessionDurationMs(),
-                    isSeeking = primaryPlayer.playbackState == Player.STATE_BUFFERING,
-                    isCompleted = false, // Completion is emitted by the native listener.
-                    track = trackFromCurrentMediaItem()
-                )
-            } ?: return
-
-            // Apply background sound volume on main thread (touches ExoPlayer)
-            withContext(Dispatchers.Main) {
-                applyBackgroundSoundVolume(state.duration, state.position)
-                recordThresholdCompletionIfEarned()
-            }
-
-            // Pigeon channel communication - already async/non-blocking
-            // Post to main thread handler to ensure thread safety for callback
-            val api = meditoAudioApi
-            if (api != null) {
-                handler.post {
-                    api.updatePlaybackState(state) {
-                        if (state.isCompleted && !isCompletionHandled) {
-                            isCompletionHandled = true
-                            handleTrackCompletion(state)
-                        }
-                    }
-                }
-            }
+            sampleListeningFromPlayer()
+            // The countdown and the silence are part of the session: report it as running.
+            val sessionRunning = primaryPlayer.isPlaying || (::cues.isInitialized && cues.isHoldRunning())
+            // A guided session reads as if the recording were longer by Extend.
+            val state = PlaybackState(
+                isPlaying = sessionRunning,
+                position = sessionPositionMs(),
+                volume = primaryPlayer.volume.toLong(),
+                speed = Speed(primaryPlayer.playbackParameters.speed.toDouble()),
+                isBuffering = primaryPlayer.playbackState == Player.STATE_BUFFERING,
+                duration = sessionDurationMs(),
+                isSeeking = primaryPlayer.playbackState == Player.STATE_BUFFERING,
+                isCompleted = false, // Completion is emitted by the native listener.
+                track = trackFromCurrentMediaItem()
+            )
+            applyBackgroundSoundVolume(state.duration, state.position)
+            // Keep the buffering update, but a catalog estimate can be
+            // shorter than the recording whose listening ranges we loaded.
+            if (launch.canCredit(startPending, primaryPlayer.duration)) recordThresholdCompletionIfEarned()
+            meditoAudioApi?.updatePlaybackState(state) { /* no reply needed */ }
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error updating playback state: ${e.message}")
-        } finally {
-            isUpdatingPlaybackState = false
         }
     }
 
@@ -235,27 +193,6 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         )
 
         api.updatePlaybackState(state) { /* fire-and-forget */ }
-    }
-
-    private fun handleTrackCompletion(state: PlaybackState) {
-        val completionData = createCompletionData(state)
-        saveAndSendCompletionData(completionData)
-    }
-
-    private fun createCompletionData(state: PlaybackState): CompletionData {
-        // The state reads as the extended session; the completion's length is
-        // the recording's own, with Extend in the real time beside it.
-        val recording = if (extendsTimeline() && ::primaryPlayer.isInitialized) {
-            primaryPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: state.duration
-        } else state.duration
-        return CompletionData(
-            trackId = state.track.id,
-            duration = recording,
-            fileId = state.track.fileId,
-            guideId = state.track.artist,
-            timestamp = System.currentTimeMillis(),
-            realDuration = realDurationOf(recording),
-        )
     }
 
     // The real time this pass took, beside the recording's length: the
@@ -435,6 +372,9 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     // The session reached its true end: the voice, plus the extension if there
     // was one. The end bell is already ringing; the service lives until it is done.
     private fun finalizeSession(extensionFinished: Boolean, tailMs: Long) {
+        // The terminal state clears the bookmark even if the interlude
+        // keeps this queue alive until a later Stop.
+        launch.stopPlayback()
         stopPositionUpdates()
         // The last step was the tail's silence when there was one, not the voice.
         listening.sample(currentDurationMs(), true, playbackSpeed(), voice = !(extensionFinished && extendsTimeline()))
@@ -505,8 +445,9 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     private fun finishPlayback() {
+        if (!launch.canUseQueue(startPending)) return
         stopPositionUpdates()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        clearNotification()
         stopSelf()
     }
 
@@ -588,10 +529,20 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             .setDataSourceFactory(DefaultDataSource.Factory(this, httpDataSourceFactory))
     }
 
-    private fun createMediaSession(): MediaSession {
+    // Closing the session disconnects the old controllers and drops their
+    // queued callbacks. The underlying ExoPlayer still belongs to the service.
+    private fun retireMediaSession() {
+        val previous = primaryMediaSession ?: return
+        primaryMediaSession = null
+        sessionPlayer = null
+        previous.release()
+    }
+
+    private fun createMediaSession(owner: String): MediaSession {
         // The lock screen, notification and headset see the session as Dart
         // does: as if the recording were longer by Extend, playing through its silence.
         val player = SessionPlayer(primaryPlayer, object : SessionPlayer.Session {
+            override fun canControl(): Boolean = launch.acceptsAction(startPending, notificationOwner, owner)
             override fun extends(): Boolean = extendsTimeline()
             override fun positionMs(): Long = cues.positionMs()
             override fun durationMs(): Long = cues.durationMs()
@@ -602,10 +553,10 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             override fun seekTo(positionMs: Long) = seekSession(positionMs)
             override fun seekBy(deltaMs: Long) = this@AudioPlayerService.seekBy(deltaMs)
         })
-        sessionPlayer = player
         return MediaSession.Builder(this, player)
-            .setId("MeditoAudioSession_${System.currentTimeMillis()}")
+            .setId(owner)
             .build()
+            .also { sessionPlayer = player }
     }
 
     override fun onCreate() {
@@ -691,6 +642,16 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                     updateNotification()
                 }
 
+                override fun startSilence() {
+                    launch.playbackStarted(startPending, silence = true)
+                    // The countdown can pause an already prepared ambient
+                    // track. A silent Resume never starts the voice to wake it.
+                    if (backgroundSoundUri != null && !backgroundMusicPlayer.playWhenReady &&
+                        backgroundMusicPlayer.playbackState != Player.STATE_IDLE
+                    ) backgroundMusicPlayer.play()
+                    updateNotification()
+                }
+
                 override fun onSessionEnded(extensionFinished: Boolean, tailMs: Long) {
                     isCompletionHandled = true
                     finalizeSession(extensionFinished, tailMs)
@@ -723,23 +684,10 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 Log.w(TAG, "No unplug receiver: ${e.message}")
             }
 
-            primaryMediaSession = createMediaSession()
-            Log.d(TAG, "🔊 Media session created successfully")
-            
-            // Mark service as fully initialized
             isServiceFullyInitialized = true
-            
-            // Notify any waiting callbacks that service is ready
-            readinessCallback?.invoke(true)
-            readinessCallback = null
-            
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error initializing players: ${e.message}")
             e.printStackTrace()
-            
-            // Notify any waiting callbacks of failure
-            readinessCallback?.invoke(false)
-            readinessCallback = null
         }
         println("🔊 [AudioPlayerService] onCreate finished")
     }
@@ -767,6 +715,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             abandonAudioFocus()
         }
 
+        isServiceFullyInitialized = false
         if (instance === this) instance = null
         if (noisyReceiverRegistered) {
             try { unregisterReceiver(noisyReceiver) } catch (_: Exception) {}
@@ -782,6 +731,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             try {
                 Log.d(TAG, "🔊 Removing callbacks and stopping players")
                 
+                retireMediaSession()
                 if (::sessionBells.isInitialized) sessionBells.release()
                 if (::cues.isInitialized) cues.release()
                 if (::primaryPlayer.isInitialized) {
@@ -793,12 +743,6 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 if (::backgroundMusicPlayer.isInitialized) {
                     backgroundMusicPlayer.stop()
                     backgroundMusicPlayer.release()
-                }
-
-                primaryMediaSession?.run {
-                    player.release()
-                    release()
-                    primaryMediaSession = null
                 }
 
                 Log.d(TAG, "🔊 Service cleanup completed")
@@ -849,7 +793,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         if (playbackState == Player.STATE_ENDED) {
             // Drive completion + notification teardown natively and immediately.
             // This fires regardless of whether the Flutter engine is alive, unlike
-            // the Dart-reply-gated poll path in updatePlaybackState(). Skipping the
+            // the position updates sent to the UI. Skipping the
             // updateNotification() below avoids re-posting the stuck "ended" card.
             if (!isCompletionHandled) {
                 isCompletionHandled = true
@@ -864,6 +808,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         }
 
         if (playbackState == Player.STATE_READY) {
+            launch.playerReady(startPending)
             isCompletionHandled = false
             startPositionUpdates()
         }
@@ -910,8 +855,10 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         if (!::primaryPlayer.isInitialized) return
         // The voice stopping for a hold does not stop the session. What was
         // walked through up to here was the voice, at its speed.
-        if (isPlaying) listening.rebase(sessionPositionMs())
-        else noteSessionRunningChanged(voice = true)
+        if (isPlaying) {
+            listening.rebase(sessionPositionMs())
+            if (notificationOwner != null) launch.playbackStarted(startPending)
+        } else noteSessionRunningChanged(voice = true)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -941,37 +888,22 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         return super.stopService(name)
     }
 
+    private val launch = PlaybackLaunch()
+    private var notificationOwner: String? = null
+
     private fun clearNotification() {
+        launch.stopPlayback()
+        notificationOwner = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         publishNotification(null)
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
-        return primaryMediaSession
-    }
+    // This service already owns foreground promotion, its MediaStyle
+    // notification and teardown. Media3's default disconnect callback
+    // could otherwise stop the foreground service during the next start.
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) = Unit
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Log.d(TAG, "🔊 Service onStartCommand called with action: ${intent?.action}")
-        
-        // Handle media button actions from notification
-        when (intent?.action) {
-            ACTION_PLAY_PAUSE -> {
-                Log.d(TAG, "🔊 Handling play/pause action from notification")
-                playPauseAudio()
-                return START_STICKY
-            }
-            ACTION_SKIP_FORWARD -> {
-                Log.d(TAG, "🔊 Handling skip forward action from notification")
-                skip10SecondsForward()
-                return START_STICKY
-            }
-            ACTION_SKIP_BACKWARD -> {
-                Log.d(TAG, "🔊 Handling skip backward action from notification")
-                skip10SecondsBackward()
-                return START_STICKY
-            }
-        }
-        
+    private fun promote(startId: Int): Boolean {
         // Create and show notification immediately
         try {
             val notification = createInitialNotification()
@@ -992,11 +924,80 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             Log.w(TAG, "⚠️ Cannot start foreground service from background, stopping service")
             // Stop the service since we can't run as foreground
             stopSelf()
-            return START_NOT_STICKY
+            return false
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error starting foreground service: ${e.message}")
             e.printStackTrace()
-            // Try to continue anyway if it's not a critical error
+            stopSelfResult(startId)
+            return false
+        }
+        return true
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        return primaryMediaSession?.takeIf { launch.acceptsAction(startPending, notificationOwner, it.id) }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Log.d(TAG, "🔊 Service onStartCommand called with action: ${intent?.action}")
+
+        launch.delivered(startId)
+        val requested = intent?.hasExtra(START_TOKEN) == true
+        // Media3 can use getForegroundService for Play. Even a stale tap
+        // that wakes a stopped service must promote before stopping it.
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON &&
+            notificationOwner == null && launch.canUseQueue(startPending)
+        ) {
+            if (promote(startId) && stopSelfResult(startId)) clearNotification()
+            return START_NOT_STICKY
+        }
+        if (launch.retireAction(requested)) {
+            if (!startPending && stopSelfResult(startId)) clearNotification()
+            return START_NOT_STICKY
+        }
+        // Media3 1.2.1 routes an unrecognized session URI to onGetSession.
+        // A released session's button must never fall back to its successor.
+        // Hardware key events without a URI belong to the current session.
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
+            val owner = notificationOwner
+            val uri = intent.data
+            val target = if (uri == null) owner else uri.pathSegments.firstOrNull()
+            if (launch.acceptsAction(startPending, owner, target)) {
+                return super.onStartCommand(intent, flags, startId)
+            }
+            return START_STICKY
+        }
+        val action = intent?.action
+        if (action == ACTION_PLAY_PAUSE || action == ACTION_SKIP_FORWARD ||
+            action == ACTION_SKIP_BACKWARD
+        ) {
+            if (isServiceFullyInitialized &&
+                launch.acceptsAction(startPending, notificationOwner, intent.dataString)
+            ) {
+                when (action) {
+                    ACTION_PLAY_PAUSE -> playPauseAudio()
+                    ACTION_SKIP_FORWARD -> skip10SecondsForward()
+                    ACTION_SKIP_BACKWARD -> skip10SecondsBackward()
+                }
+            } else if (notificationOwner == null && launch.canUseQueue(startPending)) {
+                // A stale button alone can recreate a stopped service.
+                if (stopSelfResult(startId)) clearNotification()
+                return START_NOT_STICKY
+            }
+            return START_STICKY
+        }
+
+        if (!promote(startId)) return START_NOT_STICKY
+
+        // A foreground launch must promote even when Back beat delivery or
+        // onCreate failed. Stopping before promotion can crash the process.
+        // A sticky restart has no request to prepare or watch.
+        val stale = intent == null || (requested && intent.getLongExtra(START_TOKEN, 0L) != startToken)
+        if (requested && !stale) startPending = false
+        if (!isServiceFullyInitialized || stale) {
+            // Leave the foreground request in place for a newer queued start.
+            if (!startPending && stopSelfResult(startId)) clearNotification()
+            return START_NOT_STICKY
         }
 
         // Call super after starting foreground
@@ -1009,34 +1010,32 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             return START_NOT_STICKY
         }
 
-        // Move initialization off main thread
-        CoroutineScope(Dispatchers.Default).launch {
-            try {
-                FlutterEngineCache.getInstance().get(MainActivity.ENGINE_ID)?.let { engine ->
-                    Log.d(TAG, "🔊 Found Flutter engine in cache")
-                    flutterEngine = engine // Save engine reference
-                    withContext(Dispatchers.Main) {
-                        MeditoAudioServiceApi.setUp(
-                            engine.dartExecutor.binaryMessenger,
-                            this@AudioPlayerService
-                        )
-                        meditoAudioApi =
-                            MeditoAudioServiceCallbackApi(engine.dartExecutor.binaryMessenger)
-                        Log.d(TAG, "🔊 Set up API communication with Flutter")
+        // Service lifecycle and Pigeon both run on main. Register before
+        // returning so Back cannot land between promotion and channel setup.
+        try {
+            val engine = checkNotNull(FlutterEngineCache.getInstance().get(MainActivity.ENGINE_ID))
+            MeditoAudioServiceApi.setUp(engine.dartExecutor.binaryMessenger, this)
+            meditoAudioApi = MeditoAudioServiceCallbackApi(engine.dartExecutor.binaryMessenger)
+            flutterEngine = engine
+            if (requested) {
+                handler.removeCallbacks(pendingFinish)
+                stopPositionUpdates()
+                notificationOwner = null
+                retireMediaSession()
+                val owner = launch.register()
+                // Dart may die while configuring. Bound this hold even if no
+                // abort arrives. Never expire a replacement or a countdown.
+                handler.postDelayed({
+                    if (instance === this && launch.shouldExpire(owner, startPending)) {
+                        abortStart()
                     }
-                } ?: run {
-                    Log.e(TAG, "❌ Flutter engine not found in cache!")
-                }
-
-                // Start position updates
-                withContext(Dispatchers.Main) {
-                    Log.d(TAG, "🔊 Starting position updates")
-                    startPositionUpdates()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "❌ Error setting up service: ${e.message}")
-                e.printStackTrace()
+                }, (startDeadlineMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not register audio channels", e)
+            clearNotification()
+            stopSelfResult(startId)
+            return START_NOT_STICKY
         }
 
         return START_STICKY
@@ -1110,16 +1109,9 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         }
     }
 
-    private fun ensureMediaSession() {
-        if (primaryMediaSession != null) return
-
-        Log.w(TAG, "⚠️ MediaSession is null, recreating it")
-        primaryMediaSession = createMediaSession()
-    }
-
     override fun playAudio(audioData: AudioData): Boolean {
         Log.d(TAG, "🔊 playAudio called, trackId: ${audioData.track.id}")
-        if (!isServiceFullyInitialized || !::primaryPlayer.isInitialized || !::backgroundMusicPlayer.isInitialized) {
+        if (!isReady() || !launch.canAccept(SystemClock.elapsedRealtime(), startDeadlineMs)) {
             Log.e(TAG, "❌ Players not initialized or service not ready")
             return false
         }
@@ -1142,6 +1134,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             // Stop any existing playback
             Log.d(TAG, "🔊 Stopping any existing primary playback")
             resetPrimaryQueue()
+            notificationOwner = "meditejo-playback:${java.util.UUID.randomUUID()}"
 
             // Apply current repeat mode
             configurePrimaryPlaylist(buildPrimaryMediaItem(audioData), currentRepeatMode)
@@ -1162,27 +1155,41 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 Log.w(TAG, "⚠️ Audio focus not granted initially, but continuing with playback attempt")
             }
 
-            // Ensure MediaSession is ready (important for Android 16+)
-            ensureMediaSession()
-            
             // Prepare the player
             primaryPlayer.prepare()
             
+            // Preparing the new queue can itself run past the deadline.
+            if (!launch.canAccept(SystemClock.elapsedRealtime(), startDeadlineMs)) {
+                abortStart()
+                return false
+            }
+
             // Helper function to start playback once ready
             val startPlayback = {
+                // Building MediaSession immediately exposes Stop and default
+                // seeks to framework controllers, even before onGetSession.
+                // Publish only at first READY, after any Resume seek.
+                primaryMediaSession = try {
+                    createMediaSession(checkNotNull(notificationOwner))
+                } catch (e: RuntimeException) {
+                    // Keep the app and plain notification controls usable.
+                    Log.w(TAG, "Could not attach media controls: ${e.javaClass.simpleName}")
+                    null
+                }
                 // Ensure we still have audio focus or request it again
                 if (!hasAudioFocus) {
                     requestAudioFocus()
                 }
                 
-                // Start playback, unless a countdown comes first
-                if (!cues.beginCountdown()) primaryPlayer.play()
+                if (cues.beginCountdownOrSilence()) {
+                    // No player event announces the running countdown or tail.
+                    sessionPlayer?.invalidate()
+                } else {
+                    primaryPlayer.play()
+                }
                 
                 // Update notification
                 updateNotification()
-                
-                // Start position updates
-                startPositionUpdates()
                 
                 // Restart background sound if it was playing before
                 if (wasBackgroundPlaying && backgroundSoundUri != null && !backgroundMusicPlayer.isPlaying) {
@@ -1191,34 +1198,9 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 }
             }
             
-            // Check if player is already ready
-            if (primaryPlayer.playbackState == Player.STATE_READY) {
-                Log.d(TAG, "🔊 Player already ready, starting playback immediately")
-                startPlayback()
-            } else {
-                // Wait for player to be ready before playing (important for Android 16+)
-                // Use a listener to start playback once ready
-                val playbackListener = object : Player.Listener {
-                    private var isHandled = false
-                    
-                    override fun onPlaybackStateChanged(state: Int) {
-                        if (state == Player.STATE_READY && !isHandled) {
-                            isHandled = true
-                            Log.d(TAG, "🔊 Player is ready, starting playback")
-                            primaryPlayer.removeListener(this)
-                            startPlayback()
-                        } else if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
-                            if (!isHandled) {
-                                isHandled = true
-                                primaryPlayer.removeListener(this)
-                            }
-                        }
-                    }
-                }
-                
-                primaryPlayer.addListener(playbackListener)
-            }
-
+            launch.beginPlayback(startPlayback)
+            if (primaryPlayer.playbackState == Player.STATE_READY) launch.playerReady(startPending)
+            startPositionUpdates()
             Log.d(TAG, "🔊 Started primary audio playback preparation")
 
             return true
@@ -1229,34 +1211,47 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         }
     }
 
-    private fun updateNotification() {
-        if (!::primaryPlayer.isInitialized) return
+    private var artworkOwner: String? = null
+    private var artwork: Bitmap? = null
 
+    private fun updateNotification() {
+        val owner = notificationOwner ?: return
+        if (!launch.canControl(startPending)) return
         val mediaItem = primaryPlayer.currentMediaItem ?: return
         val title = mediaItem.mediaMetadata?.title?.toString() ?: "Meditejo"
         val artist = mediaItem.mediaMetadata?.artist?.toString() ?: "Meditejo"
 
+        // Controls must work for a download even when the cover host stalls.
+        // Publish once without waiting and fetch at most once per playback.
+        val first = artworkOwner != owner
+        if (first) {
+            artworkOwner = owner
+            artwork = null
+        }
+        try {
+            showNotification(createNotificationBuilder(owner, title, artist, artwork).build())
+        } catch (e: RuntimeException) {
+            // The text card is already usable if Android rejects its cover.
+            artwork = null
+            Log.w(TAG, "Could not update playback notification: ${e.javaClass.simpleName}")
+            return
+        }
+        if (!first) return
+        val uri = mediaItem.mediaMetadata?.artworkUri ?: return
         serviceScope.launch {
-            try {
-                val artworkBitmap = mediaItem.mediaMetadata?.artworkUri?.let { uri ->
-                    try {
-                        withContext(Dispatchers.IO) {
-                            val inputStream = java.net.URL(uri.toString()).openStream()
-                            BitmapFactory.decodeStream(inputStream)
-                        }
-                    } catch (e: Exception) {
-                        null
-                    }
+            val cover = try {
+                withContext(Dispatchers.IO) {
+                    java.net.URL(uri.toString()).openConnection().apply {
+                        connectTimeout = 5_000
+                        readTimeout = 5_000
+                    }.getInputStream().use { BitmapFactory.decodeStream(it) }
                 }
-
-                withContext(Dispatchers.Main) {
-                    showNotification(createNotificationBuilder(title, artist, artworkBitmap).build())
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-                withContext(Dispatchers.Main) {
-                    showNotification(createNotificationBuilder(title, artist, null).build())
-                }
+            } catch (_: Exception) {
+                null
+            }
+            if (cover != null && notificationOwner == owner) {
+                artwork = cover
+                updateNotification()
             }
         }
     }
@@ -1275,6 +1270,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     private fun createNotificationBuilder(
+        owner: String,
         title: String,
         artist: String,
         artworkBitmap: Bitmap?
@@ -1307,7 +1303,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             NotificationCompat.Action(
                 R.drawable.ic_skip_backward,
                 "Skip Backward",
-                createMediaButtonPendingIntent(KeyEvent.KEYCODE_MEDIA_PREVIOUS, pendingIntentFlags)
+                createMediaButtonPendingIntent(KeyEvent.KEYCODE_MEDIA_PREVIOUS, pendingIntentFlags, owner)
             )
         )
 
@@ -1318,7 +1314,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             NotificationCompat.Action(
                 playPauseIcon,
                 playPauseTitle,
-                createMediaButtonPendingIntent(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, pendingIntentFlags)
+                createMediaButtonPendingIntent(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, pendingIntentFlags, owner)
             )
         )
 
@@ -1327,7 +1323,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
             NotificationCompat.Action(
                 R.drawable.ic_skip_forward,
                 "Skip Forward",
-                createMediaButtonPendingIntent(KeyEvent.KEYCODE_MEDIA_NEXT, pendingIntentFlags)
+                createMediaButtonPendingIntent(KeyEvent.KEYCODE_MEDIA_NEXT, pendingIntentFlags, owner)
             )
         )
 
@@ -1342,7 +1338,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         return builder
     }
 
-    private fun createMediaButtonPendingIntent(keyCode: Int, flags: Int): PendingIntent {
+    private fun createMediaButtonPendingIntent(keyCode: Int, flags: Int, owner: String): PendingIntent {
         val action = when (keyCode) {
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> ACTION_PLAY_PAUSE
             KeyEvent.KEYCODE_MEDIA_PREVIOUS -> ACTION_SKIP_BACKWARD
@@ -1352,6 +1348,9 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
         val intent = Intent(this, AudioPlayerService::class.java).apply {
             this.action = action
+            // Extras do not distinguish PendingIntents. Give each playback
+            // its own identity so UPDATE_CURRENT cannot retarget an old tap.
+            data = Uri.parse(owner)
         }
         return PendingIntent.getService(this, keyCode, intent, flags)
     }
@@ -1456,7 +1455,23 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         }
     }
 
-    override fun seekToPosition(position: Long) = seekSession(position)
+    override fun seekToPosition(position: Long) {
+        if (notificationOwner == null || !launch.registered) return
+        if (launch.canControl(startPending)) return seekSession(position)
+        if (!launch.canResume(position, startPending)) return
+        // No transport or samples until we can place the bookmark. An
+        // unavailable stream must leave the saved position for Retry.
+        check(resumeReady()) {
+            "Recording is not ready for Resume"
+        }
+        seekSession(position)
+        if (!launch.canAccept(SystemClock.elapsedRealtime(), startDeadlineMs)) {
+            abortStart()
+            error("Resume exceeded the startup deadline")
+        }
+        launch.resumeApplied()
+        if (primaryPlayer.playbackState == Player.STATE_READY) launch.playerReady(startPending)
+    }
 
     /**
      * Seeks the session: on the extended timeline for a guided session (into
@@ -1467,11 +1482,8 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         if (extendsTimeline()) {
             // What was walked through up to here counts before the jump.
             listening.sample(sessionPositionMs(), sessionRunning(), playbackSpeed(), !sessionInSilence())
-            if (cues.seekTo(position)) {
+            if (cues.seekTo(position, beforeReady = !launch.canControl(startPending))) {
                 listening.rebase(sessionPositionMs())
-                // A seek into the tail before the voice was ever ready ends it
-                // without passing READY, which is what starts these.
-                startPositionUpdates()
                 updateNotification()
                 // A seek within a hold or the tail moves no player event.
                 sessionPlayer?.invalidate()
@@ -1497,7 +1509,7 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     private fun seekBy(deltaMs: Long) {
-        if (!::primaryPlayer.isInitialized) return
+        if (!::primaryPlayer.isInitialized || !launch.canControl(startPending)) return
 
         val currentPosition = sessionPositionMs()
         val targetPosition = if (deltaMs > 0) {
@@ -1514,7 +1526,10 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     override fun setRepeatMode(mode: RepeatMode) {
         Log.d(TAG, "🔊 Setting repeat mode to: $mode")
         currentRepeatMode = mode
-        
+        // stop() retains both the old item and playWhenReady. A replacement
+        // consumes the mode in playAudio, never by preparing that old queue.
+        if (notificationOwner == null || !launch.canUseQueue(startPending)) return
+
         if (::primaryPlayer.isInitialized) {
             val currentMediaItem = primaryPlayer.currentMediaItem
             if (currentMediaItem == null) {
@@ -1541,20 +1556,39 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         }
     }
 
+    // The cue channel is installed even before the service registers. An
+    // undelivered launch must still promote before retiring in onStartCommand.
+    fun abortStart() {
+        val id = launch.abort() ?: return
+        handler.removeCallbacks(pendingFinish)
+        try {
+            stopAudio()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to stop abandoned playback", e)
+            clearNotification()
+        } finally {
+            stopSelfResult(id)
+        }
+    }
+
     override fun stopAudio() {
+        launch.stopPlayback()
+        notificationOwner = null
         cancelSleepTimer()
         sampleListeningFromPlayer()
         persistListening(force = true)
         sessionBells.disable()
         cues.stop()
         isCompletionHandled = false
-        primaryPlayer.stop()
+        retireMediaSession()
+        resetPrimaryQueue()
         backgroundMusicPlayer.stop()
         clearNotification()
         stopPositionUpdates()
     }
 
     override fun playPauseAudio() {
+        if (notificationOwner == null || !launch.canControl(startPending)) return
         Log.d(TAG, "🔊 playPauseAudio called")
         try {
             // Check if player is initialized and in a valid state
@@ -1600,39 +1634,8 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                 // Request audio focus before playing
                 requestAudioFocus()
 
-                // Only play if player is in a ready state
-                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) {
-                    primaryPlayer.play()
-                    
-                    // If background sound was previously playing, resume it
-                    if (backgroundSoundUri != null) {
-                        Log.d(TAG, "🔊 Resuming background sound if available")
-                        playBackgroundSound()
-                    }
-
-                    Log.d(TAG, "🔊 Primary player playback started")
-                } else {
-                    Log.w(TAG, "⚠️ Player not ready (state: $playbackState), waiting for STATE_READY")
-                    // Add listener to play when ready
-                    val playListener = object : Player.Listener {
-                        private var isHandled = false
-                        
-                        override fun onPlaybackStateChanged(state: Int) {
-                            if (state == Player.STATE_READY && !isHandled) {
-                                isHandled = true
-                                primaryPlayer.removeListener(this)
-                                primaryPlayer.play()
-                                
-                                if (backgroundSoundUri != null) {
-                                    playBackgroundSound()
-                                }
-                                
-                                Log.d(TAG, "🔊 Primary player playback started after becoming ready")
-                            }
-                        }
-                    }
-                    primaryPlayer.addListener(playListener)
-                }
+                primaryPlayer.play()
+                if (backgroundSoundUri != null) playBackgroundSound()
             }
         } catch (e: Exception) {
             Log.e(TAG, "❌ Error in playPauseAudio: ${e.message}")
@@ -1766,29 +1769,11 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         }
     }
 
-    // Check if service is fully initialized and components are ready
-    fun isReady(): Boolean {
-        return isServiceFullyInitialized && ::primaryPlayer.isInitialized && ::backgroundMusicPlayer.isInitialized
-    }
-    
-    // Allow setting a callback to be notified when service is ready
-    fun checkReadiness(callback: (Boolean) -> Unit) {
-        if (isServiceFullyInitialized) {
-            callback(true)
-        } else {
-            readinessCallback = callback
-        }
-    }
-
-    override fun onBind(intent: Intent?): IBinder? {
-        println("🔊 [AudioPlayerService] onBind called with intent action: ${intent?.action}")
-        if (intent?.action == ACTION_BIND_SERVICE) {
-            println("🔊 [AudioPlayerService] Returning binder")
-            return binder
-        }
-        println("🔊 [AudioPlayerService] Calling super.onBind")
-        return super.onBind(intent)
-    }
+    // Player creation in onCreate precedes channel registration in
+    // onStartCommand. Only report ready for the current Flutter engine.
+    fun isReady(): Boolean =
+        !startPending && launch.registered && isServiceFullyInitialized && meditoAudioApi != null &&
+            flutterEngine === FlutterEngineCache.getInstance().get(MainActivity.ENGINE_ID)
 
     // ---- Cue system (meditejo/cues channel) ----------------------------------
 
@@ -1798,7 +1783,12 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
         // not cut the autoplay interlude or its hold short.
         if (args["update"] == true && cues.phase == CueEngine.Phase.ENDED) return
         sessionBells.disable()
-        cues.configure(CueConfig.fromMap(args))
+        if (args["update"] != true) {
+            launch.expectResume((args["startPositionMs"] as? Number)?.toLong() ?: 0L)
+        }
+        // Initial configuration precedes replacing the old Media3 queue.
+        // Use this request's mode when mapping Resume across silent holds.
+        cues.configure(CueConfig.fromMap(args), repeats = currentRepeatMode != RepeatMode.NONE)
     }
 
     fun holdInterlude(seconds: Int, ready: () -> Unit) {
@@ -1820,12 +1810,36 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
 
     fun skipCountdown() { if (::cues.isInitialized) cues.skipCountdown() }
 
-    fun stopCues() {
-        if (::cues.isInitialized) cues.stop()
+    // One main-thread turn. Stopping cues first would discard the extended
+    // timeline. Returning the sample avoids sending a late player-state
+    // callback to a replacement, even one playing the same file.
+    fun stopWithPosition(): Map<String, Any>? = try {
+        if (notificationOwner != null && launch.canSavePosition(startPending) && !cues.isTimer) {
+            val track = trackFromCurrentMediaItem()
+            mapOf(
+                "trackId" to track.id,
+                "fileId" to track.fileId,
+                "positionMs" to sessionPositionMs(),
+                "durationMs" to sessionDurationMs(),
+            )
+        } else null
+    } finally {
+        stopAudio()
     }
 
+    private fun resumeReady(): Boolean =
+        ::primaryPlayer.isInitialized && launch.resumeReady(
+            primaryPlayer.playbackState == Player.STATE_READY,
+            primaryPlayer.duration,
+            primaryPlayer.isCurrentMediaItemSeekable,
+        )
+
     fun cueState(): Map<String, Any?> = if (::cues.isInitialized) {
-        cues.state() + mapOf("heardMs" to listening.heardMs(), "completionSent" to completionSent)
+        cues.state() + mapOf(
+            "heardMs" to listening.heardMs(),
+            "completionSent" to completionSent,
+            "resumeReady" to resumeReady(),
+        )
     } else emptyMap()
 
     /** Android samples the player itself; the call reports whether 90% has been heard. */
@@ -1894,17 +1908,34 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
     }
 
     companion object {
+        // Main-thread only. A stop can precede creation of the service.
+        private const val START_TOKEN = "meditejo.startToken"
+        private var startToken = 0L
+        private var startPending = false
+        private var startDeadlineMs = 0L
+
+        fun markStart(intent: Intent) {
+            startPending = true
+            // Mirrors AndroidPlaybackStart.budget from the service request.
+            startDeadlineMs = SystemClock.elapsedRealtime() + 10_000L
+            intent.putExtra(START_TOKEN, ++startToken)
+        }
+
+        fun cancelPendingStart() {
+            startPending = false
+            startToken++
+        }
+
         private const val SLEEP_FADE_MS = 10_000L
         private const val SLEEP_STEP_MS = 200L
 
-        /** The live service, for the cue channel. Main thread only. */
+        /** The live service, for the cue and readiness channels. Main thread only. */
         @Volatile var instance: AudioPlayerService? = null
             private set
 
         const val CHANNEL_ID = "medito_reminder_channel"
         const val NOTIFICATION_ID = 101011
         private const val TAG = "MeditoAudioService"
-        const val ACTION_BIND_SERVICE = "io.github.beejsbj.meditejo.BIND_SERVICE"
         const val ACTION_PLAY_PAUSE = "io.github.beejsbj.meditejo.ACTION_PLAY_PAUSE"
         const val ACTION_SKIP_FORWARD = "io.github.beejsbj.meditejo.ACTION_SKIP_FORWARD"
         const val ACTION_SKIP_BACKWARD = "io.github.beejsbj.meditejo.ACTION_SKIP_BACKWARD"
