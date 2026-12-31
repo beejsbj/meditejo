@@ -281,6 +281,33 @@ void main() {
     expect(await db.positionOf(saved), position);
   });
 
+  for (final viaOldName in [false, true]) {
+    test('remove both completed formats via old name = $viaOldName', () async {
+      body = item('café', 'Seated', rotated);
+      await add(await service.resolve(url), 'café');
+      final mp3 = audioFileName(saved, saved, rotated);
+      final m4a = audioFileName(saved, saved, switched);
+      final old = File('${dir.path}/$mp3');
+      final current = File('${dir.path}/$m4a');
+      final partial = await old.rename('${old.path}.part');
+      body = item('café', 'Updated', switched);
+      expect((await refresh.refreshAll(force: true)).failed, 0);
+      expect(await previousEpisodeDownload(db, dir, m4a), isNull);
+      await current.writeAsBytes([1, 2, 3]);
+      await partial.rename(old.path);
+      expect(await previousEpisodeDownload(db, dir, m4a), old.path);
+      await deleteEpisodeDownloads(db, dir, viaOldName ? mp3 : m4a);
+      expect(await db.metaValue(LibraryDatabase.downloadKey(saved)), isNull);
+      await stop();
+      start();
+      expect(await old.exists(), isFalse);
+      expect(await current.exists(), isFalse);
+      expect(await previousEpisodeDownload(db, dir, m4a), isNull);
+      expect((await db.trackById(saved))?.audioUrl, switched);
+      expect(await db.positionOf(saved), position);
+    });
+  }
+
   test('the local filename follows only the confirmed file', () async {
     body = item('café', 'Seated', rotated);
     await add(await service.resolve(url), 'café');
@@ -295,6 +322,10 @@ void main() {
     for (final invalid in ['../$mp3', '$saved-$saved.else/../$mp3', other]) {
       await db.setMeta(key, invalid);
       expect(await previousEpisodeDownload(db, dir, m4a), isNull);
+      await deleteEpisodeDownloads(db, dir, m4a);
+      expect(await db.metaValue(key), isNull);
+      expect(await File('${dir.path}/$other').readAsBytes(), [9, 8]);
+      expect(await File('${dir.path}/$mp3').readAsString(), 'audio');
     }
     await File('${dir.path}/$mp3').delete();
     await File('${dir.path}/$m4a').writeAsBytes([1, 2, 3]);

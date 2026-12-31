@@ -6,7 +6,8 @@ import 'package:medito/providers/library/library_providers.dart'
     show libraryDatabaseProvider;
 import 'package:medito/services/download_service.dart';
 import 'package:medito/services/library/feed_identity.dart'
-    show episodeFileId, previousEpisodeDownload;
+    show deleteEpisodeDownloads, episodeFileId, previousEpisodeDownload;
+import 'package:medito/services/library/lib_ids.dart' show isLibTrackId;
 import 'package:path_provider/path_provider.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -60,6 +61,12 @@ class DownloaderRepositoryImpl extends DownloaderRepository {
 
   @override
   Future<void> deleteDownloadedFile(String fileName) async {
+    if (kIsWeb || fileName.contains('/') || fileName.contains(r'\')) return;
+    if (isLibTrackId(fileName)) {
+      final db = ref.read(libraryDatabaseProvider);
+      final directory = await getApplicationDocumentsDirectory();
+      return deleteEpisodeDownloads(db, directory, fileName);
+    }
     final path = await getDownloadedFile(fileName);
     if (path != null) await File(path).delete();
   }

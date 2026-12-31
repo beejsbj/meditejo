@@ -6,6 +6,7 @@ import 'package:medito/providers/library/library_providers.dart';
 import 'package:medito/models/models.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/repositories/repositories.dart';
+import 'package:medito/services/library/feed_identity.dart' show episodeFileId;
 import 'package:medito/utils/utils.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -39,6 +40,10 @@ final audioDownloaderProvider =
     });
 
 class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
+  // A confirmed episode can have transfers under two different suffixes.
+  // Keep transfers per filename, but serialize removal across both.
+  String _removalKey(String name) => episodeFileId(name) ?? name;
+
   final _versions = <String, int>{};
   final _inFlight = <String, Future<void>>{};
   final _removing = <String, Future<void>>{};
@@ -55,7 +60,8 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
       request.fileId,
       request.remoteUrl,
     );
-    final removal = _removing[fileName];
+    final key = _removalKey(fileName);
+    final removal = _removing[key];
     if (removal != null) {
       return removal.then((_) => downloadTrackAudio(request));
     }
@@ -64,7 +70,7 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
 
     // Claim the filename before notifying listeners or resolving a stream.
     final owner = Completer<void>();
-    _versions[fileName] = (_versions[fileName] ?? 0) + 1;
+    _versions[key] = (_versions[key] ?? 0) + 1;
     _inFlight[fileName] = owner.future;
     owner.complete(_download(fileName, request));
     return owner.future;
@@ -174,7 +180,7 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
 
   Future<void> deleteTrackAudio(String fileName, String fileId) =>
       _removing.putIfAbsent(
-        fileName,
+        _removalKey(fileName),
         // A closing Downloads view may commit during dispose. Reserve now,
         // then notify all Downloads views outside that lifecycle callback.
         () =>
@@ -183,7 +189,7 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
               state = state.copyWith(removing: {...state.removing, fileId});
               await _remove(fileName, fileId);
             }).whenComplete(() {
-              _removing.remove(fileName);
+              _removing.remove(_removalKey(fileName));
               if (ref.mounted) {
                 state = state.copyWith(
                   removing: {...state.removing}..remove(fileId),
@@ -193,10 +199,13 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
       );
 
   Future<void> _remove(String fileName, String fileId) async {
-    // A replacement may still own this filename. Remove its final row
-    // only after the owner releases it, even if the transfer failed.
-    final active = _inFlight[fileName];
-    if (active != null) await active.catchError((Object _) {});
+    final key = _removalKey(fileName);
+    // Wait for each final rename and metadata write, even if a transfer fails.
+    await Future.wait([
+      for (final entry in _inFlight.entries)
+        if (_removalKey(entry.key) == key)
+          entry.value.catchError((Object _) {}),
+    ]);
     if (!ref.mounted) return;
     final files = ref.read(downloaderRepositoryProvider);
     await editDownloads(
@@ -207,25 +216,27 @@ class AudioDownloaderProvider extends Notifier<AudioDownloaderState> {
       ),
       afterSave: () => files.deleteDownloadedFile(fileName),
     );
-    _versions[fileName] = (_versions[fileName] ?? 0) + 1;
+    _versions[key] = (_versions[key] ?? 0) + 1;
     if (!ref.mounted) return;
     state = state.copyWith(
       audioDownloadState: {
         ...state.audioDownloadState,
-        fileName: AudioDownloadState.download,
+        for (final name in {...state.audioDownloadState.keys, fileName})
+          if (_removalKey(name) == key) name: AudioDownloadState.download,
       },
     );
   }
 
   Future<String?> getTrackPath(String fileName) async {
     final downloadAudio = ref.read(downloaderRepositoryProvider);
-    final version = _versions[fileName];
+    final key = _removalKey(fileName);
+    final version = _versions[key];
     final transferring = _inFlight.containsKey(fileName);
     final audioPath = await downloadAudio.getDownloadedFile(fileName);
 
     // A probe can outlive an entire transfer. Only reconcile idle lookups
     // that did not overlap a transfer or deletion for this file.
-    if (ref.mounted && !transferring && _versions[fileName] == version) {
+    if (ref.mounted && !transferring && _versions[key] == version) {
       final known = state.audioDownloadState[fileName];
       if ((audioPath != null && known == null) ||
           (audioPath == null && known == AudioDownloadState.downloaded)) {

@@ -6,7 +6,8 @@ import 'package:medito/services/library/feed_parser.dart';
 import 'package:medito/services/library/import_http.dart';
 import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/library/library_database.dart';
-import 'package:medito/utils/utils.dart' show getAudioFileExtension;
+import 'package:medito/utils/utils.dart'
+    show audioFileName, getAudioFileExtension;
 
 /// The preview's display ID and evidence from the response. No candidate
 /// is an instruction to write to a different ID.
@@ -55,6 +56,37 @@ Future<String?> previousEpisodeDownload(
     )..where((m) => m.key.equals(key) & m.value.equals(saved))).go();
   }
   return type == FileSystemEntityType.file ? path : null;
+}
+
+/// Downloads can still list the old format after a confirmed episode changes
+/// its enclosure. Either filename must remove both completed copies.
+Future<void> deleteEpisodeDownloads(
+  LibraryDatabase db,
+  Directory directory,
+  String name,
+) async {
+  final id = episodeFileId(name);
+  if (id == null) return;
+  await db.transaction(() async {
+    final key = LibraryDatabase.downloadKey(id);
+    final saved = await db.metaValue(key);
+    final names = {name, ?saved};
+    if (name == saved) {
+      final current = await db.trackById(id);
+      if (current != null) names.add(audioFileName(id, id, current.audioUrl));
+    }
+    for (final candidate in names) {
+      if (episodeFileId(candidate) != id) continue;
+      final path = '${directory.path}/$candidate';
+      if (await FileSystemEntity.type(path, followLinks: false) ==
+          FileSystemEntityType.file) {
+        await File(path).delete();
+      }
+    }
+    if (saved != null) {
+      await (db.delete(db.libraryMeta)..where((m) => m.key.equals(key))).go();
+    }
+  });
 }
 
 /// A second identity may have its own references even after its track was
