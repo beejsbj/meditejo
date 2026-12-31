@@ -68,7 +68,7 @@ class LibCourseSettings extends ConsumerWidget {
             ),
           ],
         ),
-        if (pending != null && pending.deferred.isNotEmpty)
+        if (pending != null && pending.count > 0)
           if (pending.frozen.isNotEmpty)
             TextButton(
               onPressed: () => openImport(context, ref, reviewCourse: course),

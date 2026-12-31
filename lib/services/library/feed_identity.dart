@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:drift/drift.dart';
 import 'package:medito/services/library/feed_parser.dart';
@@ -13,9 +14,9 @@ typedef EpisodeIdentity = ({
   String id,
   Set<String> candidates,
   bool deferred,
-  bool retryDuplicate,
+  String? duplicateRevision,
   bool persistent,
-  bool unchangedDecoding,
+  bool exactReplacement,
   LibTrackRow? saved,
 });
 
@@ -24,6 +25,33 @@ typedef FeedIdentities = ({Map<String, EpisodeIdentity> ids, int deferred});
 /// Imported download filenames depend on both the ID and the URL suffix.
 bool sameAudioExtension(String oldUrl, String newUrl) =>
     getAudioFileExtension(oldUrl) == getAudioFileExtension(newUrl);
+
+// A confirmed episode can change containers while its downloaded copy stays
+// in place. Only accept a plain filename for this exact track and file ID.
+final _episodeFile = RegExp(r'^(lib-track-[0-9a-f]{16})-\1\.[a-zA-Z0-9_-]+$');
+String? episodeFileId(String name) => _episodeFile.firstMatch(name)?.group(1);
+
+Future<String?> previousEpisodeDownload(
+  LibraryDatabase db,
+  Directory directory,
+  String name,
+) async {
+  final id = episodeFileId(name);
+  if (id == null) return null;
+  final key = LibraryDatabase.downloadKey(id);
+  final saved = await db.metaValue(key);
+  if (saved == null || episodeFileId(saved) != id) return null;
+  final path = '${directory.path}/$saved';
+  final type = await FileSystemEntity.type(path, followLinks: false);
+  if (type == FileSystemEntityType.notFound) {
+    // The file may have been removed outside the app. Keep a newer record
+    // if the download changed while we checked the filesystem.
+    await (db.delete(
+      db.libraryMeta,
+    )..where((m) => m.key.equals(key) & m.value.equals(saved))).go();
+  }
+  return type == FileSystemEntityType.file ? path : null;
+}
 
 /// A second identity may have its own references even after its track was
 /// deleted. Confirming a match must never combine the two histories.
@@ -101,7 +129,12 @@ class EpisodeDeferred implements Exception {
 /// Independent sets of opaque IDs. No set maps a new GUID to an
 /// old row. No raw feed contents, URLs or titles are retained here.
 class PendingEpisodes {
-  PendingEpisodes(this.deferred, this.frozen, this.duplicates);
+  PendingEpisodes(
+    this.deferred,
+    this.frozen,
+    this.duplicates, [
+    this.revision = '',
+  ]);
 
   final Set<String> deferred;
   final Set<String> frozen;
@@ -109,16 +142,30 @@ class PendingEpisodes {
   // A repeated GUID blocks this response (including a later 304). Only
   // evidence of a saved conflict should outlive the response.
   final Set<String> duplicates;
+  final String revision;
   final previousDuplicates = <String>{};
   final _listed = <String>{};
 
   int get count => {...deferred, ...duplicates}.length;
+  String? revisionFor(String id) =>
+      previousDuplicates.contains(id) ? revision : null;
 
-  void beginResponse(String feedUrl, ParsedFeed feed) {
+  Future<void> beginResponse(
+    LibraryDatabase db,
+    String feedUrl,
+    ParsedFeed feed,
+  ) async {
     previousDuplicates.addAll(duplicates);
+    final omitted = {...duplicates};
     duplicates.clear();
     for (final e in feed.episodes) {
+      if (omitted.isNotEmpty) omitted.remove(libEpisodeId(feedUrl, e.guid));
       if (!_listed.add(e.guid)) duplicates.add(libEpisodeId(feedUrl, e.guid));
+    }
+    // A trimmed response says nothing about which talk will return. The
+    // saved row can still acquire a bookmark or download in the meantime.
+    for (final id in omitted) {
+      if (await db.trackById(id) != null) duplicates.add(id);
     }
   }
 
@@ -135,6 +182,7 @@ class PendingEpisodes {
       Set<String>.from(data['deferred'] as List),
       Set<String>.from(data['frozen'] as List),
       Set<String>.from(data['duplicates'] as List? ?? const []),
+      data['revision'] as String? ?? '',
     );
   }
 
@@ -152,6 +200,8 @@ class PendingEpisodes {
         'deferred': deferred.toList(),
         'frozen': frozen.toList(),
         'duplicates': duplicates.toList(),
+        if (duplicates.isNotEmpty)
+          'revision': _listed.isEmpty ? revision : newDuplicateRevision(),
       }),
     );
   }
@@ -205,7 +255,7 @@ class PendingEpisodes {
     EpisodeAliases aliases,
     ParsedEpisode episode,
     Set<String> candidates, {
-    bool unchangedDecoding = false,
+    bool exactReplacement = false,
     Future<bool> Function(String, String)? inUse,
   }) async {
     final guid = episode.guid;
@@ -240,13 +290,22 @@ class PendingEpisodes {
       if (aliases.reserved.contains(prior)) continue;
       final row = await db.trackById(prior);
       if (row != null && row.guid == candidate) {
+        if (candidate == guid) {
+          // A numeric XML reference can be intentional. A legacy row with
+          // a lost byte still has no proof of its original spelling.
+          if (!exactReplacement ||
+              await db.metaValue(LibraryDatabase.decodedEpisodeKey(id)) !=
+                  '1') {
+            deferred.add(id);
+          }
+          continue;
+        }
         if (!hasReplacement(guid) && !hasReplacement(candidate)) {
           if ((await db.trackById(id))?.guid == guid) continue;
           // When only one spelling is stored, co-occurrence alone cannot
           // rule out an old misdecode. Require two unique current GUIDs and
           // evidence that the saved row started with the corrected decoder.
-          if (unchangedDecoding &&
-              !duplicate &&
+          if (!duplicate &&
               _listed.contains(candidate) &&
               !blocks(prior) &&
               await db.metaValue(LibraryDatabase.decodedEpisodeKey(prior)) ==
@@ -365,18 +424,19 @@ Future<FeedIdentities> preservedEpisodeIds(
   final aliases = await episodeAliases(db, feedUrl);
   final previous = _previousFeed(response, body);
   final pending = await PendingEpisodes.read(db, libCourseIdFor(feedUrl));
-  pending.beginResponse(feedUrl, feed);
+  await pending.beginResponse(db, feedUrl, feed);
   final byItem = {
     for (final e in previous?.episodes ?? <ParsedEpisode>[])
       e.sourceIndex: e.guid,
   };
   final candidates = <String, Set<String>>{};
-  final changed = <String>{};
+  // A parsed U+FFFD not present in the decoded XML itself came from an
+  // explicit character reference. A decoder substitution lacks that proof.
+  final noLostBytes = !body.contains('�');
   final saved = <String, LibTrackRow?>{};
   for (final e in feed.episodes) {
     final old = byItem[e.sourceIndex];
     if (old != null && old != e.guid) {
-      changed.add(e.guid);
       (candidates[e.guid] ??= <String>{}).add(old);
     }
   }
@@ -392,7 +452,7 @@ Future<FeedIdentities> preservedEpisodeIds(
       aliases,
       e,
       candidates[e.guid]!,
-      unchangedDecoding: !changed.contains(e.guid),
+      exactReplacement: noLostBytes && hasReplacement(e.guid),
       inUse: inUse,
     );
   }
@@ -407,10 +467,10 @@ Future<FeedIdentities> preservedEpisodeIds(
         id: aliases.byId[id] ?? id,
         candidates: candidates[e.guid]!,
         deferred: pending.blocks(id),
-        retryDuplicate: pending.previousDuplicates.contains(id),
+        duplicateRevision: pending.revisionFor(id),
         persistent:
             pending.deferred.contains(id) || pending.frozen.contains(id),
-        unchangedDecoding: !changed.contains(e.guid),
+        exactReplacement: noLostBytes && hasReplacement(e.guid),
         saved: saved[e.guid],
       );
     }

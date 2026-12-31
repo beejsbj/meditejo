@@ -53,6 +53,7 @@ void main() {
   late LibraryEntryRow entry;
   final external = <String>{};
   final responses = <int>[];
+  var etag = '"v2"';
   final safe = item('plain', 'Other', 'https://example.invalid/other.mp3');
   final both =
       item('café', 'Seated', rotated) + item('cafè', 'Walking', original);
@@ -70,7 +71,7 @@ void main() {
       client: MockClient((request) async {
         expect(request.url.toString(), url);
         // Even a changed response can have a stale validator.
-        const headers = {'content-type': 'application/rss+xml', 'etag': '"v2"'};
+        final headers = {'content-type': 'application/rss+xml', 'etag': etag};
         if (request.headers['if-none-match'] == headers['etag']) {
           responses.add(304);
           return http.Response('', 304, headers: headers);
@@ -109,6 +110,7 @@ void main() {
     useSystemSqlite();
     external.clear();
     responses.clear();
+    etag = '"v2"';
     dir = await Directory.systemTemp.createTemp('feed_identity_');
     start();
     body = both + safe;
@@ -209,10 +211,50 @@ void main() {
       await intact(confirmed: true);
       body = item('café', 'Seated', switched) + safe;
       expect((await refresh.refreshAll(force: true)).failed, 0);
-      expect((await db.trackById(saved))?.audioUrl, rotated);
-      await intact(confirmed: true);
+      expect((await db.trackById(saved))?.audioUrl, switched);
+      final name = audioFileName(saved, saved, switched);
+      final path = await previousEpisodeDownload(db, dir, name);
+      expect(path, '${dir.path}/${audioFileName(saved, saved, rotated)}');
+      expect(await File(path!).readAsBytes(), utf8.encode('audio'));
+      expect(await db.positionOf(saved), position);
+      expect(await db.entryById(saved), entry);
+      expect((await db.sessionContextOf(saved))?.courseId, course);
+      await File(path).delete();
+      await stop();
+      start();
+      expect((await refresh.refreshAll()).failed, 0);
+      expect(responses.last, 304);
+      expect(await previousEpisodeDownload(db, dir, name), isNull);
+      expect(await db.metaValue(LibraryDatabase.downloadKey(saved)), isNull);
+      expect((await db.trackById(saved))?.audioUrl, switched);
+      expect(await db.positionOf(saved), position);
     },
   );
+
+  test('the local filename follows only the confirmed file', () async {
+    body = item('café', 'Seated', rotated);
+    await add(await service.resolve(url), 'café');
+    final key = LibraryDatabase.downloadKey(saved);
+    final mp3 = audioFileName(saved, saved, rotated);
+    final m4a = audioFileName(saved, saved, switched);
+    body = item('café', 'Updated', switched);
+    await refresh.refreshAll(force: true);
+    expect(await db.metaValue(key), mp3);
+    final other = audioFileName(id('other'), id('other'), rotated);
+    await File('${dir.path}/$other').writeAsBytes([9, 8]);
+    for (final invalid in ['../$mp3', '$saved-$saved.else/../$mp3', other]) {
+      await db.setMeta(key, invalid);
+      expect(await previousEpisodeDownload(db, dir, m4a), isNull);
+    }
+    await File('${dir.path}/$mp3').delete();
+    await File('${dir.path}/$m4a').writeAsBytes([1, 2, 3]);
+    body = item('café', 'Back', rotated);
+    await refresh.refreshAll(force: true);
+    final path = await previousEpisodeDownload(db, dir, mp3);
+    expect(await File(path!).readAsBytes(), [1, 2, 3]);
+    await source.remove(course);
+    expect(await db.metaValue(key), isNull);
+  });
 
   test(
     'a corrected new GUID can refresh after duplicate entries and a 304',
@@ -257,6 +299,91 @@ void main() {
       await intact();
     },
   );
+
+  for (final kind in [LibraryKind.single, LibraryKind.course]) {
+    test('a $kind preview can only retry the duplicate it saw', () async {
+      final first = item('new', 'First', original);
+      final second = item('new', 'Second', switched);
+      body = first + second + safe;
+      expect((await refresh.refreshAll(force: true)).deferredEpisodes, 1);
+      body = first + safe;
+      final stale = await service.resolve(url);
+      expect(stale.deferredEpisodes, 0);
+      etag = '"v3"';
+      body = second + item('new', 'Third', rotated) + safe;
+      expect((await refresh.refreshAll()).deferredEpisodes, 1);
+      final choice = ImportChoice(
+        kind: kind,
+        group: LibraryGroup.practice,
+        episodeId: 'new',
+      );
+      await expectLater(
+        service.add(stale, choice),
+        throwsA(isA<EpisodeDeferred>()),
+      );
+      expect(await db.trackById(id('new')), isNull);
+      expect((await refresh.refreshAll()).deferredEpisodes, 1);
+      expect(responses.last, 304);
+      body = second + safe;
+      await service.add(await service.resolve(url), choice);
+      expect((await db.trackById(id('new')))?.audioUrl, switched);
+      expect((await PendingEpisodes.read(db, course)).count, 0);
+    });
+  }
+
+  test('a trimmed feed keeps duplicate evidence for a saved episode', () async {
+    body = item('key', 'Original', original) + safe;
+    await refresh.refreshAll(force: true);
+    final row = (await db.trackById(id('key')))!;
+    final other = item('key', 'Different', switched);
+    body += other;
+    expect((await refresh.refreshAll(force: true)).deferredEpisodes, 1);
+    await db.savePosition(row.id, 24000, 900000);
+    body = safe;
+    final trimmed = await refresh.refreshAll(force: true);
+    await stop();
+    start();
+    body = other + safe.replaceFirst('Other', 'Updated');
+    final report = await refresh.refreshAll(force: true);
+    expect(await db.trackById(row.id), row);
+    expect((await db.positionOf(row.id))?.positionMs, 24000);
+    expect((await db.trackById(id('plain')))?.title, 'Updated');
+    expect((trimmed.deferredEpisodes, report.deferredEpisodes), (1, 1));
+  });
+
+  test('a numeric replacement reference can refresh its own new ID', () async {
+    const guid = 'ordinary-&#65533;';
+    body = item(guid, 'First', original) + safe;
+    expect((await refresh.refreshAll(force: true)).newEpisodes, 2);
+    body = item(guid, 'Updated', rotated) + safe;
+    expect((await refresh.refreshAll(force: true)).deferredEpisodes, 0);
+    expect((await service.resolve(url)).episodeChecks, isEmpty);
+    final row = (await db.trackById(id('ordinary-�')))!;
+    expect((row.title, row.audioUrl), ('Updated', rotated));
+  });
+
+  test('a new exact Latin-1 pair can coexist after decoding', () async {
+    const first = 'pair-café';
+    const second = 'pair-cafÃ©';
+    body = item(first, 'First', original) + safe;
+    expect((await refresh.refreshAll(force: true)).newEpisodes, 2);
+    await db.savePosition(id(first), 1234, 900000);
+    body =
+        item(first, 'Revised', rotated) +
+        item(second, 'Separate', switched) +
+        safe;
+    final report = await refresh.refreshAll(force: true);
+    expect(
+      (report.failed, report.newEpisodes, report.deferredEpisodes),
+      (0, 1, 0),
+    );
+    expect((await service.resolve(url)).episodeChecks, isEmpty);
+    expect((await db.trackById(id(first)))?.audioUrl, rotated);
+    expect((await db.trackById(id(second)))?.audioUrl, switched);
+    expect((await db.positionOf(id(first)))?.positionMs, 1234);
+    expect(await db.positionOf(id(second)), isNull);
+    await intact();
+  });
 
   test(
     'duplicate exact GUIDs cannot overwrite an independent saved talk',

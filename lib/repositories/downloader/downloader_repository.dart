@@ -2,7 +2,11 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:medito/providers/library/library_providers.dart'
+    show libraryDatabaseProvider;
 import 'package:medito/services/download_service.dart';
+import 'package:medito/services/library/feed_identity.dart'
+    show episodeFileId, previousEpisodeDownload;
 import 'package:path_provider/path_provider.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -29,6 +33,8 @@ class DownloaderRepositoryImpl extends DownloaderRepository {
   DownloaderRepositoryImpl({required this.ref})
     : _downloadService = DownloadService();
 
+  // Recording a format change needs to know whether this exact filename
+  // exists. A fallback filename must never replace the original record.
   @override
   Future<bool> isFileDownloaded(String name) async {
     var file = await getApplicationDocumentsDirectory();
@@ -43,38 +49,32 @@ class DownloaderRepositoryImpl extends DownloaderRepository {
     required String fileName,
     void Function(int, int)? onReceiveProgress,
   }) async {
-    var file = await getApplicationDocumentsDirectory();
-    var savePath = '${file.path}/$fileName';
-    var isExists = await File(savePath).exists();
-
-    if (!isExists) {
-      await _downloadService.downloadFile(
-        url,
-        savePath,
-        onProgress: onReceiveProgress,
-      );
-    }
+    if (await getDownloadedFile(fileName) != null) return;
+    final directory = await getApplicationDocumentsDirectory();
+    await _downloadService.downloadFile(
+      url,
+      '${directory.path}/$fileName',
+      onProgress: onReceiveProgress,
+    );
   }
 
   @override
   Future<void> deleteDownloadedFile(String fileName) async {
-    var file = await getApplicationDocumentsDirectory();
-    var savePath = '${file.path}/$fileName';
-    var filePath = File(savePath);
-    var checkIsExists = await filePath.exists();
-    if (checkIsExists) {
-      await filePath.delete();
-    }
+    final path = await getDownloadedFile(fileName);
+    if (path != null) await File(path).delete();
   }
 
   @override
   Future<String?> getDownloadedFile(String fileName) async {
     if (kIsWeb) return null;
-    var file = await getApplicationDocumentsDirectory();
-    var savePath = '${file.path}/$fileName';
-    var filePath = File(savePath);
-
-    return await filePath.exists() ? filePath.path : null;
+    final db = episodeFileId(fileName) == null
+        ? null
+        : ref.read(libraryDatabaseProvider);
+    final directory = await getApplicationDocumentsDirectory();
+    final file = File('${directory.path}/$fileName');
+    if (await file.exists()) return file.path;
+    if (db == null) return null;
+    return previousEpisodeDownload(db, directory, fileName);
   }
 }
 

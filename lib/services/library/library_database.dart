@@ -476,6 +476,7 @@ class LibraryDatabase extends _$LibraryDatabase {
   // Only newly inserted, potentially confusable episode IDs get this
   // marker. Existing rows provide no evidence about the decoder used.
   static String decodedEpisodeKey(String id) => 'decoded-episode:$id';
+  static String downloadKey(String id) => 'episode-download:$id';
 
   Future<String?> metaValue(String key) async => (await (select(
     libraryMeta,
@@ -805,10 +806,12 @@ class LibraryDatabase extends _$LibraryDatabase {
     await (delete(
       playbackPositions,
     )..where((p) => p.trackId.isIn(tracks.map((t) => t.id)))).go();
-    final markers = selectOnly(libTracks)
-      ..addColumns([Constant(decodedEpisodeKey('')) + libTracks.id])
-      ..where(libTracks.courseId.equals(id));
-    await (delete(libraryMeta)..where((m) => m.key.isInQuery(markers))).go();
+    for (final prefix in [decodedEpisodeKey(''), downloadKey('')]) {
+      final markers = selectOnly(libTracks)
+        ..addColumns([Constant(prefix) + libTracks.id])
+        ..where(libTracks.courseId.equals(id));
+      await (delete(libraryMeta)..where((m) => m.key.isInQuery(markers))).go();
+    }
     await (delete(libTracks)..where((t) => t.courseId.equals(id))).go();
     await (delete(libCourses)..where((c) => c.id.equals(id))).go();
     return [
@@ -823,7 +826,7 @@ class LibraryDatabase extends _$LibraryDatabase {
     await clearPosition(id);
     await (delete(
       libraryMeta,
-    )..where((m) => m.key.equals(decodedEpisodeKey(id)))).go();
+    )..where((m) => m.key.isIn([decodedEpisodeKey(id), downloadKey(id)]))).go();
     await (delete(libTracks)..where((t) => t.id.equals(id))).go();
     return track != null && track.isLocalFile ? track.audioUrl : null;
   });

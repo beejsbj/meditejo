@@ -16,6 +16,7 @@ import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
 import 'package:medito/services/local_catalogue.dart';
 import 'package:medito/utils/logger.dart';
+import 'package:medito/utils/utils.dart' show audioFileName;
 import 'package:path/path.dart' as p;
 
 /// The user's own imports as a [ContentSource]: a feed or a set of files is a
@@ -413,10 +414,9 @@ class LibSource
   }) async {
     final id = libEpisodeId(feedUrl, episode.guid);
     if (checkPreview &&
-        pending.previousDuplicates.contains(id) &&
-        identity?.retryDuplicate != true &&
-        !pending.duplicates.contains(id)) {
-      // This preview predates a duplicate response. It cannot clear that hold.
+        !pending.duplicates.contains(id) &&
+        identity?.duplicateRevision != pending.revisionFor(id)) {
+      // A preview can only release the specific conflict it inspected.
       throw const EpisodeDeferred();
     }
     if (identity != null &&
@@ -432,7 +432,7 @@ class LibSource
       aliases,
       episode,
       identity?.candidates ?? legacyCandidates(episode.guid),
-      unchangedDecoding: identity?.unchangedDecoding ?? false,
+      exactReplacement: identity?.exactReplacement ?? false,
       inUse: episodeInUse,
     );
   }
@@ -452,7 +452,7 @@ class LibSource
     // writes. A refresh may have committed since the preview was opened.
     final aliases = await episodeAliases(db, feedUrl);
     final pending = await PendingEpisodes.read(db, courseId);
-    pending.beginResponse(feedUrl, feed);
+    await pending.beginResponse(db, feedUrl, feed);
     final confirmed = <String, LibTrackRow>{};
     for (final e in feed.episodes) {
       final identity = episodeIds?[e.guid];
@@ -584,7 +584,7 @@ class LibSource
     if (feed == null) {
       await _inspectEpisode(pending, feedUrl, aliases, episode, preservedId);
     } else {
-      pending.beginResponse(feedUrl, feed);
+      await pending.beginResponse(db, feedUrl, feed);
       for (final e in feed.episodes) {
         await _inspectEpisode(
           pending,
@@ -645,20 +645,26 @@ class LibSource
     if (existing == null &&
         alias == null &&
         preservedId != null &&
-        !hasReplacement(episode.guid) &&
-        preservedId.candidates.any(
-          (candidate) =>
-              !hasReplacement(candidate) &&
-              legacyCandidates(candidate).contains(episode.guid),
-        )) {
+        (hasReplacement(episode.guid)
+            ? preservedId.exactReplacement
+            : preservedId.candidates.any(
+                (candidate) =>
+                    !hasReplacement(candidate) &&
+                    legacyCandidates(candidate).contains(episode.guid),
+              ))) {
       await db.setMeta(LibraryDatabase.decodedEpisodeKey(id), '1');
     }
-    // A later format switch must not orphan a confirmed track's download.
-    final keepMedia =
-        alias != null &&
+    // Keep the exact local filename independently of the remote enclosure.
+    // A 304 after the file is removed cannot supply the new address again.
+    if (alias != null &&
         existing != null &&
-        !sameAudioExtension(existing.audioUrl, episode.audioUrl) &&
-        await hasEpisodeDownload?.call(id, existing.audioUrl) == true;
+        !sameAudioExtension(existing.audioUrl, episode.audioUrl)) {
+      final name = audioFileName(id, id, existing.audioUrl);
+      if (episodeFileId(name) == id &&
+          await hasEpisodeDownload?.call(id, existing.audioUrl) == true) {
+        await db.setMeta(LibraryDatabase.downloadKey(id), name);
+      }
+    }
     await db.upsertTrack(
       LibTracksCompanion.insert(
         id: id,
@@ -667,8 +673,8 @@ class LibSource
         description: Value(episode.description),
         author: Value(episode.author),
         artworkUrl: Value(episode.imageUrl),
-        audioUrl: keepMedia ? existing.audioUrl : episode.audioUrl,
-        mimeType: Value(keepMedia ? existing.mimeType : episode.mimeType),
+        audioUrl: episode.audioUrl,
+        mimeType: Value(episode.mimeType),
         durationMs: Value(episode.durationMs ?? existing?.durationMs ?? 0),
         guid: Value(episode.guid),
         publishedAt: Value(

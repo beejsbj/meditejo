@@ -30,6 +30,9 @@ String newLibCourseId([Random? random]) => '$_coursePrefix${_random(random)}';
 
 String newLibTrackId([Random? random]) => '$_trackPrefix${_random(random)}';
 
+/// Distinguish repeated conflicts even when the server reuses its validators.
+String newDuplicateRevision() => _random(null);
+
 String _random(Random? random) {
   final rng = random ?? Random.secure();
   return List.generate(16, (_) => rng.nextInt(16).toRadixString(16)).join();
