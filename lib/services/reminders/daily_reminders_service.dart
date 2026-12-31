@@ -19,6 +19,7 @@ export 'reminder_series.dart' show anchorPreferringSavedTime;
 // platform reply can be lost. Never make a newer choice wait for that
 // reply. If it does arrive late, restore only its ID to the latest choice.
 int _generation = 0;
+int _writesInFlight = 0;
 _ReminderPlan? _desired;
 
 class _ReminderPlan {
@@ -31,12 +32,41 @@ class _ReminderPlan {
 
 const _pendingSeries = SharedPreferenceConstants.reminderSeriesPending;
 
-String _calendar(ReminderSeries series, DateTime now) => jsonEncode({
-  'firstAlarm': series.onDay(1).millisecondsSinceEpoch,
-  // Two local times can normalize to one first instant in a spring gap.
-  'minuteOfDay': series.hour * 60 + series.minute,
-  'scheduledAt': now.millisecondsSinceEpoch,
-});
+String _calendar(ReminderSeries series, DateTime now, {bool choice = false}) =>
+    jsonEncode({
+      if (choice) 'choice': true,
+      'firstAlarm': series.onDay(1).millisecondsSinceEpoch,
+      // Two local times can normalize to one first instant in a spring gap.
+      'minuteOfDay': series.hour * 60 + series.minute,
+      'scheduledAt': now.millisecondsSinceEpoch,
+    });
+
+// The preferences cache changes even when storage rejects a write. Never
+// acknowledge a failed choice or retry it over a newer one.
+Future<void> _save(Future<bool> Function() write) async {
+  final generation = _generation;
+  if (!await write() && generation == _generation && !await write()) {
+    throw StateError('Could not save the reminder choice');
+  }
+}
+
+Future<void> _saveTime(
+  SharedPreferences prefs,
+  int minutes,
+  int chosenAt, {
+  bool repair = false,
+}) async {
+  final fields = {
+    SharedPreferenceConstants.savedHours: minutes ~/ 60,
+    SharedPreferenceConstants.savedMinutes: minutes % 60,
+    SharedPreferenceConstants.reminderChosenAt: chosenAt,
+  };
+  await Future.wait([
+    for (final field in fields.entries)
+      if (!repair || prefs.getInt(field.key) != field.value)
+        _save(() => prefs.setInt(field.key, field.value)),
+  ]);
+}
 
 Future<void> _retainSeries(SharedPreferences prefs, String payload) async {
   if (!await prefs.setString(_pendingSeries, payload)) {
@@ -46,22 +76,26 @@ Future<void> _retainSeries(SharedPreferences prefs, String payload) async {
 
 // A restarted series can use the same IDs for later dates. Keep the
 // first and scheduling times locally, without the listening receipt.
-int? _firstAlarm(String? payload, {DateTime? by, ReminderSeries? series}) {
+Object? _calendarData(String? payload) {
   try {
-    if (payload == null) return null;
-    final data = jsonDecode(payload);
-    if (data case {'firstAlarm': final int ms}) {
-      if (series != null &&
-          data['minuteOfDay'] != series.hour * 60 + series.minute) {
-        return null;
-      }
-      if (data case {'scheduledAt': final int at}) {
-        if (by != null && at > by.millisecondsSinceEpoch) return null;
-      }
-      return ms;
-    }
+    return payload == null ? null : jsonDecode(payload);
   } on FormatException {
     // An untagged legacy alarm still occupies its slot.
+    return null;
+  }
+}
+
+int? _firstAlarm(String? payload, {DateTime? by, ReminderSeries? series}) {
+  final data = _calendarData(payload);
+  if (data case {'firstAlarm': final int ms}) {
+    if (series != null &&
+        data['minuteOfDay'] != series.hour * 60 + series.minute) {
+      return null;
+    }
+    if (data case {'scheduledAt': final int at}) {
+      if (by != null && at > by.millisecondsSinceEpoch) return null;
+    }
+    return ms;
   }
   return null;
 }
@@ -114,14 +148,17 @@ Future<void> _writeSeries(
 ]) async {
   final target = _desired;
   final pending = repair ?? {for (var i = 0; i <= reminderSeriesCount; i++) i};
+  Future<void> write(int index) {
+    _writesInFlight++;
+    return _writeSlot(reminders, index, incomplete).whenComplete(() {
+      _writesInFlight--;
+      pending.remove(index);
+    });
+  }
+
   final writes = Future.wait<void>([
     reminders.cancelDailyNotification(),
-    for (final i in pending)
-      _writeSlot(
-        reminders,
-        i,
-        incomplete,
-      ).whenComplete(() => pending.remove(i)),
+    for (final i in pending) write(i),
   ]);
   try {
     await writes.timeout(const Duration(seconds: 2));
@@ -133,7 +170,7 @@ Future<void> _writeSeries(
     );
     if (identical(target, _desired)) {
       for (final i in pending) {
-        unawaited(_writeSlot(reminders, i));
+        unawaited(write(i));
       }
     }
   }
@@ -192,15 +229,17 @@ class DailyRemindersService {
   ) async {
     final generation = ++_generation;
     final now = clock();
-    await Future.wait<void>([
-      prefs.setBool(SharedPreferenceConstants.dailyReminderEnabled, true),
-      prefs.setInt(SharedPreferenceConstants.savedHours, time.hour),
-      prefs.setInt(SharedPreferenceConstants.savedMinutes, time.minute),
-      prefs.setInt(
-        SharedPreferenceConstants.reminderChosenAt,
+    final payload = _calendar(series, now, choice: true);
+    await _save(() => prefs.setString(_pendingSeries, payload));
+    if (generation != _generation) return series.onDay(1);
+    const enabled = SharedPreferenceConstants.dailyReminderEnabled;
+    await Future.wait([
+      _save(() => prefs.setBool(enabled, true)),
+      _saveTime(
+        prefs,
+        time.hour * 60 + time.minute,
         now.millisecondsSinceEpoch,
       ),
-      _retainSeries(prefs, _calendar(series, now)),
     ]);
     if (generation != _generation) return series.onDay(1);
     onChoiceSaved?.call();
@@ -218,11 +257,7 @@ class DailyRemindersService {
     // The disabled preference itself is the durable cancellation request.
     // A crash between two independent writes must not orphan an alarm.
     const enabled = SharedPreferenceConstants.dailyReminderEnabled;
-    if (!await prefs.setBool(enabled, false) &&
-        generation == _generation &&
-        !await prefs.setBool(enabled, false)) {
-      throw StateError('Could not disable reminders');
-    }
+    await _save(() => prefs.setBool(enabled, false));
     if (generation != _generation) return;
     onChoiceSaved?.call();
     await _cancelPending(prefs, reminders);
@@ -378,7 +413,10 @@ class DailyRemindersScheduler {
         }
       }
     }
-    var complete = true;
+    // Older writes can still commit after all our own replies, even if
+    // both corrections fail. Keep this calendar for a fresh OS snapshot.
+    var complete = _writesInFlight == 0;
+    if (!complete) onIncomplete?.call();
     if (repair == null || repair.isNotEmpty) {
       // No installed tag may survive until launch. Keep the intended first
       // alarm before dispatch, including a restart after the first date passed.
@@ -415,9 +453,10 @@ class DailyRemindersScheduler {
     if (prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
         false) {
       final revision = _generation;
-      final pending = await reminders.pendingSeries().timeout(
-        const Duration(seconds: 2),
-      );
+      // Upgrades can still have the single recurring daily notification.
+      final pending = await reminders
+          .pendingSeries(includeDaily: true)
+          .timeout(const Duration(seconds: 2));
       if (revision != _generation) return;
       if (pending.isNotEmpty || payload != null) {
         await _cancelPending(prefs, reminders);
@@ -425,6 +464,22 @@ class DailyRemindersScheduler {
       return;
     }
     if (payload == null) return;
+    final generation = _generation;
+    final previous = _desired;
+    bool current() =>
+        generation == _generation &&
+        identical(previous, _desired) &&
+        prefs.getString(_pendingSeries) == payload;
+    // Settings records one complete choice before updating the separate
+    // preference keys. Finish an interrupted update before reading the time.
+    if (_calendarData(payload) case {
+      'choice': true,
+      'minuteOfDay': final int minutes,
+      'scheduledAt': final int at,
+    }) {
+      await _saveTime(prefs, minutes, at, repair: true);
+      if (!current()) return;
+    }
     final now = clock();
     final hour = prefs.getInt(SharedPreferenceConstants.savedHours);
     final minute = prefs.getInt(SharedPreferenceConstants.savedMinutes);
@@ -449,12 +504,6 @@ class DailyRemindersScheduler {
       return;
     }
 
-    final generation = _generation;
-    final previous = _desired;
-    bool current() =>
-        generation == _generation &&
-        identical(previous, _desired) &&
-        prefs.getString(_pendingSeries) == payload;
     final installed = await reminders.pendingSeries().timeout(
       const Duration(seconds: 2),
     );

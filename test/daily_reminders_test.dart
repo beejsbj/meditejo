@@ -14,6 +14,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
+import 'helpers/stats_preferences_store.dart';
+
 class _Reminders implements ReminderProvider {
   List<ScheduledReminder> items = [];
   final issued = <int>[];
@@ -22,6 +24,8 @@ class _Reminders implements ReminderProvider {
   int? failOnce;
   int? failAlways;
   int schedules = 0;
+  bool legacyDaily = false;
+  int dailyCancellations = 0;
   bool holdAfterCommit = false;
   int? stopAfter;
   final interrupted = Completer<void>();
@@ -32,12 +36,18 @@ class _Reminders implements ReminderProvider {
   Completer<Map<int, String?>>? pendingCheck;
 
   @override
-  Future<Map<int, String?>> pendingSeries() =>
+  Future<Map<int, String?>> pendingSeries({bool includeDaily = false}) =>
       pendingCheck?.future ??
-      Future.value({for (final item in items) item.id: item.payload});
+      Future.value({
+        if (includeDaily && legacyDaily) dailyNotificationId: null,
+        for (final item in items) item.id: item.payload,
+      });
 
   @override
-  Future<void> cancelDailyNotification() async {}
+  Future<void> cancelDailyNotification() async {
+    dailyCancellations++;
+    legacyDaily = false;
+  }
 
   @override
   Future<void> cancelReminder(int id) async {
@@ -394,6 +404,102 @@ void main() {
         reminders: reminders,
         clock: () => now,
       ).retryPendingSeries();
+    }
+
+    test('disable on upgrade cancels the lone recurring alarm', () async {
+      reminders.legacyDaily = true;
+      await prefs.setBool(
+        SharedPreferenceConstants.dailyReminderEnabled,
+        false,
+      );
+      await relaunch(service.clock());
+      expect(reminders.legacyDaily, isFalse);
+      await relaunch(service.clock());
+      expect(reminders.dailyCancellations, 1);
+      expect(reminders.issued, isEmpty);
+    });
+
+    test(
+      'a late write cannot outlive a newer choice after failed repairs',
+      () async {
+        reminders.entered = Completer<void>();
+        reminders.resume = Completer<void>();
+        await service.enableAt(selected);
+        const current = TimeOfDay(hour: 6, minute: 0);
+        await service.enableAt(current);
+        final first = reminderSeriesBaseId;
+        final kept = reminders.items.where((i) => i.id != first).toList();
+        reminders.issued.clear();
+        reminders.failAlways = first;
+        reminders.resume!.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(reminders.issued, [first, first]);
+        expect(
+          reminders.items.last.scheduledDate.millisecondsSinceEpoch,
+          DateTime(2026, 3, 8, 2, 30).millisecondsSinceEpoch,
+        );
+        reminders.failAlways = null;
+        reminders.issued.clear();
+        await relaunch(service.clock());
+        expect(service.getSavedTime(), current);
+        expect(reminders.issued, [first]);
+        expect(reminders.items, containsAll(kept));
+        expect(
+          reminders.items.last.scheduledDate.millisecondsSinceEpoch,
+          DateTime(2026, 3, 8, 6).millisecondsSinceEpoch,
+        );
+        reminders.issued.clear();
+        await relaunch(service.clock());
+        expect(reminders.issued, isEmpty);
+      },
+    );
+
+    for (final key in [
+      SharedPreferenceConstants.dailyReminderEnabled,
+      SharedPreferenceConstants.savedHours,
+      SharedPreferenceConstants.savedMinutes,
+      SharedPreferenceConstants.reminderChosenAt,
+      SharedPreferenceConstants.reminderSeriesPending,
+    ]) {
+      test('Settings never acknowledges a rejected $key', () async {
+        const enabled = SharedPreferenceConstants.dailyReminderEnabled;
+        final store = StatsPreferencesStore.install({
+          enabled: false,
+          SharedPreferenceConstants.savedHours: 8,
+          SharedPreferenceConstants.savedMinutes: 0,
+        });
+        prefs = await SharedPreferences.getInstance();
+        var notified = false;
+        service = DailyRemindersService(
+          prefs: prefs,
+          reminders: reminders,
+          clock: service.clock,
+          onChoiceSaved: () => notified = true,
+        );
+        store.onWrite = (name, value, persist) async =>
+            name == 'flutter.$key' ? false : persist();
+        await expectLater(service.enableAt(selected), throwsStateError);
+        expect(notified, isFalse);
+        expect(reminders.issued, isEmpty);
+
+        store.onWrite = null;
+        await relaunch(service.clock());
+        if (key == enabled ||
+            key == SharedPreferenceConstants.reminderSeriesPending) {
+          expect(prefs.getBool(enabled), isFalse);
+          expect(reminders.issued, isEmpty);
+        } else {
+          // A surviving enabled choice must not mix old and new time fields.
+          checkSeries(2, 30);
+          expect(
+            prefs.getInt(SharedPreferenceConstants.reminderChosenAt),
+            service.clock().millisecondsSinceEpoch,
+          );
+        }
+        reminders.issued.clear();
+        await relaunch(service.clock());
+        expect(reminders.issued, isEmpty);
+      });
     }
 
     test(
