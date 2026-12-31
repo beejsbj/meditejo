@@ -7,6 +7,7 @@ import 'package:medito/models/player/playback_request.dart';
 import 'package:medito/providers/player/playback_source.dart';
 import 'package:medito/utils/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 
 /// Reserving a route must not remove its request. Home and the live player
 /// share this claim until a foreground frame presents it or the route closes.
@@ -209,15 +210,60 @@ class PendingEndScreen {
         if (priorStats != null) _priorStatsKey: priorStats.toJson(),
         _startedAtKey: (now ?? DateTime.now()).millisecondsSinceEpoch,
       });
+      final previous = readTerminal == null ? null : prefs.get(prefsKey);
       if (!await _write(prefs, pending)) {
         // start() runs alongside playback. A newer play, an end marker or
         // an acknowledgement can replace the optimistic cache while waiting.
         if (!ownsSession(id) || prefs.getString(prefsKey) != pending) return;
-        if (!await _write(prefs, pending)) return;
+        if (!await _write(prefs, pending)) {
+          if (previous is String) {
+            await _discardPreviousStart(prefs, id, pending, previous);
+          }
+          return;
+        }
       }
       AppLogger.d('END_SCREEN', 'Running session saved: ${request.fileId}');
     } catch (e) {
       AppLogger.w('END_SCREEN', 'Could not save running session: $e');
+    }
+  }
+
+  // If both Android start writes failed, a previous play's terminal could
+  // clear this play's same-file bookmark on launch. A failed reply can also
+  // mean the write succeeded. Check the platform without reloading the cache.
+  static Future<void> _discardPreviousStart(
+    SharedPreferences prefs,
+    String id,
+    String pending,
+    String previous,
+  ) async {
+    const key = 'flutter.$prefsKey';
+    final store = SharedPreferencesStorePlatform.instance;
+    if ((await store.getAll())[key] != previous ||
+        !ownsSession(id) ||
+        prefs.getString(prefsKey) != pending) {
+      return;
+    }
+
+    // Keep the live player's optimistic request available for its real end.
+    try {
+      if (!await store.remove(key)) {
+        AppLogger.w(
+          'END_SCREEN',
+          'Could not discard the prior playback request',
+        );
+      }
+    } finally {
+      // A delayed removal can land after a newer start or terminal write.
+      final current = prefs.getString(prefsKey);
+      if (current != null &&
+          current != pending &&
+          (await store.getAll())[key] == null &&
+          prefs.getString(prefsKey) == current &&
+          _running != null &&
+          _read(prefs)?[_sessionIdKey] == _running?.id) {
+        await _write(prefs, current);
+      }
     }
   }
 

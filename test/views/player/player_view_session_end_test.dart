@@ -273,6 +273,20 @@ class _NextTrack extends Tracks {
   Future<Track> build({required String trackId}) async => _nextTrack;
 }
 
+class _RecoveryStore extends MemorySessionStore {
+  final cleared = <(String, String)>[];
+
+  @override
+  Future<void> clearRecoveredPosition(
+    String trackId,
+    String fileId, {
+    DateTime? completedAt,
+  }) async {
+    cleared.add((trackId, fileId));
+  }
+}
+
+final _recoveryStore = _RecoveryStore();
 final _courseOverrides = [
   cueScopeForRequestProvider.overrideWith(
     (ref, request) async =>
@@ -280,7 +294,7 @@ final _courseOverrides = [
   ),
   contentSourcesProvider.overrideWithValue([_Course()]),
   tracksProvider(trackId: 'fake-b').overrideWith(_NextTrack.new),
-  libraryStoreProvider.overrideWithValue(MemorySessionStore()),
+  libraryStoreProvider.overrideWithValue(_recoveryStore),
 ];
 
 const _autoplay = CueSettings(autoplay: true, interludeSeconds: 5);
@@ -433,6 +447,7 @@ void main() {
   testWidgets('a surviving player recovers a missed end once on resume', (
     tester,
   ) async {
+    _recoveryStore.cleared.clear();
     final player = _FakePlayer(_first);
     await tester.pumpWidget(
       _player(
@@ -468,6 +483,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     await tester.pump();
+    expect(_recoveryStore.cleared, [(_first.trackId, _first.fileId)]);
     final screen = find.byType(EndScreenView, skipOffstage: false);
     final route = ModalRoute.of(tester.element(screen))!;
     // Mounted at animation zero, still transparent or offscreen.

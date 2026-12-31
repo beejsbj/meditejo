@@ -236,6 +236,17 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         PendingEndScreen.ownsSession(id);
     if (id == null || !canFinish()) return;
     if (await PendingEndScreen.endedNatively(_prefs, id) && canFinish()) {
+      final request = ref.read(playerProvider);
+      if (request != null && PendingEndScreen.sessionIdFor(request) == id) {
+        unawaited(
+          ref
+              .read(playbackPositionTrackerProvider)
+              .onRecoveredEnd(request.trackId, request.fileId)
+              .catchError((Object e) {
+                AppLogger.w('END_SCREEN', 'Could not clear Resume: $e');
+              }),
+        );
+      }
       // Shares the synchronous finishing guard with a late playback callback.
       await _finishOrAutoplay();
     }
@@ -983,11 +994,8 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         final currentlyPlayingTrack = ref.read(playerProvider);
         if (currentlyPlayingTrack == null) return;
 
-        // handleStats (run from the platform on completion) has already
-        // written the new completion to local stats and pushed it through
-        // statsProvider via refreshFromLocal — so no refresh() is needed
-        // here. We pass the pre-session snapshot so EndScreenView can
-        // animate from the old streak to the current one.
+        // The end screen can open while credit is still being recorded.
+        // The pre-session snapshot provides the start of the streak animation.
         unawaited(ref.read(dndProvider.notifier).setDndMode(false));
 
         // pushReplacement swaps whatever route is on top. If a sheet (repeat,

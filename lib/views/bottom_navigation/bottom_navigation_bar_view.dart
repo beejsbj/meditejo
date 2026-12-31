@@ -101,6 +101,20 @@ class _BottomNavigationBarViewState
     if (pending == null) return;
     try {
       if (!mounted || !foreground() || !pending.current) return;
+      if (PendingEndScreen.readTerminal != null) {
+        unawaited(
+          ref
+              .read(playbackPositionTrackerProvider)
+              .onRecoveredEnd(
+                pending.request.trackId,
+                pending.request.fileId,
+                completedAt: pending.completedAt,
+              )
+              .catchError((Object e) {
+                AppLogger.w('END_SCREEN', 'Could not clear Resume: $e');
+              }),
+        );
+      }
       AppLogger.d(
         'END_SCREEN',
         'Restoring end screen: ${pending.request.fileId}',

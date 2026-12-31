@@ -51,6 +51,42 @@ void main() {
     isCompleted: done,
   );
 
+  test('a recovered end clears only its own bookmark', () async {
+    const id = 'lib-track-1';
+    await store.savePosition(id, 546000, 600000, fileId: 'a');
+    final end = DateTime.now();
+    // Another duration of the same practice has its own file.
+    await tracker.onRecoveredEnd(id, 'b', completedAt: end);
+    expect((await store.resumePoint(id))!.positionMs, 546000);
+    await tracker.onRecoveredEnd(id, 'a', completedAt: end);
+    expect(await store.resumePoint(id), isNull);
+
+    await store.savePosition(id, 22000, 600000, fileId: 'a');
+    await tracker.onRecoveredEnd(
+      id,
+      'a',
+      completedAt: end.subtract(const Duration(minutes: 1)),
+    );
+    expect((await store.resumePoint(id))!.positionMs, 22000);
+  });
+
+  test('recovery runs between the original save and a replay', () async {
+    const id = 'lib-track-1';
+    Future<void> sample(int sessionId, int position) => tracker.onState(
+      trackId: id,
+      fileId: 'a',
+      positionMs: position,
+      durationMs: 600000,
+      isPlaying: true,
+      isCompleted: false,
+    );
+    final save = sample(1, 546000);
+    final end = tracker.onRecoveredEnd(id, 'a');
+    final replay = sample(2, 18000);
+    await Future.wait([save, end, replay]);
+    expect((await store.resumePoint(id))!.positionMs, 18000);
+  });
+
   test('saves every few seconds of listening, quietly', () async {
     final before = store.positionsRevision.value;
     await play(1000);

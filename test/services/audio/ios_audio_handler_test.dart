@@ -8,6 +8,7 @@ import 'package:medito/models/cues/cue_settings.dart';
 import 'package:medito/models/player/playback_request.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:medito/providers/background_sounds/background_sounds_notifier.dart';
+import 'package:medito/providers/player/audio_state_provider.dart';
 import 'package:medito/providers/player/player_provider.dart'
     show iosAudioHandler;
 import 'package:medito/providers/player/ios_audio_handler.dart';
@@ -16,6 +17,8 @@ import 'package:medito/src/audio_pigeon.g.dart' as pigeon;
 import 'package:mocktail/mocktail.dart';
 
 class _Player extends Mock implements AudioPlayer {}
+
+class _Transport extends Mock implements IosAudioHandler {}
 
 class _Bells extends Mock implements IosSessionBells {}
 
@@ -112,8 +115,11 @@ class _WiredHandler extends IosAudioHandler {
   @override
   Future<void> pauseAmbient() => ambientPause?.call() ?? super.pauseAmbient();
 
+  final sessionPayloads = <Map<String, dynamic>>[];
+
   @override
-  Future<void> recordSessionCompletion() async {
+  Future<void> recordSessionCompletion([Map<String, dynamic>? sample]) async {
+    if (sample != null) sessionPayloads.add(sample);
     sessions++;
     await creditFollowUp;
   }
@@ -192,6 +198,62 @@ Future<void> _settle() => Future<void>.delayed(Duration.zero);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final extraMs in [0, 120000]) {
+    test(
+      'the first completion includes the final position and $extraMs ms Extend',
+      () async {
+        final transport = StreamController<IosStateData>();
+        addTearDown(transport.close);
+        final handler = _Transport();
+        when(() => handler.iosStateStream).thenAnswer((_) => transport.stream);
+        when(
+          () => handler.extensionRemainingStream,
+        ).thenAnswer((_) => const Stream<int>.empty());
+        when(() => handler.extensionMs).thenReturn(extraMs);
+        when(() => handler.extensionRemainingMs).thenReturn(null);
+        final container = ProviderContainer(
+          overrides: [
+            audioStateProvider.overrideWith(
+              () => AudioStateNotifier(iosHandler: handler),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        final completed = <(int, int)>[];
+        container.listen(audioStateProvider, (previous, next) {
+          if (next.isCompleted && previous?.isCompleted != true) {
+            completed.add((next.position, next.duration));
+          }
+        });
+        final track = pigeon.Track(
+          id: _guided.trackId,
+          fileId: _guided.fileId,
+          title: _guided.title,
+          description: '',
+          imageUrl: '',
+          endScreenId: 'play',
+        );
+        for (final done in [false, true]) {
+          transport.add(
+            IosStateData(
+              1,
+              PlayerState(
+                true,
+                done ? ProcessingState.completed : ProcessingState.ready,
+              ),
+              track,
+              Duration(seconds: done ? 600 : 1),
+              Duration.zero,
+              const Duration(minutes: 10),
+            ),
+          );
+        }
+        await _settle();
+        expect(completed, [(600000 + extraMs, 600000 + extraMs)]);
+      },
+    );
+  }
 
   group('an interruption during the extension', () {
     late List<MethodCall> calls;
@@ -572,6 +634,61 @@ void main() {
       expect((handler.sessions, handler.repeats), (1, 1));
       expect(handler.sessionCompleted, isTrue);
       await end;
+    });
+
+    for (final heard in [false, true]) {
+      test('first threshold reply crosses EOF, second heard=$heard', () async {
+        await handler.setCustomRepeatMode(pigeon.RepeatMode.once);
+        final calls = _mockSwift(swift);
+        final first = Completer<bool>();
+        swift['sampleListening'] = first.future;
+        streams.playerState.add(PlayerState(true, ProcessingState.ready));
+        await _settle();
+        streams.processing.add(ProcessingState.completed);
+        await _settle();
+        expect(calls.where((c) => c.method == 'endPass'), hasLength(1));
+        expect(handler.sessionCompleted, isFalse);
+
+        final followUp = Completer<void>();
+        addTearDown(() => followUp.complete());
+        handler.creditFollowUp = followUp.future;
+        first.complete(true);
+        await _settle();
+        expect((handler.sessions, handler.repeats), (1, 0));
+        swift['sampleListening'] = true;
+        swift['endPass'] = heard;
+        streams.processing.add(ProcessingState.completed);
+        await _settle();
+        expect(handler.sessionCompleted, isFalse);
+        await _fromSwift('sessionEnded', {'interlude': true});
+        await _settle();
+        expect(calls.where((c) => c.method == 'endPass'), hasLength(2));
+        expect(handler.sessionCompleted, isTrue);
+        expect((handler.sessions, handler.repeats), (1, heard ? 1 : 0));
+      });
+    }
+
+    test('a late threshold cannot credit a replacement', () async {
+      await handler.setCustomRepeatMode(pigeon.RepeatMode.once);
+      final first = Completer<bool>();
+      swift['sampleListening'] = first.future;
+      streams.playerState.add(PlayerState(true, ProcessingState.ready));
+      await _settle();
+      streams.processing.add(ProcessingState.completed);
+      await _settle();
+      swift['endPass'] = true;
+      streams.processing.add(ProcessingState.completed);
+      await _settle();
+      await _fromSwift('sessionEnded', {'interlude': true});
+      expect(handler.sessionCompleted, isTrue);
+      expect(handler.sessions, 0);
+      await load('replacement');
+      first.complete(true);
+      await _settle();
+      expect(handler.sessionPayloads.single['trackId'], 'original');
+      expect(handler.repeatPayloads.single['trackId'], 'original');
+      expect(handler.sessionCompleted, isFalse);
+      expect(handler.completionEarned, isFalse);
     });
 
     test('a late first pass cannot credit an unheard repeat', () async {

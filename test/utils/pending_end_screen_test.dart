@@ -66,6 +66,122 @@ void main() {
     );
   }
 
+  test(
+    'a rejected same-file retry cannot restore the previous Android end',
+    () async {
+      final store = StatsPreferencesStore.install({});
+      prefs = await SharedPreferences.getInstance();
+      await PendingEndScreen.start(prefs, request, null, now: started);
+      final old = PendingEndScreen.sessionIdFor(request);
+      PendingEndScreen.readTerminal = (id) async =>
+          id == old ? finishedMs : null;
+      var writes = 0;
+      store.onWrite = (_, _, _) async {
+        writes++;
+        return false;
+      };
+      await PendingEndScreen.start(prefs, request, null, now: started);
+      final retry = PendingEndScreen.sessionIdFor(request)!;
+      expect(retry, isNot(old));
+      expect(writes, 2);
+      // The active player still owns its optimistic request.
+      PendingEndScreen.readTerminal = (id) async =>
+          id == retry ? finishedMs : null;
+      final now = started.add(const Duration(hours: 2));
+      expect(
+        await PendingEndScreen.endedNatively(prefs, retry, now: now),
+        isTrue,
+      );
+      // A fresh engine has only what reached the platform. Even a bookmark
+      // saved in the same second as the old end must not be retired by it.
+      PendingEndScreen.readTerminal = (id) async =>
+          id == old ? finishedMs : null;
+      for (var launch = 0; launch < 2; launch++) {
+        await prefs.reload();
+        expect(await PendingEndScreen.claimCompleted(prefs, now: now), isNull);
+      }
+    },
+  );
+
+  test(
+    'a lost start acknowledgement keeps the accepted Android request',
+    () async {
+      final store = StatsPreferencesStore.install({});
+      prefs = await SharedPreferences.getInstance();
+      await PendingEndScreen.start(prefs, request, null, now: started);
+      PendingEndScreen.readTerminal = (_) async => null;
+      store.onWrite = (_, _, persist) async {
+        await persist();
+        throw StateError('lost acknowledgement');
+      };
+      await PendingEndScreen.start(prefs, request, null, now: started);
+      final id = PendingEndScreen.sessionIdFor(request)!;
+      await prefs.reload();
+      PendingEndScreen.readTerminal = (key) async =>
+          key == id ? finishedMs : null;
+      final now = started.add(const Duration(hours: 2));
+      final end = await PendingEndScreen.claimCompleted(prefs, now: now);
+      expect(end?.current, isTrue);
+      await end!.presented();
+      await prefs.reload();
+      expect(await PendingEndScreen.claimCompleted(prefs, now: now), isNull);
+    },
+  );
+
+  for (final duringRemove in [false, true]) {
+    test(
+      'a newer play wins during failed-start cleanup, deleting=$duringRemove',
+      () async {
+        final store = StatsPreferencesStore.install({});
+        prefs = await SharedPreferences.getInstance();
+        await PendingEndScreen.start(prefs, request, null, now: started);
+        PendingEndScreen.readTerminal = (_) async => null;
+        store.onWrite = (_, _, _) async => false;
+        final waiting = Completer<void>();
+        final release = Completer<void>();
+        Future<void> hold() {
+          waiting.complete();
+          return release.future;
+        }
+
+        if (duringRemove) {
+          store.onRemove = (_, persist) async {
+            await hold();
+            await persist();
+            throw StateError('lost removal acknowledgement');
+          };
+        } else {
+          store.afterRead = hold;
+        }
+        final failed = PendingEndScreen.start(
+          prefs,
+          request,
+          null,
+          now: started,
+        );
+        await waiting.future;
+        store.onWrite = null;
+        store.onRemove = null;
+        store.afterRead = null;
+        await PendingEndScreen.start(prefs, request, null, now: started);
+        final replacement = PendingEndScreen.sessionIdFor(request)!;
+        await PendingEndScreen.markCompleted(
+          prefs,
+          sessionId: replacement,
+          trackId: request.trackId,
+          fileId: request.fileId,
+          timestampMs: finishedMs,
+        );
+        release.complete();
+        await failed;
+        await prefs.reload();
+        final saved = jsonDecode(prefs.getString(PendingEndScreen.prefsKey)!);
+        expect(saved['sessionId'], replacement);
+        expect(saved['completedAt'], finishedMs);
+      },
+    );
+  }
+
   test('late start failure cannot overwrite a replacement', () async {
     final store = StatsPreferencesStore.install({});
     prefs = await SharedPreferences.getInstance();

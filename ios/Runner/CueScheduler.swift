@@ -284,6 +284,14 @@ final class ListeningTracker {
     /// A new pass of a looped recording: nothing heard yet, playback at the start.
     func startPass() { ranges.removeAll(); last = 0 }
 
+    func endPass(durationMs: Int64, earned: Bool) -> Bool {
+        guard earned else { return false }
+        sample(durationMs, playing: true)
+        let heard = completed(durationMs: durationMs)
+        startPass()
+        return heard
+    }
+
     func sample(_ positionMs: Int64, playing: Bool, realElapsedMs: Double? = nil, speed: Double = 1) {
         if !playing || positionMs < 0 { last = -1; return }
         let from = last
@@ -1060,13 +1068,11 @@ final class CueChannel {
             persistListening(force: !playing)
             result(listeningCompleted)
         case "endPass":
-            // A pass of a looped recording just finished, after its session was
-            // earned. A repeat counts only when 90% of that pass was heard, so
-            // the record starts fresh for the next one.
-            let duration = Int64(num(args, "durationMs"))
-            listening.sample(duration, playing: true)
-            let heardPass = listening.completed(durationMs: duration)
-            listening.startPass()
+            // The sample that earned credit may still be replying to Dart.
+            // Until it is earned, keep accumulating the session's coverage.
+            let heardPass = listening.endPass(
+                durationMs: Int64(num(args, "durationMs")),
+                earned: listeningCompleted || (scheduler.config?.isTimer ?? false))
             result(heardPass)
         case "resetListening":
             restoreListening(args)
