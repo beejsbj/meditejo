@@ -806,12 +806,11 @@ class LibraryDatabase extends _$LibraryDatabase {
     await (delete(
       playbackPositions,
     )..where((p) => p.trackId.isIn(tracks.map((t) => t.id)))).go();
-    for (final prefix in [decodedEpisodeKey(''), downloadKey('')]) {
-      final markers = selectOnly(libTracks)
-        ..addColumns([Constant(prefix) + libTracks.id])
-        ..where(libTracks.courseId.equals(id));
-      await (delete(libraryMeta)..where((m) => m.key.isInQuery(markers))).go();
-    }
+    // Download filenames belong to Downloads, which outlives the import.
+    final markers = selectOnly(libTracks)
+      ..addColumns([Constant(decodedEpisodeKey('')) + libTracks.id])
+      ..where(libTracks.courseId.equals(id));
+    await (delete(libraryMeta)..where((m) => m.key.isInQuery(markers))).go();
     await (delete(libTracks)..where((t) => t.courseId.equals(id))).go();
     await (delete(libCourses)..where((c) => c.id.equals(id))).go();
     return [
@@ -826,7 +825,7 @@ class LibraryDatabase extends _$LibraryDatabase {
     await clearPosition(id);
     await (delete(
       libraryMeta,
-    )..where((m) => m.key.isIn([decodedEpisodeKey(id), downloadKey(id)]))).go();
+    )..where((m) => m.key.equals(decodedEpisodeKey(id)))).go();
     await (delete(libTracks)..where((t) => t.id.equals(id))).go();
     return track != null && track.isLocalFile ? track.audioUrl : null;
   });

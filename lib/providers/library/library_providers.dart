@@ -77,6 +77,7 @@ final Provider<LibSource> libSourceProvider = Provider((ref) {
     db: ref.watch(libraryDatabaseProvider),
     library: ref.watch(libraryStoreProvider),
     episodeInUse: (id, url) => _episodeInUse(ref, id, url),
+    downloadDirectory: getApplicationDocumentsDirectory,
     hasEpisodeDownload: (id, url) async {
       try {
         return await ref

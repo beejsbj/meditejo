@@ -36,6 +36,70 @@ final _episodeFile = RegExp(
 );
 String? episodeFileId(String name) => _episodeFile.firstMatch(name)?.group(1);
 
+// episodeFileId excludes newlines. A single transfer keeps the original
+// metadata value, and each additional name must have the very same owner.
+Set<String> _downloadNames(String id, String? saved) {
+  if (saved == null) return {};
+  final names = saved.split('\n');
+  if (names.any((name) => episodeFileId(name) != id)) return {};
+  return names.toSet();
+}
+
+Future<({bool complete, bool pending})> _downloadState(String path) async {
+  // Check the temporary name first so an atomic rename cannot make both
+  // probes miss the transfer. Only the completed file is playable.
+  final partial = await FileSystemEntity.type('$path.part', followLinks: false);
+  final type = await FileSystemEntity.type(path, followLinks: false);
+  return (
+    complete: type == FileSystemEntityType.file,
+    pending: partial == FileSystemEntityType.file,
+  );
+}
+
+/// A Downloads row remembers only one URL, which can name either format.
+/// Before dropping a track keep the exact filenames of surviving transfers.
+Future<void> retainEpisodeDownloads(
+  LibraryDatabase db,
+  String id,
+  Future<Directory> Function()? downloadDirectory,
+) async {
+  final tracks = db.libTracks;
+  final meta = db.libraryMeta;
+  final key = Constant(LibraryDatabase.downloadKey('')) + tracks.id;
+  final owner = isLibCourseId(id) ? tracks.courseId : tracks.id;
+  final rows = await (db.select(tracks).join([
+    innerJoin(meta, meta.key.equalsExp(key)),
+  ])..where(owner.equals(id))).get();
+  if (rows.isEmpty) return;
+  Directory? directory;
+  try {
+    directory = await downloadDirectory?.call();
+  } catch (_) {
+    // Unavailable storage is not evidence that a download is gone.
+  }
+  for (final row in rows) {
+    final track = row.readTable(tracks);
+    final marker = row.readTable(meta);
+    final current = audioFileName(track.id, track.id, track.audioUrl);
+    final names = _downloadNames(track.id, marker.value);
+    if (episodeFileId(current) == track.id) names.add(current);
+    final surviving = <String>[];
+    for (final name in names) {
+      if (directory != null) {
+        final state = await _downloadState('${directory.path}/$name');
+        if (!state.complete && !state.pending) continue;
+      }
+      surviving.add(name);
+    }
+    final value = surviving.join('\n');
+    if (surviving.isEmpty) {
+      await (db.delete(meta)..where((m) => m.key.equals(marker.key))).go();
+    } else if (value != marker.value) {
+      await db.setMeta(marker.key, value);
+    }
+  }
+}
+
 Future<String?> previousEpisodeDownload(
   LibraryDatabase db,
   Directory directory,
@@ -45,21 +109,22 @@ Future<String?> previousEpisodeDownload(
   if (id == null) return null;
   final key = LibraryDatabase.downloadKey(id);
   final saved = await db.metaValue(key);
-  if (saved == null || episodeFileId(saved) != id) return null;
-  final path = '${directory.path}/$saved';
-  // Check the temporary name first so an atomic rename cannot make both
-  // probes miss the transfer. Only the completed file is playable.
-  final partial = await FileSystemEntity.type('$path.part', followLinks: false);
-  final type = await FileSystemEntity.type(path, followLinks: false);
-  if (type == FileSystemEntityType.notFound &&
-      partial != FileSystemEntityType.file) {
+  if (saved == null) return null;
+  var pending = false;
+  for (final candidate in _downloadNames(id, saved)) {
+    final path = '${directory.path}/$candidate';
+    final state = await _downloadState(path);
+    if (state.complete) return path;
+    pending |= state.pending;
+  }
+  if (!pending) {
     // The file may have been removed outside the app. Keep a newer record
     // if the download changed while we checked the filesystem.
     await (db.delete(
       db.libraryMeta,
     )..where((m) => m.key.equals(key) & m.value.equals(saved))).go();
   }
-  return type == FileSystemEntityType.file ? path : null;
+  return null;
 }
 
 /// Downloads can still list the old format after a confirmed episode changes
@@ -74,11 +139,12 @@ Future<void> deleteEpisodeDownloads(
   await db.transaction(() async {
     final key = LibraryDatabase.downloadKey(id);
     final saved = await db.metaValue(key);
-    final names = {name, ?saved};
-    if (name == saved) {
+    final names = _downloadNames(id, saved);
+    if (names.contains(name)) {
       final current = await db.trackById(id);
       if (current != null) names.add(audioFileName(id, id, current.audioUrl));
     }
+    names.add(name);
     for (final candidate in names) {
       if (episodeFileId(candidate) != id) continue;
       final path = '${directory.path}/$candidate';

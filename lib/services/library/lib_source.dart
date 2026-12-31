@@ -35,6 +35,7 @@ class LibSource
     required this.library,
     this.onCourseAvailabilityChanged,
     this.hasEpisodeDownload,
+    this.downloadDirectory,
     Future<bool> Function(String id, String url)? episodeInUse,
   }) : episodeInUse = episodeInUse ?? hasEpisodeDownload;
 
@@ -43,6 +44,7 @@ class LibSource
 
   /// The app's downloads live outside the library database.
   final Future<bool> Function(String id, String url)? hasEpisodeDownload;
+  final Future<Directory> Function()? downloadDirectory;
 
   /// History, pins and download records outside SQLite.
   final Future<bool> Function(String id, String url)? episodeInUse;
@@ -339,6 +341,7 @@ class LibSource
         await library.remove(child.id);
       }
       await db.transaction(() async {
+        await retainEpisodeDownloads(db, id, downloadDirectory);
         paths.addAll(await db.deleteCourse(id));
         await PendingEpisodes.retainOwned(db, id, children, episodeInUse);
       });
@@ -349,7 +352,10 @@ class LibSource
       // A session inside a course belongs to the course: taking it out of the
       // library as its own entry leaves the course (and its audio) alone.
       if ((await db.trackById(id))?.courseId == null) {
-        final path = await db.deleteTrack(id);
+        final path = await db.transaction(() async {
+          await retainEpisodeDownloads(db, id, downloadDirectory);
+          return db.deleteTrack(id);
+        });
         if (path != null) paths.add(path);
         removed.add(id);
       }

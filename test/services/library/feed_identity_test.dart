@@ -68,6 +68,7 @@ void main() {
       db: db,
       library: store,
       hasEpisodeDownload: downloaded,
+      downloadDirectory: () async => dir,
       episodeInUse: (id, url) async =>
           external.contains(id) || await downloaded(id, url),
     );
@@ -281,32 +282,129 @@ void main() {
     expect(await db.positionOf(saved), position);
   });
 
-  for (final viaOldName in [false, true]) {
-    test('remove both completed formats via old name = $viaOldName', () async {
+  Future<ImportResult> single(ImportPreview view, String guid) => service.add(
+    view,
+    ImportChoice(
+      kind: LibraryKind.single,
+      group: LibraryGroup.practice,
+      episodeId: guid,
+    ),
+  );
+
+  for (final removed in [null, LibraryKind.course, LibraryKind.single]) {
+    final standalone = removed == LibraryKind.single;
+    final context = removed == null ? 'track kept' : '${removed.name} removed';
+    for (final viaOldName in [false, true]) {
+      test(
+        'remove both completed formats via old name = $viaOldName ($context)',
+        () async {
+          body = item('café', 'Seated', rotated);
+          await add(await service.resolve(url), 'café');
+          if (standalone) {
+            await source.remove(course);
+            await single(await service.resolve(url), 'café');
+          }
+          final updated = removed == null ? switched : '$switched#t=30';
+          final mp3 = audioFileName(saved, saved, rotated);
+          final m4a = audioFileName(saved, saved, updated);
+          final old = File('${dir.path}/$mp3');
+          final current = File('${dir.path}/$m4a');
+          final partial = await old.rename('${old.path}.part');
+          body = item('café', 'Updated', updated);
+          if (standalone) {
+            await single(await service.resolve(url), 'café');
+          } else {
+            expect((await refresh.refreshAll(force: true)).failed, 0);
+          }
+          expect(await previousEpisodeDownload(db, dir, m4a), isNull);
+          await current.writeAsBytes([1, 2, 3]);
+          await partial.rename(old.path);
+          final otherId = id('other');
+          final other = audioFileName(otherId, otherId, updated);
+          final untouched = [
+            File('${dir.path}/$saved-$saved.wav'),
+            if (removed != null) File('${dir.path}/$saved-$saved.m4a'),
+            File('${dir.path}/$other'),
+            File('${old.path}.part'),
+            File('${current.path}.part'),
+          ];
+          for (final file in untouched) {
+            await file.writeAsBytes([4, 5]);
+          }
+          if (removed != null) {
+            await source.remove(standalone ? saved : course);
+            await stop();
+            start();
+            expect(await db.trackById(saved), isNull);
+          }
+          expect(await previousEpisodeDownload(db, dir, m4a), old.path);
+          expect(await old.readAsString(), 'audio');
+          expect(await current.readAsBytes(), [1, 2, 3]);
+          await deleteEpisodeDownloads(db, dir, viaOldName ? mp3 : m4a);
+          expect(
+            await db.metaValue(LibraryDatabase.downloadKey(saved)),
+            isNull,
+          );
+          await stop();
+          start();
+          expect(await old.exists(), isFalse);
+          expect(await current.exists(), isFalse);
+          for (final file in untouched) {
+            expect(await file.readAsBytes(), [4, 5]);
+          }
+          expect(await previousEpisodeDownload(db, dir, m4a), isNull);
+          expect((await episodeAliases(db, url)).byId, {id('café'): saved});
+          if (removed == null) {
+            expect((await db.trackById(saved))?.audioUrl, switched);
+            expect(await db.positionOf(saved), position);
+          }
+        },
+      );
+    }
+  }
+
+  test(
+    'removing a Single keeps the old transfer until Downloads removes it',
+    () async {
       body = item('café', 'Seated', rotated);
       await add(await service.resolve(url), 'café');
-      final mp3 = audioFileName(saved, saved, rotated);
-      final m4a = audioFileName(saved, saved, switched);
-      final old = File('${dir.path}/$mp3');
-      final current = File('${dir.path}/$m4a');
+      await source.remove(course);
+      await single(await service.resolve(url), 'café');
+      final old = File('${dir.path}/${audioFileName(saved, saved, rotated)}');
       final partial = await old.rename('${old.path}.part');
       body = item('café', 'Updated', switched);
-      expect((await refresh.refreshAll(force: true)).failed, 0);
-      expect(await previousEpisodeDownload(db, dir, m4a), isNull);
-      await current.writeAsBytes([1, 2, 3]);
+      await single(await service.resolve(url), 'café');
+      await source.remove(saved);
       await partial.rename(old.path);
-      expect(await previousEpisodeDownload(db, dir, m4a), old.path);
-      await deleteEpisodeDownloads(db, dir, viaOldName ? mp3 : m4a);
-      expect(await db.metaValue(LibraryDatabase.downloadKey(saved)), isNull);
       await stop();
       start();
+      final current = audioFileName(saved, saved, switched);
+      expect(await File('${dir.path}/$current').exists(), isFalse);
+      final path = await previousEpisodeDownload(db, dir, current);
+      expect(path, old.path);
+      expect(await File(path!).readAsString(), 'audio');
+      await deleteEpisodeDownloads(db, dir, current);
       expect(await old.exists(), isFalse);
-      expect(await current.exists(), isFalse);
-      expect(await previousEpisodeDownload(db, dir, m4a), isNull);
-      expect((await db.trackById(saved))?.audioUrl, switched);
-      expect(await db.positionOf(saved), position);
-    });
-  }
+      expect(await db.metaValue(LibraryDatabase.downloadKey(saved)), isNull);
+    },
+  );
+
+  test('removal drops speculative filenames without following links', () async {
+    body = item('café', 'Seated', rotated);
+    await add(await service.resolve(url), 'café');
+    final old = File('${dir.path}/${audioFileName(saved, saved, rotated)}');
+    final other = await old.rename('${dir.path}/other.mp3');
+    body = item('café', 'Updated', switched);
+    await refresh.refreshAll(force: true);
+    final key = LibraryDatabase.downloadKey(saved);
+    expect(await db.metaValue(key), audioFileName(saved, saved, rotated));
+    final link = await Link(old.path).create(other.path);
+    await source.remove(course);
+    expect(await db.metaValue(key), isNull);
+    await deleteEpisodeDownloads(db, dir, audioFileName(saved, saved, rotated));
+    expect(await link.exists(), isTrue);
+    expect(await other.readAsString(), 'audio');
+  });
 
   test('removal uses the exact downloaded enclosure with a fragment', () async {
     const media = 'https://example.invalid/talk.mp3#t=30';
@@ -368,11 +466,18 @@ void main() {
     body += replacement + safe;
     expect((await refresh.refreshAll(force: true)).deferredEpisodes, 1);
     await source.remove(course);
-    expect(await db.metaValue(key), isNull);
+    await stop();
+    start();
+    expect(await db.metaValue(key), m4a);
+    expect(await previousEpisodeDownload(db, dir, mp3), path);
     body = replacement + safe;
     expect((await add(await service.resolve(url))).deferredEpisodes, 1);
     expect(await db.trackById(saved), isNull);
     expect(await File(path).readAsBytes(), [1, 2, 3]);
+    await deleteEpisodeDownloads(db, dir, mp3);
+    expect(await db.metaValue(key), isNull);
+    expect(await File(path).exists(), isFalse);
+    expect(await File('${dir.path}/$other').readAsBytes(), [9, 8]);
   });
 
   test(
@@ -469,15 +574,6 @@ void main() {
     expect((await db.trackById(id('plain')))?.title, 'Updated');
     expect((trimmed.deferredEpisodes, report.deferredEpisodes), (1, 1));
   });
-
-  Future<ImportResult> single(ImportPreview view, String guid) => service.add(
-    view,
-    ImportChoice(
-      kind: LibraryKind.single,
-      group: LibraryGroup.practice,
-      episodeId: guid,
-    ),
-  );
 
   test(
     'saving another Single keeps a conflict on a standalone episode',
