@@ -6,6 +6,10 @@ import 'package:medito/constants/strings/shared_preference_constants.dart';
 import 'package:medito/constants/types/type_constants.dart';
 import 'package:medito/models/local_all_stats.dart';
 import 'package:medito/models/local_audio_completed.dart';
+import 'package:medito/models/cues/cue_settings.dart';
+import 'package:medito/models/player/playback_request.dart';
+import 'package:medito/services/audio/native_cue_controller.dart';
+import 'package:medito/utils/pending_end_screen.dart';
 import 'package:medito/utils/stats_manager.dart';
 import 'package:medito/utils/stats_updater.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -49,6 +53,134 @@ void main() {
     manager.resetForTesting();
   });
 
+  test('a new player wins while removal of an old end is pending', () async {
+    const request = PlaybackRequest(
+      trackId: 'talk',
+      fileId: 'file',
+      title: 'A talk',
+      description: '',
+      coverUrl: '',
+      remoteUrl: '',
+      duration: 600000,
+      hasBackgroundSound: false,
+    );
+    await PendingEndScreen.start(
+      prefs,
+      request,
+      null,
+      now: now.subtract(const Duration(minutes: 10)),
+    );
+    final oldId = PendingEndScreen.sessionIdFor(request);
+    final removed = Completer<void>();
+    final release = Completer<void>();
+    store.onRemove = (key, persist) async {
+      final result = await persist();
+      if (key == 'flutter.${PendingEndScreen.prefsKey}') {
+        removed.complete();
+        await release.future;
+      }
+      return result;
+    };
+    final entry = await PendingEndScreen.claimCompleted(
+      prefs,
+      now: now,
+      readTerminal: (_) async => now.millisecondsSinceEpoch,
+    );
+    final acknowledgement = entry!.presented();
+    await removed.future;
+    PendingEndScreen.playerMounted();
+    addTearDown(PendingEndScreen.playerUnmounted);
+    await PendingEndScreen.start(prefs, request, null, now: now);
+    release.complete();
+    await acknowledgement;
+    final newId = PendingEndScreen.sessionIdFor(request);
+    expect(newId, isNotNull);
+    expect(newId, isNot(oldId));
+    await prefs.reload();
+    final saved =
+        jsonDecode(prefs.getString(PendingEndScreen.prefsKey)!) as Map;
+    expect(saved['sessionId'], newId);
+  });
+
+  test(
+    '91% credit and repeat receipts never recover an unfinished session',
+    () async {
+      const request = PlaybackRequest(
+        trackId: 'new',
+        fileId: 'file',
+        title: 'A talk',
+        description: '',
+        coverUrl: '',
+        remoteUrl: '',
+        duration: 600000,
+        hasBackgroundSound: false,
+      );
+      final start = now.subtract(const Duration(minutes: 20));
+      final credit = payload(end: start.millisecondsSinceEpoch + 546000)
+        ..[TypeConstants.fileIdKey] = request.fileId;
+      final repeat = payload()..[TypeConstants.fileIdKey] = request.fileId;
+      String? configured;
+      int? terminal;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(NativeCueController.channel, (
+        call,
+      ) async {
+        if (call.method == 'configure') {
+          configured = (call.arguments as Map)['endScreenId'] as String;
+          return null;
+        }
+        expect(call.method, 'terminalTime');
+        return call.arguments == configured ? terminal : null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          NativeCueController.channel,
+          null,
+        ),
+      );
+      await PendingEndScreen.start(prefs, request, null, now: start);
+      await NativeCueController.configure(
+        const CueSettings(endSilenceMinutes: 2),
+        request,
+      );
+      expect(configured, isNotNull);
+      Future<PendingEndScreenEntry?> take() => PendingEndScreen.claimCompleted(
+        prefs,
+        now: now.add(const Duration(minutes: 3)),
+        readTerminal: NativeCueController.terminalTime,
+      );
+
+      // The first pass crossed 90%, then Dart died and Android replayed credit.
+      expect(await handleStats(credit), isTrue);
+      await restart();
+      expect(await handleStats(credit), isTrue);
+      expect(await take(), isNull);
+
+      // A repeat and the voice reaching its end still leave silence to run.
+      expect(await handleRepeatPlaythrough(repeat), isTrue);
+      await restart();
+      expect(await handleRepeatPlaythrough(repeat), isTrue);
+      expect(await take(), isNull);
+
+      // Only the native end of the silence supplies a terminal time.
+      terminal = now.add(const Duration(minutes: 2)).millisecondsSinceEpoch;
+      await restart();
+      final entry = (await take())!;
+      expect(entry.completedAt.millisecondsSinceEpoch, terminal);
+      expect(await take(), isNull);
+      expect(prefs.getString(PendingEndScreen.prefsKey), isNotNull);
+      await entry.presented();
+      await restart();
+      expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
+      expect(await take(), isNull);
+      final stats = await manager.localAllStats;
+      expect(stats.totalTracksCompleted, 1);
+      expect(stats.totalTimeListened, 1200000);
+      expect(stats.completionReceipts, hasLength(2));
+    },
+  );
+
   test(
     'normal completion survives restart and replays exactly once across midnight',
     () async {
@@ -70,6 +202,32 @@ void main() {
       ]);
     },
   );
+
+  test('a late iOS repeat stays with the original same-file play', () async {
+    final end = DateTime(2026, 10, 15, 0, 3).millisecondsSinceEpoch;
+    final first = payload(end: end);
+    final repeat = payload(end: end + 600000);
+    expect(await handleStats(first), isTrue);
+    expect(await handleStats(payload(duration: 200000)), isTrue);
+    for (var i = 0; i < 2; i++) {
+      expect(
+        await handleRepeatPlaythrough(
+          repeat,
+          sessionTimestamp: sessionHistoryTimestamp(first),
+        ),
+        isTrue,
+      );
+      await restart();
+      final stats = await manager.localAllStats;
+      expect(stats.audioCompleted!.first.timestamp, end - 600000);
+      expect(stats.audioCompleted!.map((row) => row.durationMs), [
+        1200000,
+        200000,
+      ]);
+      expect(stats.totalTimeListened, 1400000);
+      expect(stats.completionReceipts, hasLength(3));
+    }
+  });
 
   test(
     'repeated play-throughs persist distinct receipts without new sessions',

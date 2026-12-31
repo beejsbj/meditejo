@@ -27,6 +27,7 @@ import 'package:medito/services/content/content_source.dart';
 import 'package:medito/services/review_service.dart';
 import 'package:medito/src/audio_pigeon.g.dart' hide Track;
 import 'package:medito/src/audio_pigeon.g.dart' as pigeon show Track;
+import 'package:medito/utils/pending_end_screen.dart';
 import 'package:medito/views/end_screen/end_screen_view.dart';
 import 'package:medito/views/home/previews/stats_fixtures.dart';
 import 'package:medito/views/player/player_view.dart';
@@ -42,6 +43,8 @@ PlaybackState _state({
   required int positionMs,
   required int durationMs,
   bool playing = false,
+  PlaybackRequest? source,
+  String? endScreenId,
 }) {
   return PlaybackState(
     isPlaying: playing,
@@ -53,9 +56,10 @@ PlaybackState _state({
     speed: Speed(speed: 1),
     volume: 100,
     track: pigeon.Track(
-      id: '',
+      endScreenId: endScreenId,
+      id: source?.trackId ?? '',
       title: '',
-      fileId: '',
+      fileId: source?.fileId ?? '',
       description: '',
       imageUrl: '',
       artist: '',
@@ -68,6 +72,14 @@ class _FakePlayer extends PlayerProvider {
 
   final PlaybackRequest initial;
   final played = <PlaybackRequest>[];
+  String? _playId;
+  PlaybackState completion() => _state(
+    completed: true,
+    positionMs: 60000,
+    durationMs: 60000,
+    source: played.last,
+    endScreenId: _playId,
+  );
   int stops = 0;
 
   @override
@@ -75,6 +87,7 @@ class _FakePlayer extends PlayerProvider {
 
   @override
   Future<void> play(PlaybackRequest request) async {
+    _playId = PendingEndScreen.sessionIdFor(request);
     played.add(request);
     state = request;
   }
@@ -262,6 +275,20 @@ class _NextTrack extends Tracks {
   Future<Track> build({required String trackId}) async => _nextTrack;
 }
 
+class _RecoveryStore extends MemorySessionStore {
+  final cleared = <(String, String)>[];
+
+  @override
+  Future<void> clearRecoveredPosition(
+    String trackId,
+    String fileId, {
+    DateTime? completedAt,
+  }) async {
+    cleared.add((trackId, fileId));
+  }
+}
+
+final _recoveryStore = _RecoveryStore();
 final _courseOverrides = [
   cueScopeForRequestProvider.overrideWith(
     (ref, request) async =>
@@ -269,7 +296,7 @@ final _courseOverrides = [
   ),
   contentSourcesProvider.overrideWithValue([_Course()]),
   tracksProvider(trackId: 'fake-b').overrideWith(_NextTrack.new),
-  libraryStoreProvider.overrideWithValue(MemorySessionStore()),
+  libraryStoreProvider.overrideWithValue(_recoveryStore),
 ];
 
 const _autoplay = CueSettings(autoplay: true, interludeSeconds: 5);
@@ -327,6 +354,8 @@ void main() {
     audio.updatePlaybackState(
       _state(
         completed: false,
+        source: _timer,
+        endScreenId: player._playId,
         positionMs: 120000,
         durationMs: 600000,
         playing: true,
@@ -417,6 +446,121 @@ void main() {
     },
   );
 
+  testWidgets('a surviving player recovers a missed end once on resume', (
+    tester,
+  ) async {
+    _recoveryStore.cleared.clear();
+    final player = _FakePlayer(_first);
+    await tester.pumpWidget(
+      _player(
+        player: player,
+        prefs: _prefsWith(const CueSettings()),
+        overrides: _courseOverrides,
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final id = PendingEndScreen.sessionIdFor(_first)!;
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(PlayerView)),
+    );
+    final audio = container.read(audioStateProvider.notifier);
+    final prefs = container.read(sharedPreferencesProvider);
+    final saved = prefs.getString(PendingEndScreen.prefsKey)!;
+    // A matching Android session remains authoritative after clock rewind.
+    final end = DateTime.now().subtract(const Duration(minutes: 10));
+    PendingEndScreen.readTerminal = (key) async =>
+        key == id ? end.millisecondsSinceEpoch : null;
+    addTearDown(() => PendingEndScreen.readTerminal = null);
+    _setLifecycle(tester, [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]);
+    // No completed PlaybackState. Recovery must still schedule a frame
+    // and leave the native bell tail alone.
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    expect(_recoveryStore.cleared, [(_first.trackId, _first.fileId)]);
+    final screen = find.byType(EndScreenView, skipOffstage: false);
+    final route = ModalRoute.of(tester.element(screen))!;
+    // Mounted at animation zero, still transparent or offscreen.
+    expect(route.animation!.value, 0);
+    expect(prefs.getString(PendingEndScreen.prefsKey), saved);
+
+    // First visible test frame, well before disposal of the outgoing player.
+    await tester.pump(route.transitionDuration ~/ 2);
+    expect(route.animation!.isAnimating, isTrue);
+    expect(find.byType(PlayerView, skipOffstage: false), findsOneWidget);
+    final viewport = tester.view.physicalSize / tester.view.devicePixelRatio;
+    expect(tester.getRect(screen).overlaps(Offset.zero & viewport), isTrue);
+    for (final fade in tester.widgetList<FadeTransition>(
+      find.ancestor(of: screen, matching: find.byType(FadeTransition)),
+    )) {
+      expect(fade.opacity.value, greaterThan(0));
+    }
+    final afterFrame = prefs.getString(PendingEndScreen.prefsKey);
+    expect(afterFrame, isNull);
+    expect(player.stops, 0);
+    audio.updatePlaybackState(player.completion());
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(EndScreenView, skipOffstage: false), findsOneWidget);
+    expect(player.stops, 0);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 4));
+
+    // Relaunch using only the snapshot taken before the old player disposed.
+    SharedPreferences.setMockInitialValues({
+      PendingEndScreen.prefsKey: ?afterFrame,
+    });
+    final restarted = await SharedPreferences.getInstance();
+    expect(await PendingEndScreen.claimCompleted(restarted), isNull);
+  });
+
+  testWidgets('inactive replacement keeps the request until a resumed frame', (
+    tester,
+  ) async {
+    final player = _FakePlayer(_first);
+    await tester.pumpWidget(
+      _player(
+        player: player,
+        prefs: _prefsWith(const CueSettings()),
+        overrides: _courseOverrides,
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final prefs = ProviderScope.containerOf(
+      tester.element(find.byType(PlayerView)),
+    ).read(sharedPreferencesProvider);
+    final id = PendingEndScreen.sessionIdFor(_first)!;
+    final saved = prefs.getString(PendingEndScreen.prefsKey)!;
+    PendingEndScreen.readTerminal = (key) async =>
+        key == id ? DateTime.now().millisecondsSinceEpoch : null;
+    addTearDown(() => PendingEndScreen.readTerminal = null);
+    PendingEndScreen.completions.value++;
+    await tester.idle();
+    await tester.pump();
+    await tester.pump();
+    _setLifecycle(tester, [AppLifecycleState.inactive]);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(find.byType(PlayerView, skipOffstage: false), findsNothing);
+    expect(prefs.getString(PendingEndScreen.prefsKey), saved);
+    expect(await PendingEndScreen.claimCompleted(prefs), isNull);
+    _setLifecycle(tester, [AppLifecycleState.resumed]);
+    await tester.pump();
+    expect(find.byType(EndScreenView), findsOneWidget);
+    expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 4));
+  });
+
   testWidgets('autoplay starts the next session while the screen is locked', (
     tester,
   ) async {
@@ -459,9 +603,7 @@ void main() {
     ]);
     expect(tester.binding.framesEnabled, isFalse);
 
-    audio.updatePlaybackState(
-      _state(completed: true, positionMs: 60000, durationMs: 60000),
-    );
+    audio.updatePlaybackState(player.completion());
     await tester.pump(const Duration(seconds: 4));
     expect(player.played, hasLength(1), reason: 'the interlude is 5 s');
     await tester.pump(const Duration(seconds: 2));
@@ -542,9 +684,7 @@ void main() {
       ),
     );
     await tester.pump();
-    audio.updatePlaybackState(
-      _state(completed: true, positionMs: 60000, durationMs: 60000),
-    );
+    audio.updatePlaybackState(player.completion());
     for (var i = 0; i < 8; i++) {
       await tester.pump(const Duration(seconds: 1));
     }
@@ -612,9 +752,7 @@ void main() {
 
     // The voice ends: the mixer pauses (fading) through the interlude, but
     // the session goes on.
-    audio.updatePlaybackState(
-      _state(completed: true, positionMs: 60000, durationMs: 60000),
-    );
+    audio.updatePlaybackState(player.completion());
     await tester.pump(const Duration(seconds: 1));
     expect(mixer().inSession, isTrue);
     expect(mixer().playing, isFalse);
@@ -632,9 +770,7 @@ void main() {
 
     // The last session ends naturally: the end screen opens and the mixer's
     // session ends with it.
-    audio.updatePlaybackState(
-      _state(completed: true, positionMs: 60000, durationMs: 60000),
-    );
+    audio.updatePlaybackState(player.completion());
     // Before the frame the end screen waits for (none comes while the
     // screen is locked): the mix's session is already over.
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
@@ -675,9 +811,12 @@ void main() {
     );
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    final audio = ProviderScope.containerOf(
+    final container = ProviderScope.containerOf(
       tester.element(find.byType(PlayerView)),
-    ).read(audioStateProvider.notifier);
+    );
+    final prefs = container.read(sharedPreferencesProvider);
+    final audio = container.read(audioStateProvider.notifier);
+    expect(prefs.getString(PendingEndScreen.prefsKey), isNotNull);
     audio.updatePlaybackState(
       _state(
         completed: false,
@@ -687,9 +826,7 @@ void main() {
       ),
     );
     await tester.pump();
-    audio.updatePlaybackState(
-      _state(completed: true, positionMs: 60000, durationMs: 60000),
-    );
+    audio.updatePlaybackState(player.completion());
     await tester.pump(const Duration(seconds: 1));
 
     // Back, with the interlude still running.
@@ -699,6 +836,7 @@ void main() {
     await tester.pump(const Duration(seconds: 10));
     await tester.pumpAndSettle();
 
+    expect(prefs.getString(PendingEndScreen.prefsKey), isNull);
     expect(
       player.played,
       hasLength(1),
@@ -726,9 +864,7 @@ void main() {
       _state(completed: false, positionMs: 1000, durationMs: 60000),
     );
     await tester.pump();
-    audio.updatePlaybackState(
-      _state(completed: true, positionMs: 60000, durationMs: 60000),
-    );
+    audio.updatePlaybackState(player.completion());
     await tester.pump();
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));

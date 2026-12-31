@@ -56,6 +56,7 @@ class MainActivity : FlutterFragmentActivity(), MeditoAndroidAudioServiceManager
     // started the app is read once (audio is copied to the cache off the main
     // thread) and handed to Dart when it asks; later shares are pushed.
     private var shareChannel: MethodChannel? = null
+    private var stopWatchingTerminal: (() -> Unit)? = null
     private var initialShare: Deferred<Map<String, Any?>?>? = null
 
     // Resolves YouTube links through NewPipeExtractor; owns worker threads that
@@ -106,7 +107,8 @@ class MainActivity : FlutterFragmentActivity(), MeditoAndroidAudioServiceManager
 
         ApkUpdaterBridge(this, activityScope).attach(flutterEngine.dartExecutor.binaryMessenger)
         SoundscapeBridge.attach(this, flutterEngine.dartExecutor.binaryMessenger)
-        CueChannel.attach(flutterEngine.dartExecutor.binaryMessenger)
+        stopWatchingTerminal?.invoke()
+        stopWatchingTerminal = CueChannel.attach(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         PauseMapChannel.attach(this, flutterEngine.dartExecutor.binaryMessenger)
         folderImportBridge.attach(flutterEngine.dartExecutor.binaryMessenger, folderPickerLauncher)
 
@@ -318,6 +320,8 @@ class MainActivity : FlutterFragmentActivity(), MeditoAndroidAudioServiceManager
     }
 
     override fun onDestroy() {
+        stopWatchingTerminal?.invoke()
+        stopWatchingTerminal = null
         youtubeBridge?.dispose()
         youtubeBridge = null
         folderImportBridge.dispose()

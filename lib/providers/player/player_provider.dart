@@ -16,6 +16,7 @@ import 'package:medito/models/timer/timer_session.dart';
 
 import '../../models/player/repeat_mode.dart' as app_repeat;
 import '../../src/audio_pigeon.g.dart' as pigeon;
+import '../../utils/pending_end_screen.dart';
 import '../../utils/utils.dart';
 import 'audio_state_provider.dart';
 import 'playback_source.dart';
@@ -56,8 +57,9 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     // The audio state outlives sessions; drop the previous track's (possibly
     // completed, full-position) values so nothing reads them as this one's.
     final generation = ++_generation;
-    ref.read(audioStateProvider.notifier).resetState();
-    await _playTrack(request, generation);
+    final endScreenId = PendingEndScreen.sessionIdFor(request);
+    ref.read(audioStateProvider.notifier).resetState(endScreenId: endScreenId);
+    await _playTrack(request, generation, endScreenId);
     if (generation != _generation) return;
     // Resuming: the player is already preparing the file, and a seek issued
     // now is applied as soon as it is ready.
@@ -169,7 +171,11 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     return const [];
   }
 
-  Future<void> _playTrack(PlaybackRequest request, int generation) async {
+  Future<void> _playTrack(
+    PlaybackRequest request,
+    int generation,
+    String? endScreenId,
+  ) async {
     final scope = await ref.read(cueScopeForRequestProvider(request).future);
     if (generation != _generation) return;
     // The stats page counts this session as the same kind, in the same
@@ -224,6 +230,7 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
         : ref.read(repeatStateProvider);
 
     final trackData = pigeon.Track(
+      endScreenId: endScreenId,
       id: request.trackId,
       title: request.title,
       fileId: request.fileId,
@@ -343,7 +350,10 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
           'Calling playAudio with url: $url (attempt ${attempt + 1})',
         );
 
-        await _api.playAudio(pigeon.AudioData(url: url, track: trackData));
+        final accepted = await _api.playAudio(
+          pigeon.AudioData(url: url, track: trackData),
+        );
+        if (!accepted) throw StateError('Android rejected audio playback');
 
         AppLogger.d('PLAYER', 'playAudio call succeeded');
         return;

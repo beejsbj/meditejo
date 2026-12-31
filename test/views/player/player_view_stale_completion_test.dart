@@ -14,6 +14,7 @@ import 'package:medito/providers/review_service_provider.dart';
 import 'package:medito/providers/stats_provider.dart';
 import 'package:medito/services/review_service.dart';
 import 'package:medito/src/audio_pigeon.g.dart';
+import 'package:medito/utils/pending_end_screen.dart';
 import 'package:medito/views/end_screen/end_screen_view.dart';
 import 'package:medito/views/home/previews/stats_fixtures.dart';
 import 'package:medito/views/player/player_view.dart';
@@ -37,6 +38,7 @@ PlaybackState _state({
   required int positionMs,
   bool playing = false,
   String trackId = 'welcome',
+  String? endScreenId,
 }) {
   return PlaybackState(
     isPlaying: playing,
@@ -50,7 +52,8 @@ PlaybackState _state({
     track: Track(
       id: trackId,
       title: '',
-      fileId: '',
+      fileId: _welcome.fileId,
+      endScreenId: endScreenId,
       description: '',
       imageUrl: '',
       artist: '',
@@ -138,6 +141,9 @@ void main() {
       addTearDown(
         () => messenger.setMockMethodCallHandler(healthChannel, null),
       );
+      final previousPrefs = await SharedPreferences.getInstance();
+      await PendingEndScreen.start(previousPrefs, _welcome, null);
+      final previousId = PendingEndScreen.sessionIdFor(_welcome)!;
       final player = _FakePlayer();
       await tester.pumpWidget(
         PreviewShell(
@@ -170,7 +176,8 @@ void main() {
 
       // While the new track loads: play() resets the state, then iOS
       // re-emits the old completed state until setUrl clears it.
-      audio.resetState();
+      final currentId = PendingEndScreen.sessionIdFor(_welcome)!;
+      audio.resetState(endScreenId: currentId);
       await tester.pump();
       audio.updatePlaybackState(
         _state(completed: true, positionMs: 164028, trackId: 'onboarding'),
@@ -182,7 +189,12 @@ void main() {
 
       // The new track loads and plays.
       audio.updatePlaybackState(
-        _state(completed: false, positionMs: 0, playing: true),
+        _state(
+          completed: false,
+          positionMs: 10000,
+          playing: true,
+          endScreenId: currentId,
+        ),
       );
       player.loaded.complete();
       await tester.pump();
@@ -197,8 +209,30 @@ void main() {
             'Opening and starting a session must never request Health permission',
       );
 
-      // It finishes: now the end screen opens.
-      audio.updatePlaybackState(_state(completed: true, positionMs: 48024));
+      // A delayed completion for the same file, after the new gate armed.
+      final prefs = ProviderScope.containerOf(
+        tester.element(find.byType(PlayerView)),
+      ).read(sharedPreferencesProvider);
+      final saved = prefs.getString(PendingEndScreen.prefsKey)!;
+      final callback = AudioStateProvider(audio);
+      callback.updatePlaybackState(
+        _state(completed: true, positionMs: 48024, endScreenId: previousId),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(EndScreenView), findsNothing);
+      expect(prefs.getString(PendingEndScreen.prefsKey), saved);
+      expect(
+        ProviderScope.containerOf(
+          tester.element(find.byType(PlayerView)),
+        ).read(audioStateProvider).position,
+        10000,
+      );
+
+      // No intervening poll. Its own completion must still reach the listener.
+      callback.updatePlaybackState(
+        _state(completed: true, positionMs: 48024, endScreenId: currentId),
+      );
       await tester.pump();
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));

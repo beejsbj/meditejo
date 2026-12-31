@@ -2,6 +2,7 @@ package meditofoundation.medito
 
 import meditofoundation.medito.pigeon.CompletionData
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONException
@@ -12,6 +13,59 @@ object SharedPreferencesManager {
     private const val KEY_LAST_COMPLETED_TRACK = "lastCompletedTrack"
     private const val KEY_PENDING_REPEATS = "pendingRepeatPlaythroughs"
     private const val TAG = "SharedPreferencesManager"
+    private const val KEY_TERMINAL_SESSION = "terminalSession"
+    private const val KEY_TERMINAL_AT = "terminalAt"
+
+    // One bounded slot, independent of listening receipts and their ACKs.
+    // Commit both fields before notifying Dart or stopping the service.
+    fun saveTerminal(context: Context, sessionId: String, timestamp: Long) {
+        val saved = commitTerminal {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_TERMINAL_SESSION, sessionId)
+                .putLong(KEY_TERMINAL_AT, timestamp)
+                .commit()
+        }
+        if (!saved) Log.w(TAG, "Could not persist the session end")
+    }
+
+    private var terminalGeneration = 0L
+
+    // A failed commit can still update the cache and notify observers.
+    // Retry once with a fresh editor unless a newer end took the slot.
+    @Synchronized
+    internal fun commitTerminal(write: () -> Boolean): Boolean {
+        val generation = ++terminalGeneration
+        repeat(2) {
+            try {
+                if (write()) return true
+            } catch (_: Exception) {
+                // Storage failures must not prevent live teardown.
+            }
+            if (generation != terminalGeneration) return false
+        }
+        return false
+    }
+
+    // A replacement engine may be on Home before the service finishes.
+    // Listen to the committed session slot independently of the service's
+    // original playback client. The returned closure retains the weak listener.
+    fun observeTerminal(context: Context, changed: () -> Unit): () -> Unit {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == KEY_TERMINAL_SESSION) changed()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    // The matching Dart record is consumed once. Keep the evidence until
+    // overwritten so a lost method-channel reply can be retried safely.
+    fun terminalTime(context: Context, sessionId: String): Long? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getString(KEY_TERMINAL_SESSION, null) != sessionId) return null
+        return prefs.getLong(KEY_TERMINAL_AT, 0L).takeIf { it > 0 }
+    }
 
     fun saveCompletionData(context: Context, completionData: CompletionData): Boolean {
         return try {

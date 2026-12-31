@@ -51,12 +51,14 @@ class EndScreenView extends ConsumerStatefulWidget {
   /// before it could open): when the session finished. The screen then says
   /// which session it is about and offers one plain way back to Home.
   final DateTime? restoredFrom;
+  final VoidCallback? onPresented;
 
   const EndScreenView({
     super.key,
     required this.request,
     this.priorStats,
     this.restoredFrom,
+    this.onPresented,
   });
 
   @override
@@ -66,6 +68,45 @@ class EndScreenView extends ConsumerStatefulWidget {
 class _EndScreenViewState extends ConsumerState<EndScreenView>
     with TickerProviderStateMixin {
   final _animatedSwitcherKey = GlobalKey();
+  AppLifecycleListener? _presentation;
+
+  // A current Material route can still be fully transparent (Android) or
+  // translated outside the view (iOS). Check its paint path and actual bounds
+  // after layout instead of estimating visibility from transition duration.
+  bool _inView() {
+    final box = context.findRenderObject();
+    if (box == null || !box.attached || box.paintBounds.isEmpty) return false;
+    for (var child = box; child.parent != null; child = child.parent!) {
+      if (!child.parent!.paintsChild(child)) return false;
+    }
+    final bounds = MatrixUtils.transformRect(
+      box.getTransformTo(null),
+      box.paintBounds,
+    );
+    final view = View.of(context);
+    return bounds.overlaps(
+      Offset.zero & (view.physicalSize / view.devicePixelRatio),
+    );
+  }
+
+  void _afterFrame(Duration _) {
+    if (!mounted) return;
+    final binding = WidgetsBinding.instance;
+    final route = ModalRoute.of(context);
+    if (binding.lifecycleState != AppLifecycleState.resumed ||
+        route == null ||
+        !route.isCurrent ||
+        route.offstage ||
+        !_inView()) {
+      // Observe the next transition or resume frame without driving a timer
+      // or scheduling idle frames when the route is covered.
+      binding.addPostFrameCallback(_afterFrame);
+      return;
+    }
+    _presentation?.dispose();
+    _presentation = null;
+    widget.onPresented?.call();
+  }
 
   // While true, render stats from widget.priorStats. Flipped to false after
   // the entrance slide finishes — that frame change is what triggers the
@@ -92,6 +133,13 @@ class _EndScreenViewState extends ConsumerState<EndScreenView>
   @override
   void initState() {
     super.initState();
+    if (widget.onPresented != null) {
+      final binding = WidgetsBinding.instance;
+      _presentation = AppLifecycleListener(
+        onResume: binding.ensureVisualUpdate,
+      );
+      binding.addPostFrameCallback(_afterFrame);
+    }
     _checkNotificationPermission();
 
     _statsAnimationController = AnimationController(
@@ -160,6 +208,7 @@ class _EndScreenViewState extends ConsumerState<EndScreenView>
 
   @override
   void dispose() {
+    _presentation?.dispose();
     _statsAnimationController.dispose();
     _reminderAnimationController.dispose();
     super.dispose();

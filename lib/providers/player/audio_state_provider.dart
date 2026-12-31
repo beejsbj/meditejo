@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:medito/providers/player/ios_audio_handler.dart';
 import 'package:medito/providers/player/player_provider.dart';
 import 'package:medito/services/audio/extended_playback.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -67,6 +68,15 @@ class AudioStateProvider implements MeditoAudioServiceCallbackApi {
 }
 
 class AudioStateNotifier extends Notifier<PlaybackState> {
+  AudioStateNotifier({this.iosHandler});
+
+  final IosAudioHandler? iosHandler;
+
+  // Reject stale events before they can also clear Resume or stop the mix.
+  String? _endScreenId;
+  bool _accepts(Track track) =>
+      _endScreenId == null || track.endScreenId == _endScreenId;
+
   @override
   PlaybackState build() {
     final initialState = PlaybackState(
@@ -88,51 +98,60 @@ class AudioStateNotifier extends Notifier<PlaybackState> {
       ),
     );
 
-    if (Platform.isIOS) {
+    final handler = iosHandler ?? (Platform.isIOS ? iosAudioHandler : null);
+    if (handler != null) {
       var mediaPositionMs = 0;
       var mediaDurationMs = 0;
-      // As on Android, a guided session reads as if the recording were longer
-      // by its Extend; on iOS all of it comes after the recording.
-      void extend() {
-        final extended = extendedIosPlayback(
-          positionMs: mediaPositionMs,
-          mediaDurationMs: mediaDurationMs,
-          extensionMs: iosAudioHandler.extensionMs,
-          extensionRemainingMs: iosAudioHandler.extensionRemainingMs,
-        );
-        state = state.copyWith(
-          position: extended.positionMs,
-          duration: extended.durationMs,
-        );
-      }
+      ({int positionMs, int durationMs}) extended({bool completed = false}) =>
+          extendedIosPlayback(
+            positionMs: mediaPositionMs,
+            mediaDurationMs: mediaDurationMs,
+            extensionMs: handler.extensionMs,
+            // Swift releases its clock before publishing the terminal sample.
+            extensionRemainingMs: completed ? 0 : handler.extensionRemainingMs,
+          );
 
-      iosAudioHandler.iosStateStream.listen((event) {
-        var playerState = event.playerState;
+      final transport = handler.iosStateStream.listen((event) {
+        if (!_accepts(event.track)) return;
+        final playerState = event.playerState;
         final isCompleted =
             playerState.processingState == ProcessingState.completed;
         mediaPositionMs = event.position.inMilliseconds;
         mediaDurationMs = event.duration.inMilliseconds;
+        // The completion listener reads the position on this same event.
+        final timeline = extended(completed: isCompleted);
         state = state.copyWith(
+          position: timeline.positionMs,
+          duration: timeline.durationMs,
           speed: Speed(speed: event.speed),
-          track: iosAudioHandler.trackState,
-          isPlaying: event.playerState.playing,
+          track: event.track,
+          isPlaying: !isCompleted && playerState.playing,
           isBuffering: playerState.processingState == ProcessingState.buffering,
           isSeeking: false,
           isCompleted: isCompleted,
         );
-        extend();
       });
-      iosAudioHandler.extensionRemainingStream.listen((_) => extend());
+      final clock = handler.extensionRemainingStream.listen((_) {
+        if (!handler.extending || state.isCompleted) return;
+        final timeline = extended();
+        state = state.copyWith(
+          position: timeline.positionMs,
+          duration: timeline.durationMs,
+        );
+      });
+      ref.onDispose(transport.cancel);
+      ref.onDispose(clock.cancel);
     }
 
     return initialState;
   }
 
   void updatePlaybackState(PlaybackState newState) {
-    state = newState;
+    if (_accepts(newState.track)) state = newState;
   }
 
-  void resetState() {
+  void resetState({String? endScreenId}) {
+    _endScreenId = endScreenId;
     state = PlaybackState(
       position: 0,
       isPlaying: false,

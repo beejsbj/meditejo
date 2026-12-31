@@ -13,12 +13,12 @@ import '../providers/stats_provider.dart';
 import '../providers/settings/settings_providers.dart';
 import '../routes/routes.dart';
 import '../l10n/app_localizations.dart';
+import 'audio_completion_tracker.dart';
 import 'completed_tracks_storage.dart';
 import 'health_kit_manager.dart';
 import 'stats_manager.dart';
 import '../models/local_audio_completed.dart';
 import 'logger.dart';
-import 'pending_end_screen.dart';
 import '../services/home_widget_service.dart';
 import '../services/stats/session_label.dart';
 import '../services/stats/history_import.dart';
@@ -151,6 +151,8 @@ Future<bool> _joinCompletion(String id, Future<bool> Function() operation) {
   return future;
 }
 
+/// Credits earned listening, which can happen mid-play. Only the player
+/// knows when its final pass and any extended silence have ended.
 Future<bool> handleStats(
   Map<String, dynamic> payload, {
   StatsManager? statsManager,
@@ -193,18 +195,6 @@ Future<bool> _handleStats(
     // Refresh stats from local; upNextProvider rebuilds reactively.
     await _refreshStatsAndUpNext();
 
-    // After the refresh, so an end screen rebuilt from this completion (the
-    // app was killed before it could show) animates to the new stats.
-    try {
-      await PendingEndScreen.markCompleted(
-        await SharedPreferences.getInstance(),
-        fileId: payload[TypeConstants.fileIdKey] as String?,
-        timestampMs: payload[TypeConstants.timestampIdKey] as int,
-      );
-    } catch (e) {
-      AppLogger.w('STATS', 'Could not mark pending end screen: $e');
-    }
-
     // Update home widget with latest stats (fire-and-forget to avoid blocking)
     try {
       final updatedStats = await statsManager.localAllStats;
@@ -238,6 +228,13 @@ Future<bool> _handleStats(
   }
 }
 
+/// The history row for a new iOS completion, including across midnight.
+int sessionHistoryTimestamp(Map<String, dynamic> payload) =>
+    AudioCompletionTracker.historyTimestamp(
+      payload[TypeConstants.timestampIdKey] as int,
+      _elapsedOf(payload),
+    );
+
 /// Records a repeated play-through (repeat once / forever) of a track whose
 /// first play-through was already recorded by [handleStats]. Adds its minutes
 /// to total time listened and writes it to Health, but does not count as a new
@@ -245,11 +242,12 @@ Future<bool> _handleStats(
 Future<bool> handleRepeatPlaythrough(
   Map<String, dynamic> payload, {
   StatsManager? statsManager,
+  int? sessionTimestamp,
 }) {
   final id = _completionId('repeat', payload);
   return _joinCompletion(
     id,
-    () => _handleRepeatPlaythrough(payload, id, statsManager),
+    () => _handleRepeatPlaythrough(payload, id, statsManager, sessionTimestamp),
   );
 }
 
@@ -257,6 +255,7 @@ Future<bool> _handleRepeatPlaythrough(
   Map<String, dynamic> payload,
   String completionId,
   StatsManager? statsManager,
+  int? sessionTimestamp,
 ) async {
   try {
     statsManager ??= StatsManager();
@@ -265,6 +264,7 @@ Future<bool> _handleRepeatPlaythrough(
       payload[TypeConstants.durationIdKey] as int,
       realDuration: _realDurationOf(payload),
       completionId: completionId,
+      sessionTimestamp: sessionTimestamp,
       trackId: payload[TypeConstants.trackIdKey] as String?,
     );
     AppLogger.d(

@@ -123,6 +123,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   bool _playRequested = false;
   bool _autoplayPending = false;
   bool _finishing = false;
+  String? _sessionId;
   bool _cancelAutoplay = false;
 
   /// Keeps a previous session's completed state from opening the end screen.
@@ -138,6 +139,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   void initState() {
     super.initState();
     PendingEndScreen.playerMounted();
+    PendingEndScreen.completions.addListener(_recoverNativeEnd);
     WidgetsBinding.instance.addObserver(this);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
@@ -150,18 +152,39 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         .setTimerScope(ref.read(playerProvider)?.isTimer ?? false);
     // A listener rather than build(): build only sees the latest value, and a
     // not-completed reading between two completed ones must still arm the gate.
-    ref.listenManual(audioStateProvider.select((s) => s.isCompleted), (
-      _,
-      isCompleted,
-    ) {
-      _completionGate.completionChanged(isCompleted);
-      // Here, not in build(): with the screen locked no frame is built, and
-      // the end of a session must still start autoplay.
-      if (!_finishing &&
-          _completionGate.isSessionComplete(ref.read(audioStateProvider))) {
-        unawaited(_finishOrAutoplay());
-      }
-    });
+    // Include ownership in the selection: a delayed A=true can be followed
+    // by B=true without a poll between them.
+    ref.listenManual(
+      audioStateProvider.select((s) => (s.isCompleted, s.track.endScreenId)),
+      (_, event) {
+        final (isCompleted, id) = event;
+        if (isCompleted &&
+            (id != _sessionId || !PendingEndScreen.ownsSession(id))) {
+          return;
+        }
+        _completionGate.completionChanged(isCompleted);
+        // Here, not in build(): with the screen locked no frame is built, and
+        // the end of a session must still start autoplay.
+        if (!_finishing &&
+            _completionGate.isSessionComplete(ref.read(audioStateProvider))) {
+          // Android persists its own terminal event even with no Dart engine.
+          // On iOS remember the gated end before waiting for a frame.
+          if (!Platform.isAndroid) {
+            final track = ref.read(audioStateProvider).track;
+            unawaited(
+              PendingEndScreen.markCompleted(
+                _prefs,
+                sessionId: id,
+                trackId: track.id,
+                fileId: track.fileId,
+                timestampMs: DateTime.now().millisecondsSinceEpoch,
+              ),
+            );
+          }
+          unawaited(_finishOrAutoplay());
+        }
+      },
+    );
     // The voice reaching its end is when an extension may begin.
     ref.listenManual(
       audioStateProvider.select(
@@ -192,11 +215,41 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    if (_foreground) unawaited(_recoverNativeEnd());
     // Back on screen: read once, in case the countdown or extension moved meanwhile.
     if (_foreground && _playRequested && !_cueStateFailed) {
       if (Platform.isAndroid || Platform.isIOS) unawaited(_pollCueState());
     }
     _syncCuePoll();
+  }
+
+  Future<void> _recoverNativeEnd() async {
+    final id = _sessionId;
+    bool canFinish() =>
+        mounted &&
+        _foreground &&
+        _playRequested &&
+        !_isClosing &&
+        !_finishing &&
+        !_endScreenOpened &&
+        id == _sessionId &&
+        PendingEndScreen.ownsSession(id);
+    if (id == null || !canFinish()) return;
+    if (await PendingEndScreen.endedNatively(_prefs, id) && canFinish()) {
+      final request = ref.read(playerProvider);
+      if (request != null && PendingEndScreen.sessionIdFor(request) == id) {
+        unawaited(
+          ref
+              .read(playbackPositionTrackerProvider)
+              .onRecoveredEnd(request.trackId, request.fileId)
+              .catchError((Object e) {
+                AppLogger.w('END_SCREEN', 'Could not clear Resume: $e');
+              }),
+        );
+      }
+      // Shares the synchronous finishing guard with a late playback callback.
+      await _finishOrAutoplay();
+    }
   }
 
   /// A guided session's added silence (Extend and the Ending bell's).
@@ -301,6 +354,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   Future<void> _startPlayback() async {
     final request = ref.read(playerProvider);
     if (request == null) return;
+    _sessionId = null;
     _completionGate.reset();
     ref.read(cueRuntimeProvider.notifier).reset();
     try {
@@ -343,6 +397,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     // So the end screen can be rebuilt if the app is killed before this
     // session's completion gets to open it.
     unawaited(PendingEndScreen.start(_prefs, request, _statsAtSessionStart));
+    _sessionId = PendingEndScreen.sessionIdFor(request);
     try {
       _playRequested = true;
       await ref.read(playerProvider.notifier).play(request);
@@ -432,11 +487,14 @@ class _PlayerViewState extends ConsumerState<PlayerView>
 
   @override
   void dispose() {
-    // Gone with this screen either way: the end screen opened, or the
-    // session was closed before it finished.
+    // Cancellation belongs to the player. A replacement may have painted
+    // before disposal, or may still be waiting for a foreground frame.
+    PendingEndScreen.completions.removeListener(_recoverNativeEnd);
     PendingEndScreen.playerUnmounted();
     WidgetsBinding.instance.removeObserver(this);
-    unawaited(PendingEndScreen.clear(_prefs));
+    if (!_endScreenOpened && PendingEndScreen.ownsSession(_sessionId)) {
+      unawaited(PendingEndScreen.clear(_prefs));
+    }
     _playbackStartFallback?.cancel();
     _countdownPoll?.cancel();
     _cueSubscription?.close();
@@ -756,10 +814,14 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     final request = ref.read(playerProvider);
     if (request == null || !request.isTimer) return;
     if (_endScreenOpened || _isClosing) return;
+    final sample = ref.read(audioStateProvider);
+    if (!PendingEndScreen.ownsSession(_sessionId) ||
+        sample.track.endScreenId != _sessionId) {
+      _handleClose();
+      return;
+    }
 
-    final elapsed = Duration(
-      seconds: ref.read(audioStateProvider).position ~/ 1000,
-    );
+    final elapsed = Duration(seconds: sample.position ~/ 1000);
     final recorded = elapsed >= kMinRecordedTimerSession;
 
     if (!recorded) {
@@ -770,6 +832,18 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       return;
     }
 
+    // A deliberate timer end has no later native terminal event.
+    final endedAt = DateTime.now().millisecondsSinceEpoch;
+    unawaited(
+      PendingEndScreen.markCompleted(
+        _prefs,
+        sessionId: _sessionId,
+        trackId: request.trackId,
+        fileId: request.fileId,
+        timestampMs: endedAt,
+      ),
+    );
+
     // Same path as a native completion, so stats, history, streak, Health,
     // reminders and the home widget all update, offline included.
     unawaited(
@@ -778,7 +852,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         TypeConstants.durationIdKey: elapsed.inMilliseconds,
         TypeConstants.fileIdKey: request.fileId,
         TypeConstants.guideIdKey: '',
-        TypeConstants.timestampIdKey: DateTime.now().millisecondsSinceEpoch,
+        TypeConstants.timestampIdKey: endedAt,
       }),
     );
 
@@ -898,17 +972,24 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   }
 
   void _openEndScreen({VoidCallback? afterStop}) {
+    if (!mounted) return;
     // The end screen waits for a frame, and none comes while the screen is
     // locked. The mix must not wait with it: end its session now, so it
     // finishes its fade and releases the audio output.
-    if (mounted &&
-        ref.read(audioStateProvider).isCompleted &&
-        ref.exists(soundscapeProvider)) {
+    final sessionId = _sessionId;
+    // A recovered native end need not have reached audioStateProvider.
+    final endedNatively =
+        _finishing || ref.read(audioStateProvider).isCompleted;
+    if (endedNatively && ref.exists(soundscapeProvider)) {
       ref.read(soundscapeProvider.notifier).endSession();
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (_isClosing ||
+          sessionId != _sessionId ||
+          (sessionId != null && !PendingEndScreen.ownsSession(sessionId))) {
+        return;
+      }
       if (!_endScreenOpened && mounted) {
-        final endedNatively = ref.read(audioStateProvider).isCompleted;
         unawaited(ref.read(sleepTimerProvider.notifier).cancel());
         _resetState();
         // Native teardown owns the end bell tail; stopping here cuts it off.
@@ -924,11 +1005,8 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         final currentlyPlayingTrack = ref.read(playerProvider);
         if (currentlyPlayingTrack == null) return;
 
-        // handleStats (run from the platform on completion) has already
-        // written the new completion to local stats and pushed it through
-        // statsProvider via refreshFromLocal — so no refresh() is needed
-        // here. We pass the pre-session snapshot so EndScreenView can
-        // animate from the old streak to the current one.
+        // The end screen can open while credit is still being recorded.
+        // The pre-session snapshot provides the start of the streak animation.
         unawaited(ref.read(dndProvider.notifier).setDndMode(false));
 
         // pushReplacement swaps whatever route is on top. If a sheet (repeat,
@@ -938,22 +1016,29 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         // first so the end screen always replaces the player itself.
         final navigator = Navigator.of(context);
         final playerRoute = ModalRoute.of(context);
-        if (playerRoute != null && playerRoute.isActive) {
-          navigator.popUntil((route) => route == playerRoute);
-        }
+        if (playerRoute == null || !playerRoute.isActive) return;
+        navigator.popUntil((route) => route == playerRoute);
 
-        navigator.pushReplacement(
-          MaterialPageRoute(
-            builder: (context) => EndScreenView(
-              request: currentlyPlayingTrack,
-              priorStats: _statsAtSessionStart,
+        final presentation = PendingEndScreen.claimForPlayer(_prefs, sessionId);
+        try {
+          final closed = navigator.pushReplacement<void, void>(
+            MaterialPageRoute<void>(
+              builder: (context) => EndScreenView(
+                request: currentlyPlayingTrack,
+                priorStats: _statsAtSessionStart,
+                onPresented: presentation?.presented,
+              ),
             ),
-          ),
-        );
-
-        _endScreenOpened = true;
+          );
+          _endScreenOpened = true;
+          await closed;
+        } finally {
+          presentation?.release();
+        }
       }
     });
+    // A missed callback need not have scheduled another player rebuild.
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 }
 

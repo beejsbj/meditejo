@@ -30,6 +30,28 @@ class PlaybackPositionTracker {
   var _wasPlaying = false;
   var _touched = false;
 
+  /// Called synchronously while the exact recovered play still owns its
+  /// request. An earlier save must finish first, and a replay saves after it.
+  Future<void> onRecoveredEnd(
+    String trackId,
+    String fileId, {
+    DateTime? completedAt,
+  }) {
+    if (trackId.isEmpty || fileId.isEmpty || ignore(trackId)) {
+      return Future.value();
+    }
+    final turn = _queue.then((_) async {
+      if (completedAt == null && _trackId == trackId) _wasPlaying = false;
+      await store.clearRecoveredPosition(
+        trackId,
+        fileId,
+        completedAt: completedAt,
+      );
+    });
+    _queue = turn.then<void>((_) {}, onError: (Object _) {});
+    return turn;
+  }
+
   /// One player state: the session's ID, the position and length in
   /// milliseconds, and whether it is playing or has finished.
   ///

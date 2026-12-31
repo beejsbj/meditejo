@@ -25,6 +25,12 @@ class AudioCompletionTracker {
     return startDay.isBefore(endDay);
   }
 
+  /// History attributes a session that crossed midnight to its start.
+  static int historyTimestamp(int end, int elapsed) =>
+      checkTrackCrossedMidnight(endTimestamp: end, duration: elapsed)
+      ? end - elapsed
+      : end;
+
   /// Updates stats with a new completed audio track
   static LocalAllStats updateStatsWithCompletedAudio({
     required LocalAllStats? stats,
@@ -69,8 +75,8 @@ class AudioCompletionTracker {
   /// With [trackId], [duration] is also added to that track's most recent
   /// entry that has a recorded length, so the stats page shows it on the day
   /// of the session. No such entry (an older history, with no recorded length)
-  /// leaves only the running total. If the session it repeats was deleted,
-  /// the minutes go to the track's latest remaining session instead.
+  /// leaves only the running total. With [sessionTimestamp] only the exact
+  /// history entry may receive a repeat, even after another play of this track.
   ///
   /// [realDuration] is the real time the repeat took (its speed applied); it
   /// is added to the entry's real time, which an entry without one starts
@@ -82,6 +88,7 @@ class AudioCompletionTracker {
     required int duration,
     int? realDuration,
     String? trackId,
+    int? sessionTimestamp,
   }) {
     final base = stats ?? LocalAllStats.empty();
     var entries = base.audioCompleted;
@@ -91,6 +98,7 @@ class AudioCompletionTracker {
         final entry = entries[i];
         if (entry.id == trackId &&
             entry.durationMs != null &&
+            (sessionTimestamp == null || entry.timestamp == sessionTimestamp) &&
             (latest < 0 || entry.timestamp >= entries[latest].timestamp)) {
           latest = i;
         }

@@ -325,6 +325,21 @@ class CueSchedulerTests: XCTestCase {
         XCTAssertFalse(t.completed(durationMs: 600_000))
         XCTAssertEqual(t.heardMs, 60_000)
     }
+    func testOnlyAnEarnedSessionStartsFreshRepeatCoverage() {
+        let t = ListeningTracker()
+        t.rebase(0)
+        t.sample(4_000, playing: true)
+        XCTAssertFalse(t.endPass(durationMs: 10_000, earned: false))
+        XCTAssertEqual(t.heardMs, 4_000)
+        t.rebase(4_000)
+        t.sample(9_000, playing: true)
+        XCTAssertTrue(t.endPass(durationMs: 10_000, earned: true))
+        XCTAssertEqual(t.heardMs, 0)
+        t.rebase(9_000)
+        XCTAssertFalse(t.endPass(durationMs: 10_000, earned: true))
+        XCTAssertEqual(t.heardMs, 0)
+    }
+
     func testARepeatPassMustBeNinetyPercentHeardOnItsOwn() {
         let t = ListeningTracker()
         t.rebase(0)

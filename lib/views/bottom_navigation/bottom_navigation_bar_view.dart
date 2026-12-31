@@ -46,7 +46,7 @@ class _BottomNavigationBarViewState
   // sheet over any of them, opened from the floating SoundsButton.
   final _exploreViewKey = GlobalKey<ExploreViewState>();
   late final List<Widget> _pages;
-  bool _restoringEndScreen = false;
+  late final AppLifecycleListener _lifecycle;
 
   @override
   void initState() {
@@ -55,8 +55,9 @@ class _BottomNavigationBarViewState
 
     _initializeStats();
     _trackPlaybackPositions();
-    // Completions replayed by the platform after launch arrive late (Android
-    // pushes them from onResume), so listen as well as check now.
+    // A native session can outlive its Flutter engine and end after a new
+    // one starts. Check again on return, independently of stats delivery.
+    _lifecycle = AppLifecycleListener(onResume: _restorePendingEndScreen);
     PendingEndScreen.completions.addListener(_restorePendingEndScreen);
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => _restorePendingEndScreen(),
@@ -80,6 +81,7 @@ class _BottomNavigationBarViewState
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     PendingEndScreen.completions.removeListener(_restorePendingEndScreen);
     super.dispose();
   }
@@ -88,33 +90,50 @@ class _BottomNavigationBarViewState
   /// background and was killed before that end screen could open. Rebuilt in
   /// place, without a route transition, as if it had been there all along.
   Future<void> _restorePendingEndScreen() async {
-    if (_restoringEndScreen || PendingEndScreen.hasLivePlayer) return;
-    _restoringEndScreen = true;
+    bool foreground() =>
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    if (!mounted || !foreground()) return;
+    // Let a terminal signal race a launch read that may still return null.
+    // Only the matching request can hold a presentation claim.
+    final pending = await PendingEndScreen.claimCompleted(
+      ref.read(sharedPreferencesProvider),
+    );
+    if (pending == null) return;
     try {
-      final pending = await PendingEndScreen.takeCompleted(
-        ref.read(sharedPreferencesProvider),
-      );
-      if (pending == null || !mounted) return;
+      if (!mounted || !foreground() || !pending.current) return;
+      if (PendingEndScreen.readTerminal != null) {
+        unawaited(
+          ref
+              .read(playbackPositionTrackerProvider)
+              .onRecoveredEnd(
+                pending.request.trackId,
+                pending.request.fileId,
+                completedAt: pending.completedAt,
+              )
+              .catchError((Object e) {
+                AppLogger.w('END_SCREEN', 'Could not clear Resume: $e');
+              }),
+        );
+      }
       AppLogger.d(
         'END_SCREEN',
         'Restoring end screen: ${pending.request.fileId}',
       );
 
-      unawaited(
-        Navigator.of(context).push(
-          PageRouteBuilder<void>(
-            transitionDuration: Duration.zero,
-            reverseTransitionDuration: Duration.zero,
-            pageBuilder: (_, _, _) => EndScreenView(
-              request: pending.request,
-              priorStats: pending.priorStats,
-              restoredFrom: pending.completedAt,
-            ),
+      await Navigator.of(context).push(
+        PageRouteBuilder<void>(
+          transitionDuration: Duration.zero,
+          reverseTransitionDuration: Duration.zero,
+          pageBuilder: (_, _, _) => EndScreenView(
+            request: pending.request,
+            priorStats: pending.priorStats,
+            restoredFrom: pending.completedAt,
+            onPresented: pending.presented,
           ),
         ),
       );
     } finally {
-      _restoringEndScreen = false;
+      pending.release();
     }
   }
 

@@ -356,6 +356,28 @@ class LibraryStore {
     positionsRevision.value++;
   }
 
+  /// A recovered Android terminal may arrive after another recording was
+  /// saved. Match the file and, on a cold launch, exclude newer bookmarks
+  /// in the delete itself so a late lookup cannot remove their progress.
+  Future<void> clearRecoveredPosition(
+    String trackId,
+    String fileId, {
+    DateTime? completedAt,
+  }) async {
+    await _ready();
+    Future<void> clear() async {
+      final query = db.delete(db.playbackPositions)
+        ..where((p) => p.trackId.equals(trackId) & p.fileId.equals(fileId));
+      if (completedAt != null) {
+        query.where((p) => p.updatedAt.isSmallerOrEqualValue(completedAt));
+      }
+      await query.go();
+    }
+
+    await clear();
+    positionsRevision.value++;
+  }
+
   // ------------------------------------------------------- session context
 
   /// Remembers that [trackId] was opened from the course [courseId], so the

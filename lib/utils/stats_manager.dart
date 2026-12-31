@@ -206,23 +206,16 @@ class StatsManager {
         ? _timerRealMs(duration, realDuration)
         : realDuration;
     audioCompleted = audioCompleted.copyWith(
+      timestamp: AudioCompletionTracker.historyTimestamp(
+        audioCompleted.timestamp,
+        realMs ?? duration,
+      ),
       durationMs: duration,
       realMs: realMs,
       kind: kind,
       courseId: courseId,
       courseTitle: courseTitle,
     );
-    // The session started about this long before it ended: its recording
-    // length at the speeds it was heard at.
-    final elapsed = realMs ?? duration;
-    if (AudioCompletionTracker.checkTrackCrossedMidnight(
-      endTimestamp: audioCompleted.timestamp,
-      duration: elapsed,
-    )) {
-      audioCompleted = audioCompleted.copyWith(
-        timestamp: audioCompleted.timestamp - elapsed,
-      );
-    }
 
     if (completionId != null) {
       if (_allStats!.completionReceipts.contains(completionId)) return;
@@ -303,6 +296,7 @@ class StatsManager {
     int? realDuration,
     String? completionId,
     String? trackId,
+    int? sessionTimestamp,
   }) => _mutate(() async {
     if (completionId != null) {
       if (_allStats!.completionReceipts.contains(completionId)) return;
@@ -318,6 +312,7 @@ class StatsManager {
           ? _timerRealMs(duration, realDuration)
           : realDuration,
       trackId: trackId,
+      sessionTimestamp: sessionTimestamp,
     );
     await _saveLocalAllStatsToSharedPrefs();
 
