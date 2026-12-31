@@ -256,10 +256,15 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
     final expected = ref.read(playerProvider.notifier).preparation;
     final voice = track.voices.first;
     final file = voice.audioFiles.first;
-    final request = await withResumePosition(
-      ref,
-      PlaybackRequest.fromTrack(track, voice, file),
-    );
+    var request = PlaybackRequest.fromTrack(track, voice, file);
+    try {
+      request = await withResumePosition(ref, request);
+    } catch (_) {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        showSnackBar(context, AppLocalizations.of(context)!.unableToLoadAudio);
+      }
+      return;
+    }
     if (!mounted) return;
     // Prepare + open the player immediately; PlayerView starts playback and
     // shows its own loading state (no wait on this screen).

@@ -103,8 +103,8 @@ class PlaybackPositionTracker {
 
   Future<void> _queue = Future<void>.value();
 
-  /// A displaced recording can still have a save or clear in flight.
-  /// Only a failed start may reuse its original request unconditionally.
+  /// A previous recording may still have a save or clear in flight.
+  /// A successful zero is distinct from a failed or timed-out lookup.
   Future<int> retryPosition(String trackId, String fileId) async {
     while (true) {
       final pending = _queue;

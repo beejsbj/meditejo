@@ -641,7 +641,20 @@ class _TrackViewState extends ConsumerState<TrackView>
     if (fromStart) {
       await ref.read(libraryStoreProvider).clearPosition(track.id);
     } else {
-      request = await withResumePosition(ref, request);
+      try {
+        request = await withResumePosition(ref, request);
+      } catch (_) {
+        if (!mounted) return;
+        setState(() => _isStarting = false);
+        if (ModalRoute.of(context)?.isCurrent == true) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(AppLocalizations.of(context)!.unableToLoadAudio),
+            ),
+          );
+        }
+        return;
+      }
     }
     if (!mounted) return;
     final route = PlayerView.prepareRoute(

@@ -762,17 +762,24 @@ void main() {
     'replacement',
     'pending',
     'download',
+    'cleared',
   ]) {
     final timer = scenario == 'timer';
     final pending = scenario == 'pending';
     final download = scenario == 'download';
-    final replacement = scenario == 'replacement' || pending || download;
-    final next = download ? _welcome : _welcome.copyWith(trackId: 'timer-60');
+    final cleared = scenario == 'cleared';
+    final replacement =
+        scenario == 'replacement' || pending || download || cleared;
+    final next = download || cleared
+        ? _welcome
+        : _welcome.copyWith(trackId: 'timer-60');
     testWidgets(
       timer
           ? 'a timed-out timer with countdown can Retry'
           : pending
           ? 'Back from a Timer replacing a pending recording offers Retry'
+          : cleared
+          ? 'Retry after a failed Resume respects a later Downloads clear'
           : download
           ? 'Retry after rejection resumes a newer play from Downloads'
           : replacement
@@ -785,6 +792,8 @@ void main() {
                 fileId: 'timer-countdown-60000',
                 duration: 60000,
               )
+            : cleared
+            ? _welcome.copyWith(startPositionMs: 754000)
             : _welcome;
         final player = _RetryPlayer(request)..seekable = download;
         final store = _DisplacedStore(hasPoint: download)..lookup.complete();
@@ -826,7 +835,9 @@ void main() {
         }
         if (!pending) {
           await tester.pump(
-            timer ? AndroidPlaybackStart.budget : const Duration(seconds: 1),
+            timer || cleared
+                ? AndroidPlaybackStart.budget
+                : const Duration(seconds: 1),
           );
           await tester.pump();
           expect(find.text('Retry'), findsOneWidget);
@@ -870,7 +881,11 @@ void main() {
         expect(player.requests, [
           request,
           if (replacement) next,
-          download ? request.copyWith(startPositionMs: 754000) : request,
+          cleared
+              ? _welcome
+              : download
+              ? request.copyWith(startPositionMs: 754000)
+              : request,
         ]);
         expect(find.text('Retry'), findsNothing);
         if (scenario == 'recording') {

@@ -139,7 +139,6 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   // playback here — so this is how a start failure surfaces to the user.
   AppError? _startError;
   PlaybackRequest? _retryRequest;
-  bool _recordingLoaded = false;
   bool _readingPosition = false;
 
   /// Whether playback has actually started on this screen. Until it has, the
@@ -362,7 +361,6 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     final request = ref.read(playerProvider);
     if (request == null || _popped || _isClosing) return;
     _retryRequest = request;
-    _recordingLoaded = false;
     final owner = _preparation;
     bool ownsStart() =>
         _ownsPreparation &&
@@ -424,7 +422,6 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       await ref.read(playerProvider.notifier).play(request);
       // Back can cancel a pending start while this route is still mounted.
       if (!ownsStart() || !_playRequested) return;
-      _recordingLoaded = !request.isTimer;
       if (!request.isTimer && ref.read(sleepTimerProvider).endsAt != null) {
         unawaited(ref.read(sleepTimerProvider.notifier).rearmAfterStart());
       }
@@ -539,10 +536,9 @@ class _PlayerViewState extends ConsumerState<PlayerView>
               .read(playbackPositionTrackerProvider)
               .retryPosition(request.trackId, request.fileId)
               .timeout(const Duration(seconds: 5));
-          // A failed Resume with no newer point still retries its seek.
-          if (position > 0 || _recordingLoaded) {
-            request = request.copyWith(startPositionMs: position);
-          }
+          // A later play can clear the row as well as advance it. A
+          // rejected start by itself never removes the saved position.
+          request = request.copyWith(startPositionMs: position);
         } catch (e) {
           // A read failure is not permission to start at zero.
           AppLogger.w('PLAYER', 'Could not read the current bookmark: $e');
