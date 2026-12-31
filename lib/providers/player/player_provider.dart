@@ -284,6 +284,10 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
     );
 
     if (Platform.isAndroid) {
+      final positions = ref.exists(playbackPositionTrackerProvider)
+          ? ref.read(playbackPositionTrackerProvider)
+          : null;
+      final bookmark = _resume;
       final start = _androidStart = AndroidPlaybackStart();
       try {
         await start.run(
@@ -303,12 +307,9 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
               cancelled: start.cancelled,
               canDispatch: () => start.active,
             );
-            if (start.active && ref.exists(playbackPositionTrackerProvider)) {
-              ref
-                  .read(playbackPositionTrackerProvider)
-                  .beginPlayback(resume: _resume);
-            }
           },
+          beforePlay: () => positions?.validateResume(bookmark),
+          onAccepted: () => positions?.beginPlayback(resume: bookmark),
           playAudio: () =>
               _api.playAudio(pigeon.AudioData(url: url, track: trackData)),
           resumeReady: () async =>

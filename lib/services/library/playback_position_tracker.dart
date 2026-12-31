@@ -53,12 +53,16 @@ class PlaybackPositionTracker {
       _stopped?.$1 == bookmark.trackId &&
       !identical(bookmark._stopOwner, _stopOwner);
 
-  /// Validate and retire the Stop together. A changed bookmark needs a new
-  /// read before playAudio can accept this request. Restart has no bookmark.
-  void beginPlayback({ResumeBookmark? resume}) {
+  void validateResume(ResumeBookmark? resume) {
     if (resumeChanged(resume)) {
       throw StateError('The recording position changed during startup');
     }
+  }
+
+  /// Only an accepted play retires Stop. Recheck here too, since a newer
+  /// position can arrive while the platform is deciding whether to accept.
+  void beginPlayback({ResumeBookmark? resume}) {
+    validateResume(resume);
     _stopped = null;
     _stopOwner = null;
   }

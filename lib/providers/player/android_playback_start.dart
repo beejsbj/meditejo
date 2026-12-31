@@ -41,6 +41,8 @@ class AndroidPlaybackStart {
     required Future<bool> Function() isServiceReady,
     required Future<void> Function() configure,
     required Future<bool> Function() playAudio,
+    void Function()? beforePlay,
+    void Function()? onAccepted,
     Future<bool> Function()? resumeReady,
     Future<void> Function()? resume,
   }) async {
@@ -56,6 +58,9 @@ class AndroidPlaybackStart {
 
       for (var attempt = 1; attempt <= _playAttempts; attempt++) {
         if (!active) return;
+        // A late Stop can supersede Resume during the previous backoff.
+        // A stale request is not a transient platform rejection.
+        beforePlay?.call();
         try {
           if (await playAudio()) break;
           throw StateError('Android rejected audio playback');
@@ -65,6 +70,8 @@ class AndroidPlaybackStart {
           await _wait(Duration(milliseconds: 300 * attempt));
         }
       }
+      if (!active) return;
+      onAccepted?.call();
       if (resume == null) return;
       // A catalog estimate can put a voice bookmark in the tail, and
       // even an accurate length says nothing about seekability.

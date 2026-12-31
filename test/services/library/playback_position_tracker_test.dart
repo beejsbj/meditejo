@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:medito/providers/player/android_playback_start.dart';
 import 'package:medito/services/library/library_database.dart';
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
@@ -296,6 +297,78 @@ void main() {
       expect((await store.resumePoint(id))!.positionMs, 30000);
     },
   );
+
+  test('only accepted playback can retire a late Stop', () async {
+    Future<void> check(
+      String id, {
+      int? during,
+      bool accept = false,
+      bool cancel = false,
+    }) async {
+      const duration = 3000000;
+      final positions = PlaybackPositionTracker(
+        store,
+        parentsOf: (_) async => [],
+      );
+      await store.savePosition(id, 754000, duration, fileId: 'a');
+      final stop = Completer<({int positionMs, int durationMs})?>();
+      await expectLater(
+        positions.onStop(id, 'a', stop.future),
+        throwsA(anything),
+      );
+      await expectLater(positions.readBookmark(id, 'a'), throwsStateError);
+      final recovery = await positions.readBookmark(id, 'a');
+      expect(recovery.positionMs, 754000);
+
+      var plays = 0;
+      var seeks = 0;
+      void lateReply() =>
+          stop.complete((positionMs: 1450000, durationMs: duration));
+      final attempt = AndroidPlaybackStart();
+      final start = attempt.run(
+        startService: () async {},
+        isServiceReady: () async => true,
+        configure: () async {},
+        beforePlay: () => positions.validateResume(recovery),
+        onAccepted: () => positions.beginPlayback(resume: recovery),
+        playAudio: () async {
+          if (cancel) attempt.cancel();
+          if (++plays == during) {
+            lateReply();
+            await Future<void>.delayed(Duration.zero);
+          }
+          return accept;
+        },
+        resume: () async {
+          seeks++;
+        },
+      );
+      if (during == null) {
+        await start;
+        lateReply();
+        await Future<void>.delayed(Duration.zero);
+        expect(seeks, cancel ? 0 : 1);
+        expect(
+          await positions.retryPosition(id, 'a'),
+          cancel ? 1450000 : 754000,
+        );
+      } else {
+        await expectLater(start, throwsStateError);
+        expect(plays, during);
+        expect(seeks, 0);
+        expect(positions.resumeChanged(recovery), isTrue);
+        expect(await positions.retryPosition(id, 'a'), 1450000);
+      }
+    }
+
+    await Future.wait([
+      check('first rejection', during: 1),
+      check('all three reject', during: 3),
+      check('pending acceptance', during: 1, accept: true),
+      check('already accepted', accept: true),
+      check('cancelled before acceptance', accept: true, cancel: true),
+    ]);
+  });
 
   test('Retry discards a DB read overtaken by a same-file save', () async {
     final slow = _SlowReadStore(db);
