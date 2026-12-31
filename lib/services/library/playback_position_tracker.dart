@@ -37,8 +37,9 @@ class PlaybackPositionTracker {
     String fileId, {
     DateTime? completedAt,
   }) {
-    if (trackId.isEmpty || fileId.isEmpty || ignore(trackId))
+    if (trackId.isEmpty || fileId.isEmpty || ignore(trackId)) {
       return Future.value();
+    }
     final turn = _queue.then((_) async {
       if (completedAt == null && _trackId == trackId) _wasPlaying = false;
       await store.clearRecoveredPosition(
