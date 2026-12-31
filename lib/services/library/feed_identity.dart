@@ -42,8 +42,12 @@ Future<String?> previousEpisodeDownload(
   final saved = await db.metaValue(key);
   if (saved == null || episodeFileId(saved) != id) return null;
   final path = '${directory.path}/$saved';
+  // Check the temporary name first so an atomic rename cannot make both
+  // probes miss the transfer. Only the completed file is playable.
+  final partial = await FileSystemEntity.type('$path.part', followLinks: false);
   final type = await FileSystemEntity.type(path, followLinks: false);
-  if (type == FileSystemEntityType.notFound) {
+  if (type == FileSystemEntityType.notFound &&
+      partial != FileSystemEntityType.file) {
     // The file may have been removed outside the app. Keep a newer record
     // if the download changed while we checked the filesystem.
     await (db.delete(
@@ -78,8 +82,9 @@ Future<bool> _referenced(LibraryDatabase db, String id) async =>
             .getSingleOrNull() !=
         null;
 
+String _aliasPrefix(String courseId) => 'episode-id:$courseId:';
 String episodeAliasPrefix(String feedUrl) =>
-    'episode-id:${libCourseIdFor(feedUrl)}:';
+    _aliasPrefix(libCourseIdFor(feedUrl));
 
 // Reproduce the previous byte interpretation only to identify old rows.
 // Titles, GUIDs and enclosures always come from the corrected parse.
@@ -184,6 +189,42 @@ class PendingEpisodes {
       Set<String>.from(data['duplicates'] as List? ?? const []),
       data['revision'] as String? ?? '',
     );
+  }
+
+  /// Removing a feed drops its tracks and positions, but other courses,
+  /// pins, history and downloaded files can still refer to the same IDs.
+  /// Check after deletion using the original filename for offline media.
+  static Future<void> retainOwned(
+    LibraryDatabase db,
+    String courseId,
+    List<LibTrackRow> removed,
+    Future<bool> Function(String, String)? inUse,
+  ) async {
+    final pending = await read(db, courseId);
+    if (pending.count == 0) return;
+    final urls = {for (final row in removed) row.id: row.audioUrl};
+    final owned = <String>{};
+    // A confirmed alias also survives removal. Its downloaded copy may
+    // have a different filename from the last enclosure.
+    final prefix = _aliasPrefix(courseId);
+    for (final id in {
+      ...pending.deferred,
+      ...pending.duplicates,
+      ...pending.frozen,
+    }) {
+      if (await db.metaValue('$prefix$id') != null ||
+          await episodeOwned(db, id) ||
+          await inUse?.call(id, urls[id] ?? '') == true) {
+        owned.add(id);
+      }
+    }
+    // The sets intentionally do not pair spellings. If a saved side
+    // survives, do not guess which withheld spelling belongs to it.
+    pending.frozen.retainAll(owned);
+    if (pending.frozen.isEmpty) pending.deferred.retainAll(owned);
+    pending.deferred.addAll(pending.duplicates.intersection(owned));
+    pending.duplicates.clear();
+    await pending.save(db, courseId);
   }
 
   static Future<void> clear(LibraryDatabase db, String courseId) async {

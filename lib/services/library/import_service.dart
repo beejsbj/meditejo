@@ -399,21 +399,38 @@ class ImportService {
     if (course.feedUrl.isEmpty || !await library.contains(course.id)) {
       throw const EpisodeDeferred();
     }
-    final response = await _fetch(Uri.parse(course.feedUrl));
-    if (response.finalUri.removeFragment().toString() != course.feedUrl) {
+    final original = Uri.parse(course.feedUrl);
+    final response = await _fetch(original);
+    final target = response.finalUri.removeFragment();
+    if (target != original &&
+        (target.host.isEmpty ||
+            target.userInfo.isNotEmpty ||
+            !(target.isScheme('https') ||
+                (target.isScheme('http') && original.isScheme('http'))))) {
       throw const EpisodeDeferred();
     }
-    final preview = await _feedPreview(response.text, response);
+    // As on refresh, the destination resolves relative links. The saved
+    // address continues to identify the course and all of its episodes.
+    final preview = await _feedPreview(
+      response.text,
+      response,
+      savedFeedUrl: course.feedUrl,
+    );
     if (preview.entryId != course.id || !preview.alreadyInLibrary) {
       throw const EpisodeDeferred();
     }
     return preview;
   }
 
-  Future<ImportPreview> _feedPreview(String body, FetchResult response) async {
+  Future<ImportPreview> _feedPreview(
+    String body,
+    FetchResult response, {
+    String? savedFeedUrl,
+  }) async {
     final ParsedFeed feed;
     final FeedIdentities identities;
-    final feedUrl = response.finalUri.removeFragment().toString();
+    final feedUrl =
+        savedFeedUrl ?? response.finalUri.removeFragment().toString();
     try {
       feed = parseFeed(body, base: response.finalUri);
       identities = await preservedEpisodeIds(
@@ -487,6 +504,7 @@ class ImportService {
           ? null
           : (
               digest: sha256.convert(utf8.encode(body)).toString(),
+              destination: response.finalUri.removeFragment(),
               course: await lib.db.courseById(courseId),
             ),
       feedUrl: feedUrl,
@@ -574,7 +592,8 @@ class ImportService {
     Map<String, String> matches,
   ) async {
     final response = await _fetch(Uri.parse(preview.feedUrl!));
-    if (response.finalUri.removeFragment().toString() != preview.feedUrl ||
+    if (response.finalUri.removeFragment() !=
+            preview.episodeRevision?.destination ||
         response.etag != preview.etag ||
         response.lastModified != preview.lastModified ||
         sha256.convert(utf8.encode(response.text)).toString() !=

@@ -53,6 +53,7 @@ void main() {
   late LibraryEntryRow entry;
   final external = <String>{};
   final responses = <int>[];
+  var destination = url;
   var etag = '"v2"';
   final safe = item('plain', 'Other', 'https://example.invalid/other.mp3');
   final both =
@@ -61,11 +62,14 @@ void main() {
   void start() {
     db = LibraryDatabase(NativeDatabase(File('${dir.path}/library.sqlite')));
     store = LibraryStore(db);
+    Future<bool> downloaded(String id, String url) =>
+        File('${dir.path}/${audioFileName(id, id, url)}').exists();
     source = LibSource(
       db: db,
       library: store,
-      hasEpisodeDownload: (id, url) =>
-          File('${dir.path}/${audioFileName(id, id, url)}').exists(),
+      hasEpisodeDownload: downloaded,
+      episodeInUse: (id, url) async =>
+          external.contains(id) || await downloaded(id, url),
     );
     client = ImportHttp(
       client: MockClient((request) async {
@@ -81,6 +85,7 @@ void main() {
           latin1.encode(rss(body)),
           200,
           headers: headers,
+          request: http.Request('GET', Uri.parse(destination)),
         );
       }),
     );
@@ -110,6 +115,7 @@ void main() {
     useSystemSqlite();
     external.clear();
     responses.clear();
+    destination = url;
     etag = '"v2"';
     dir = await Directory.systemTemp.createTemp('feed_identity_');
     start();
@@ -231,6 +237,50 @@ void main() {
     },
   );
 
+  test(
+    'a saved comparison follows only the reviewed redirect target',
+    () async {
+      const mirror = 'https://mirror.example.invalid/show/rss';
+      destination = mirror;
+      body = both.replaceFirst(rotated, 'seated.mp3') + safe;
+      expect((await refresh.refreshAll(force: true)).deferredEpisodes, 2);
+      final view = await service.previewCourse((await db.courseById(course))!);
+      expect((view.entryId, view.feedUrl), (course, url));
+      expect(view.episodeChecks.single.blocked, isEmpty);
+      destination = 'https://elsewhere.example.invalid/show/rss';
+      await expectLater(add(view, 'café'), throwsA(isA<EpisodeDeferred>()));
+      await intact();
+      destination = mirror;
+      expect((await add(view, 'café')).matchedEpisodes, 1);
+      expect((await db.courseById(course))?.feedUrl, url);
+      expect(await db.courseById(libCourseIdFor(mirror)), isNull);
+      expect(
+        (await db.trackById(saved))?.audioUrl,
+        'https://mirror.example.invalid/show/seated.mp3',
+      );
+      await intact(confirmed: true);
+    },
+  );
+
+  test('a format switch can precede completion of the old download', () async {
+    body = item('café', 'Seated', rotated);
+    await add(await service.resolve(url), 'café');
+    final mp3 = File('${dir.path}/${audioFileName(saved, saved, rotated)}');
+    final m4a = audioFileName(saved, saved, switched);
+    final partial = await mp3.rename('${mp3.path}.part');
+    body = item('café', 'Updated', switched);
+    expect((await refresh.refreshAll(force: true)).failed, 0);
+    expect(await previousEpisodeDownload(db, dir, m4a), isNull);
+    await partial.rename(mp3.path);
+    await stop();
+    start();
+    final path = await previousEpisodeDownload(db, dir, m4a);
+    expect(path, mp3.path);
+    expect(await File(path!).readAsBytes(), utf8.encode('audio'));
+    expect((await db.trackById(saved))?.audioUrl, switched);
+    expect(await db.positionOf(saved), position);
+  });
+
   test('the local filename follows only the confirmed file', () async {
     body = item('café', 'Seated', rotated);
     await add(await service.resolve(url), 'café');
@@ -252,8 +302,16 @@ void main() {
     await refresh.refreshAll(force: true);
     final path = await previousEpisodeDownload(db, dir, mp3);
     expect(await File(path!).readAsBytes(), [1, 2, 3]);
+    await db.clearSessionContextOfTrack(saved);
+    final replacement = item('café', 'Different', switched);
+    body += replacement + safe;
+    expect((await refresh.refreshAll(force: true)).deferredEpisodes, 1);
     await source.remove(course);
     expect(await db.metaValue(key), isNull);
+    body = replacement + safe;
+    expect((await add(await service.resolve(url))).deferredEpisodes, 1);
+    expect(await db.trackById(saved), isNull);
+    expect(await File(path).readAsBytes(), [1, 2, 3]);
   });
 
   test(
@@ -350,6 +408,123 @@ void main() {
     expect((await db.trackById(id('plain')))?.title, 'Updated');
     expect((trimmed.deferredEpisodes, report.deferredEpisodes), (1, 1));
   });
+
+  Future<ImportResult> single(ImportPreview view, String guid) => service.add(
+    view,
+    ImportChoice(
+      kind: LibraryKind.single,
+      group: LibraryGroup.practice,
+      episodeId: guid,
+    ),
+  );
+
+  test(
+    'saving another Single keeps a conflict on a standalone episode',
+    () async {
+      await source.remove(course);
+      body = item('key', 'Original', original);
+      await single(await service.resolve(url), 'key');
+      final row = (await db.trackById(id('key')))!;
+      await db.savePosition(row.id, 24000, 900000);
+      final other = item('key', 'Different', switched);
+      body += other + safe;
+      final view = await service.resolve(url);
+      expect(view.deferredEpisodes, 1);
+      await single(view, 'plain');
+      expect(await db.courseById(course), isNull);
+      await stop();
+      start();
+      body = other + safe.replaceFirst('Other', 'Revised');
+      final fresh = await service.resolve(url);
+      await expectLater(single(fresh, 'key'), throwsA(isA<EpisodeDeferred>()));
+      expect((await add(fresh)).deferredEpisodes, 1);
+      expect(await db.trackById(row.id), row);
+      expect((await db.positionOf(row.id))?.positionMs, 24000);
+      expect((await db.trackById(id('plain')))?.title, 'Revised');
+    },
+  );
+
+  test(
+    'a Single resolves only its own hold and keeps course validators',
+    () async {
+      final one = item('one', 'First', original);
+      final two = item('two', 'Second', rotated);
+      final three = item('three', 'Third', switched);
+      body = one + one + two + two + three + safe;
+      expect((await refresh.refreshAll(force: true)).deferredEpisodes, 2);
+      final prior = await db.courseById(course);
+      await db.savePosition(id('three'), 3000, 900000);
+      etag = '"v3"';
+      body = one + two + three + item('three', 'Different', original) + safe;
+      await single(await service.resolve(url), 'one');
+      expect(await db.courseById(course), prior);
+      final holds = await PendingEpisodes.read(db, course);
+      expect(holds.blocks(id('one')), isFalse);
+      expect(holds.blocks(id('two')), isTrue);
+      expect(holds.blocks(id('three')), isTrue);
+      etag = '"v2"';
+      expect((await refresh.refreshAll()).deferredEpisodes, 2);
+      expect(responses.last, 304);
+      body = one + two + item('three', 'Different', original) + safe;
+      expect((await refresh.refreshAll(force: true)).deferredEpisodes, 1);
+      expect((await db.trackById(id('three')))?.title, 'Third');
+    },
+  );
+
+  for (final owner in [
+    'personal course',
+    'pin or history',
+    'download',
+    'none',
+  ]) {
+    test('removal checks surviving references ($owner)', () async {
+      final key = id('key');
+      final other = item('key', 'Different', switched);
+      body = item('key', 'Original', original);
+      await refresh.refreshAll(force: true);
+      body += other + safe;
+      expect((await refresh.refreshAll(force: true)).deferredEpisodes, 1);
+      // A reference can appear after the last feed update.
+      if (owner == 'personal course') {
+        await db
+            .into(db.myCourseItems)
+            .insert(
+              MyCourseItemsCompanion.insert(
+                courseId: 'mine',
+                position: 0,
+                itemId: Value(key),
+                title: const Value('Original'),
+              ),
+            );
+      } else if (owner == 'pin or history') {
+        external.add(key);
+      } else if (owner == 'download') {
+        await File(
+          '${dir.path}/${audioFileName(key, key, original)}',
+        ).writeAsString('original audio');
+      }
+      await source.remove(course);
+      await stop();
+      start();
+      expect(await db.trackById(key), isNull);
+      body = other + safe;
+      final view = await service.resolve(url);
+      if (owner != 'none') {
+        await expectLater(single(view, 'key'), throwsA(isA<EpisodeDeferred>()));
+      }
+      final result = await add(view);
+      expect(result.deferredEpisodes, owner == 'none' ? 0 : 1);
+      expect(
+        (await db.trackById(key))?.audioUrl,
+        owner == 'none' ? switched : null,
+      );
+      expect((await db.trackById(id('plain')))?.title, 'Other');
+      if (owner == 'personal course') {
+        final reference = await db.select(db.myCourseItems).getSingle();
+        expect((reference.itemId, reference.title), (key, 'Original'));
+      }
+    });
+  }
 
   test('a numeric replacement reference can refresh its own new ID', () async {
     const guid = 'ordinary-&#65533;';

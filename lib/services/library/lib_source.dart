@@ -334,16 +334,16 @@ class LibSource
     final deleted = <String>{};
     if (isLibCourseId(id)) {
       // Sessions of the course that were also added on their own go too.
-      final children = await db.trackIdsOfCourse(id);
+      final children = await db.tracksOfCourse(id);
       for (final child in children) {
-        await library.remove(child);
+        await library.remove(child.id);
       }
       await db.transaction(() async {
         paths.addAll(await db.deleteCourse(id));
-        await PendingEpisodes.clear(db, id);
+        await PendingEpisodes.retainOwned(db, id, children, episodeInUse);
       });
       onCourseAvailabilityChanged?.call(id);
-      removed.addAll(children);
+      removed.addAll(children.map((track) => track.id));
       deleted.add(id);
     } else if (isLibTrackId(id)) {
       // A session inside a course belongs to the course: taking it out of the
@@ -598,13 +598,14 @@ class LibSource
     }
     final id = libEpisodeId(feedUrl, episode.guid);
     if (pending.blocks(id)) throw const EpisodeDeferred();
-    if (pending.previousDuplicates.contains(id)) {
-      // A fresh Single resolves just this item. Keep the course's other
-      // outstanding IDs and validators unchanged.
-      final course = libCourseIdFor(feedUrl);
-      final prior = await PendingEpisodes.read(db, course);
-      prior.duplicates.remove(id);
-      await prior.save(db, course);
+    if (feed != null &&
+        (pending.count > 0 || pending.previousDuplicates.isNotEmpty)) {
+      // A Single can reveal new conflicts, but resolves only the selected
+      // item. Keep the other holds and leave the course validators alone.
+      pending.duplicates
+        ..addAll(pending.previousDuplicates)
+        ..remove(id);
+      await pending.save(db, libCourseIdFor(feedUrl));
     }
     return _storeEpisode(
       episode,
@@ -660,9 +661,13 @@ class LibSource
         existing != null &&
         !sameAudioExtension(existing.audioUrl, episode.audioUrl)) {
       final name = audioFileName(id, id, existing.audioUrl);
+      // A transfer may not have renamed its .part yet. Remember the previous
+      // name even then, without displacing an older downloaded format.
+      final key = LibraryDatabase.downloadKey(id);
       if (episodeFileId(name) == id &&
-          await hasEpisodeDownload?.call(id, existing.audioUrl) == true) {
-        await db.setMeta(LibraryDatabase.downloadKey(id), name);
+          (await db.metaValue(key) == null ||
+              await hasEpisodeDownload?.call(id, existing.audioUrl) == true)) {
+        await db.setMeta(key, name);
       }
     }
     await db.upsertTrack(

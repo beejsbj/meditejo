@@ -239,7 +239,8 @@ class ImportPreview {
 
   /// Transient guards for an explicit choice. A background refresh or a
   /// changed feed invalidates the comparison.
-  final ({String digest, LibCourseRow? course})? episodeRevision;
+  final ({String digest, Uri destination, LibCourseRow? course})?
+  episodeRevision;
   final String? etag;
   final String? lastModified;
   final String? audioUrl;
