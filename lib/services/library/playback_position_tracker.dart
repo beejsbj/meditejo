@@ -33,11 +33,16 @@ class PlaybackPositionTracker {
   var _touched = false;
 
   (String, String)? _stopped;
-  final _failedWrites = <String>{};
+  // A failed Stop is surfaced once. Only a later user attempt may recover.
+  final _failedWrites = <String, bool>{};
+  Object? _stopOwner;
 
   /// Registration has replaced the previous native queue. Samples can now
   /// belong to a fresh playback of the very same file.
-  void beginPlayback() => _stopped = null;
+  void beginPlayback() {
+    _stopped = null;
+    _stopOwner = null;
+  }
 
   /// Reserve the final write synchronously. Even a Retry before the platform
   /// reply must wait for it, and a late poll must not undo it.
@@ -47,7 +52,24 @@ class PlaybackPositionTracker {
     Future<({int positionMs, int durationMs})?> stopped,
   ) {
     _stopped = (trackId, fileId);
-    final ready = stopped.timeout(const Duration(seconds: 5));
+    final owner = _stopOwner = Object();
+    final ready = stopped.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () {
+        // A slow reply can still carry a seek newer than the last poll.
+        unawaited(
+          stopped
+              .then<void>((sample) async {
+                if (sample == null || !identical(owner, _stopOwner)) return;
+                await onStop(trackId, fileId, Future.value(sample));
+              })
+              .catchError((Object _) {
+                // The timed-out turn already reported this failure.
+              }),
+        );
+        throw TimeoutException('No recording position at Stop');
+      },
+    );
     final turn = (_queue, ready).wait.then((result) async {
       _trackId = null;
       final sample = result.$2;
@@ -78,7 +100,10 @@ class PlaybackPositionTracker {
   }) {
     // A real terminal event may already be in transit. The service sends
     // no stop position for a completed session, so keep its clear.
-    if (!isCompleted && _stopped == (trackId, fileId)) return Future.value();
+    if (_stopped == (trackId, fileId)) {
+      if (!isCompleted) return Future.value();
+      _stopOwner = null;
+    }
     final turn = _queue.then(
       (_) => _handle(
         trackId: trackId,
@@ -93,10 +118,8 @@ class PlaybackPositionTracker {
   }
 
   Future<void> _enqueue(String trackId, Future<void> turn) {
-    // A failure leaves the queue usable, but its row cannot authorize
-    // Retry until a later save or clear for this track succeeds.
     _queue = turn.catchError((Object _) {
-      _failedWrites.add(trackId);
+      _failedWrites[trackId] = false;
     });
     return turn;
   }
@@ -110,8 +133,20 @@ class PlaybackPositionTracker {
       final pending = _queue;
       await pending;
       if (!identical(pending, _queue)) continue;
-      if (_failedWrites.contains(trackId)) {
+      final failed = _failedWrites[trackId];
+      if (failed == false) {
+        _failedWrites[trackId] = true;
         throw StateError('Could not save the current bookmark');
+      }
+      if (failed == true) {
+        // Serialize recovery before any newer sample. A missing platform
+        // reply has no mutation, so read the durable row on this retry.
+        final repair = store.retryPositionWrite(trackId).then((_) {
+          _failedWrites.remove(trackId);
+        });
+        _queue = repair.catchError((Object _) {});
+        await repair;
+        continue;
       }
       final point = await store.resumePoint(trackId);
       if (identical(pending, _queue)) {

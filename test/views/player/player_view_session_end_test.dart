@@ -422,6 +422,7 @@ void main() {
     await tester.pump();
 
     await tester.tap(find.byIcon(Icons.stop_rounded));
+    expect(player.stops, 1, reason: 'No frame while the screen is locked');
     await tester.pump();
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));

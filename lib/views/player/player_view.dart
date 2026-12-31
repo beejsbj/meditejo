@@ -25,6 +25,7 @@ import 'package:medito/models/local_all_stats.dart';
 import 'package:medito/models/timer/timer_session.dart';
 import 'package:medito/utils/stats_updater.dart' show handleStats;
 import 'package:medito/utils/logger.dart';
+import 'package:medito/utils/resume_request.dart';
 import 'package:medito/utils/pending_end_screen.dart';
 import 'package:medito/utils/utils.dart';
 import 'package:medito/providers/providers.dart';
@@ -89,6 +90,22 @@ class PlayerView extends ConsumerStatefulWidget {
 
   final Object? preparation;
   static final _retire = Expando<VoidCallback>();
+
+  // Reserve the live player's Stop before reading the replacement's place.
+  // prepareRoute checks the same owner again after the asynchronous read.
+  static Future<PlaybackRequest> resumeRequest(
+    ModalRoute<dynamic>? source,
+    WidgetRef ref,
+    PlaybackRequest request,
+    Object expected,
+  ) {
+    if (source?.isCurrent == false ||
+        !identical(expected, ref.read(playerProvider.notifier).preparation)) {
+      throw StateError('Playback was replaced');
+    }
+    _retire[expected]?.call();
+    return withResumePosition(ref, request);
+  }
 
   // Two lookups from one screen may finish frames apart. Once that
   // screen is covered, a late result must not replace the active player.
@@ -532,13 +549,12 @@ class _PlayerViewState extends ConsumerState<PlayerView>
         if (_readingPosition) return;
         setState(() => _readingPosition = true);
         try {
-          final position = await ref
-              .read(playbackPositionTrackerProvider)
-              .retryPosition(request.trackId, request.fileId)
-              .timeout(const Duration(seconds: 5));
-          // A later play can clear the row as well as advance it. A
-          // rejected start by itself never removes the saved position.
-          request = request.copyWith(startPositionMs: position);
+          request = await PlayerView.resumeRequest(
+            ModalRoute.of(context),
+            ref,
+            request,
+            expected,
+          );
         } catch (e) {
           // A read failure is not permission to start at zero.
           AppLogger.w('PLAYER', 'Could not read the current bookmark: $e');
@@ -945,6 +961,9 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       return;
     }
 
+    // End must stop the native timer even if the phone locks before the
+    // replacement route can paint. A second tap cannot record it again.
+    _stopAudio();
     // Same path as a native completion, so stats, history, streak, Health,
     // reminders and the home widget all update, offline included.
     unawaited(

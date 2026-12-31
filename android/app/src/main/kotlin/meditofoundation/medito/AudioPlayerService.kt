@@ -1177,7 +1177,12 @@ class AudioPlayerService : MediaSessionService(), Player.Listener, MeditoAudioSe
                     requestAudioFocus()
                 }
                 
-                if (!cues.beginCountdownOrSilence()) primaryPlayer.play()
+                if (cues.beginCountdownOrSilence()) {
+                    // No player event announces the running countdown or tail.
+                    sessionPlayer?.invalidate()
+                } else {
+                    primaryPlayer.play()
+                }
                 
                 // Update notification
                 updateNotification()

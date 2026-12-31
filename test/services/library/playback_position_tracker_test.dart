@@ -153,6 +153,15 @@ void main() {
       );
       await expectLater(stop, throwsA(anything));
       await expectLater(tracker.retryPosition(id, 'a'), throwsStateError);
+      expect(await tracker.retryPosition(id, 'a'), 30000);
+      await store.clearPosition(id);
+      tracker.beginPlayback();
+      await expectLater(
+        tracker.onStop(id, 'a', Future.error(StateError('no sample'))),
+        throwsA(anything),
+      );
+      await expectLater(tracker.retryPosition(id, 'a'), throwsStateError);
+      expect(await tracker.retryPosition(id, 'a'), 0);
     },
   );
 
@@ -171,10 +180,8 @@ void main() {
       await db.customStatement('DROP TRIGGER reject_save');
       await play(90001, id: 'lib-track-2');
       expect(await tracker.retryPosition('lib-track-2', 'a'), 90001);
-      await expectLater(
-        tracker.retryPosition('lib-track-1', 'a'),
-        throwsStateError,
-      );
+      // After SQLite recovers, the other pending write can commit too.
+      expect(await tracker.retryPosition('lib-track-1', 'a'), 90000);
     },
   );
 
@@ -198,8 +205,8 @@ void main() {
         expectLater(retry, throwsStateError),
       ]);
       expect((await store.resumePoint('lib-track-1'))!.positionMs, 60000);
-      await play(600000, done: true, playing: false);
       expect(await tracker.retryPosition('lib-track-1', 'a'), 0);
+      expect(await store.resumePoint('lib-track-1'), isNull);
     },
   );
 
@@ -215,7 +222,31 @@ void main() {
         store.savePosition(id, 45000, 600000, fileId: 'b');
     await expectLater(play(590000, playing: false), throwsStateError);
     expect((await store.resumePoint(id))!.positionMs, 45000);
+    await expectLater(tracker.retryPosition(id, 'b'), throwsStateError);
+    expect(await tracker.retryPosition(id, 'b'), 45000);
   });
+
+  test(
+    'a late Stop can recover a seek but never replace a newer play',
+    () async {
+      const id = 'lib-track-1';
+      for (final replaced in [false, true]) {
+        tracker.beginPlayback();
+        final reply = Completer<({int positionMs, int durationMs})?>();
+        await expectLater(
+          tracker.onStop(id, '', reply.future),
+          throwsA(anything),
+        );
+        if (replaced) {
+          tracker.beginPlayback();
+          await play(46000);
+        }
+        reply.complete((positionMs: 30000, durationMs: 600000));
+        await Future<void>.delayed(Duration.zero);
+        expect(await tracker.retryPosition(id, ''), replaced ? 46000 : 30000);
+      }
+    },
+  );
 
   test('Retry discards a DB read overtaken by a same-file save', () async {
     final slow = _SlowReadStore(db);

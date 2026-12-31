@@ -31,14 +31,15 @@ import '../../helpers/memory_session_store.dart';
 class _DisplacedStore extends MemorySessionStore {
   _DisplacedStore({this.hasPoint = true});
   final bool hasPoint;
+  int position = 754000;
   final lookup = Completer<void>();
 
   @override
   Future<ResumePoint?> resumePoint(String trackId) async {
     await lookup.future;
     return hasPoint && trackId == _welcome.trackId
-        ? const ResumePoint(
-            positionMs: 754000,
+        ? ResumePoint(
+            positionMs: position,
             durationMs: 3600000,
             fileId: 'welcome-file',
           )
@@ -106,7 +107,12 @@ class _FakePlayer extends PlayerProvider {
   Future<void> play(PlaybackRequest request) => loaded.future;
 
   @override
-  void stop() => stops++;
+  void stop() {
+    stops++;
+    onStop?.call();
+  }
+
+  VoidCallback? onStop;
 
   @override
   void setSpeed(double speed) {}
@@ -290,11 +296,18 @@ void main() {
     },
   );
 
-  for (final stage in ['before build', 'during lookup', 'after play']) {
+  for (final stage in [
+    'before build',
+    'during lookup',
+    'after play',
+    'live handoff',
+  ]) {
     testWidgets('ignore a second result from a covered screen $stage', (
       tester,
     ) async {
       final scope = Completer<CueScope>();
+      final store = _DisplacedStore();
+      late WidgetRef ref;
       final player = _RetryPlayer()..accepted = true;
       final key = GlobalKey();
       await tester.pumpWidget(
@@ -302,6 +315,9 @@ void main() {
           prefs: prefsDark,
           overrides: [
             playerProvider.overrideWith(() => player),
+            playbackPositionTrackerProvider.overrideWithValue(
+              PlaybackPositionTracker(store, parentsOf: (_) async => []),
+            ),
             cueScopeForRequestProvider.overrideWith(
               (ref, request) => scope.future,
             ),
@@ -312,7 +328,12 @@ void main() {
             statsProvider.overrideWith(_Stats.new),
             reviewServiceProvider.overrideWithValue(_Review()),
           ],
-          child: SizedBox(key: key),
+          child: Consumer(
+            builder: (context, value, _) {
+              ref = value;
+              return SizedBox(key: key);
+            },
+          ),
         ),
       );
       final navigator = Navigator.of(key.currentContext!);
@@ -332,11 +353,29 @@ void main() {
       )!;
       unawaited(navigator.push(route));
       if (stage != 'before build') await tester.pump();
-      if (stage == 'after play') {
+      if (stage == 'after play' || stage == 'live handoff') {
         scope.complete(const CueScope(CueKind.practice));
         await tester.pump();
         await tester.pump(const Duration(seconds: 1));
         expect(player.requests, [_welcome]);
+      }
+
+      if (stage == 'live handoff') {
+        final top = ModalRoute.of(tester.element(find.byType(PlayerView)));
+        player.onStop = () {
+          store.position = 1450000;
+          store.lookup.complete();
+        };
+        final handoff = PlayerView.resumeRequest(
+          top,
+          ref,
+          _welcome,
+          notifier.preparation,
+        );
+        expect(player.stops, 1);
+        await tester.pump();
+        expect((await handoff).startPositionMs, 1450000);
+        player.onStop = null;
       }
       final owner = player.preparation;
       expect(

@@ -11,7 +11,6 @@ import 'package:medito/providers/library/session_origin.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/repositories/repositories.dart';
 import 'package:medito/utils/duration_extensions.dart';
-import 'package:medito/utils/resume_request.dart';
 import 'package:medito/utils/utils.dart';
 import 'package:medito/scaffold_messenger_key.dart';
 import 'package:medito/views/downloads/widgets/download_list_item.dart';
@@ -258,7 +257,12 @@ class _DownloadsViewState extends ConsumerState<DownloadsView>
     final file = voice.audioFiles.first;
     var request = PlaybackRequest.fromTrack(track, voice, file);
     try {
-      request = await withResumePosition(ref, request);
+      request = await PlayerView.resumeRequest(
+        ModalRoute.of(context),
+        ref,
+        request,
+        expected,
+      );
     } catch (_) {
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
         showSnackBar(context, AppLocalizations.of(context)!.unableToLoadAudio);

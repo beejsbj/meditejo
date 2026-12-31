@@ -16,7 +16,6 @@ import 'package:medito/providers/meditation/track_provider.dart';
 import 'package:medito/providers/providers.dart';
 import 'package:medito/routes/routes.dart';
 import 'package:medito/utils/logger.dart';
-import 'package:medito/utils/resume_request.dart';
 import 'package:medito/utils/track_variant_selector.dart';
 import 'package:medito/views/player/player_view.dart';
 
@@ -94,7 +93,12 @@ Future<void> startSession(
       // unmount its card, so nothing below reads the context or ref.
       await ref.read(libraryStoreProvider).clearPosition(trackId);
     } else {
-      request = await withResumePosition(ref, request);
+      request = await PlayerView.resumeRequest(
+        ModalRoute.of(context),
+        ref,
+        request,
+        expected,
+      );
       if (!context.mounted || !current()) return;
     }
     // Prepare + open the player immediately; PlayerView starts playback and

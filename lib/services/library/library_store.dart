@@ -81,6 +81,7 @@ class LibraryStore {
 
   Future<void> remove(String sourceId) async {
     await _ready();
+    _positions.remove(sourceId);
     if (await db.deleteEntry(sourceId) > 0) _changed();
   }
 
@@ -278,16 +279,26 @@ class LibraryStore {
 
   // Retry a transient database failure once, in place. Never replay a
   // failed mutation over a newer explicit clear or save.
-  int _positionWrite = 0;
+  final _positions = <String, Future<void> Function()>{};
 
-  Future<void> _writePosition(Future<void> Function() write) async {
-    final turn = ++_positionWrite;
+  Future<void> _writePosition(String id, Future<void> Function() write) async {
+    _positions[id] = write;
     try {
       await write();
     } catch (_) {
-      if (turn != _positionWrite) rethrow;
+      if (!identical(_positions[id], write)) rethrow;
       await write();
     }
+    if (identical(_positions[id], write)) _positions.remove(id);
+  }
+
+  /// The next explicit attempt can finish the most recent failed mutation.
+  /// A newer save or clear replaces it, even if an older retry failed late.
+  Future<void> retryPositionWrite(String id) async {
+    final write = _positions[id];
+    if (write == null) return;
+    await _writePosition(id, write);
+    positionsRevision.value++;
   }
 
   /// Remembers where the user is. A position at the very start, or within
@@ -307,9 +318,10 @@ class LibraryStore {
         durationMs > 0 &&
         positionMs >= durationMs - finishedWithin.inMilliseconds;
     if (positionMs < minimumResume.inMilliseconds || nearEnd) {
-      await _writePosition(() => db.clearPosition(trackId));
+      await _writePosition(trackId, () => db.clearPosition(trackId));
     } else {
       await _writePosition(
+        trackId,
         () => db.savePosition(trackId, positionMs, durationMs, fileId: fileId),
       );
     }
@@ -318,7 +330,7 @@ class LibraryStore {
 
   Future<void> clearPosition(String trackId) async {
     await _ready();
-    await _writePosition(() => db.clearPosition(trackId));
+    await _writePosition(trackId, () => db.clearPosition(trackId));
     positionsRevision.value++;
   }
 
