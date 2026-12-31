@@ -835,6 +835,10 @@ void main() {
   for (final countdown in [0, 5]) {
     for (final delivery in [
       'early',
+      'earlyDuring',
+      'earlyCloseDuring',
+      'earlyRetryDuring',
+      'cancelledEarlyDuring',
       'late',
       'stop',
       'short',
@@ -849,6 +853,7 @@ void main() {
         final start = {'sourceId': 'voice', 'positionMs': 350};
         final cancelled = delivery.startsWith('cancelled');
         final during = delivery.toLowerCase().endsWith('during');
+        final early = delivery.toLowerCase().contains('early');
         final reading = Completer<int>();
         final actual = cancelled ? 350 : 17510;
         _mockSwift({
@@ -881,11 +886,14 @@ void main() {
           playbackId: 42,
         );
         final starts = <int>[];
+        final pausedSeeks = <(int?, int)>[];
         await handler.setUrl(path, request, track);
         await handler.configureCues(
           CueSettings(countdownSeconds: countdown),
           request,
           onRestart: (_, position) => starts.add(position),
+          onPausedSeek: (track, position) =>
+              pausedSeeks.add((track.playbackId, position)),
         );
         await handler.play();
         if (countdown > 0) {
@@ -893,15 +901,27 @@ void main() {
           expect(starts, isEmpty);
           await _fromSwift('countdownFinished');
         }
-        if (delivery == 'early') await _fromSwift('recordingStarted', start);
+        when(() => player.playing).thenReturn(true);
+        if (early) await _fromSwift('recordingStarted', start);
         if (delivery != 'short') {
           when(() => player.position).thenReturn(seek);
           final seeking = handler.seek(seek);
           if (during) {
             await _settle();
             await player.pause();
-            await _fromSwift('recordingStarted', start);
-            expect(starts, isEmpty);
+            when(() => player.playing).thenReturn(false);
+            if (!early) {
+              await _fromSwift('recordingStarted', start);
+              expect(starts, isEmpty);
+            }
+            if (delivery == 'earlyCloseDuring' ||
+                delivery == 'earlyRetryDuring') {
+              await handler.stop();
+              if (delivery == 'earlyRetryDuring') {
+                await handler.setUrl(path, request, track);
+              }
+            }
+            expect(pausedSeeks, isEmpty, reason: 'still verifying the seek');
             reading.complete(actual);
           }
           await seeking;
@@ -918,8 +938,16 @@ void main() {
         if (delivery == 'stop') expect(starts, isEmpty);
         await handler.stop();
         await _fromSwift('recordingStarted', start);
+        expect(pausedSeeks, switch (delivery) {
+          'earlyDuring' || 'earlyCloseDuring' => [(42, 17510)],
+          _ => isEmpty,
+        });
         expect(starts, switch (delivery) {
           'early' ||
+          'earlyDuring' ||
+          'earlyCloseDuring' ||
+          'earlyRetryDuring' ||
+          'cancelledEarlyDuring' ||
           'short' ||
           'cancelled' ||
           'cancelledStop' ||

@@ -44,6 +44,7 @@ class PlaybackPositionTracker {
 
   int? _sessionId;
   var _waitingForStart = false;
+  int? _finishedSession;
   var _lastSavedMs = 0;
   var _wasPlaying = false;
   var _touched = false;
@@ -85,12 +86,18 @@ class PlaybackPositionTracker {
     required bool isCompleted,
     String fileId = '',
     bool historicalStart = false,
+    bool verifiedPausedSeek = false,
     bool isPlayingSilence = false,
   }) {
     // Check the attempt at receipt. Earlier valid writes already in the queue
     // finish before this attempt can replace them, even on a same-file retry.
     if (session == null ||
         (historicalStart && !session.restart) ||
+        (verifiedPausedSeek &&
+            (!session.restart ||
+                historicalStart ||
+                isPlaying ||
+                isCompleted)) ||
         session.id != playbackId ||
         session.trackId != trackId ||
         session.fileId != fileId ||
@@ -107,7 +114,9 @@ class PlaybackPositionTracker {
     final started =
         isRecordingPlaying ||
         (session.resume && !session.restart && isPlayingSilence);
-    if (!historicalStart) {
+    // An earlier attempt's seek must not discard the live Close snapshot.
+    if (!historicalStart &&
+        (!verifiedPausedSeek || _playing?.id == session.id)) {
       _playing =
           isPlaying && !isCompleted && (started || _playing?.id == session.id)
           ? (id: session.id, positionMs: positionMs, durationMs: durationMs)
@@ -117,6 +126,7 @@ class PlaybackPositionTracker {
       (_) => _handle(
         session: session,
         historicalStart: historicalStart,
+        verifiedPausedSeek: verifiedPausedSeek,
         started: started,
         trackId: trackId,
         positionMs: positionMs,
@@ -136,6 +146,7 @@ class PlaybackPositionTracker {
   Future<void> _handle({
     required PlaybackPositionSession session,
     required bool historicalStart,
+    required bool verifiedPausedSeek,
     required bool started,
     required String trackId,
     required int positionMs,
@@ -144,6 +155,12 @@ class PlaybackPositionTracker {
     required bool isCompleted,
     required String fileId,
   }) async {
+    // A late native seek corrects an existing pause. It cannot establish
+    // playback, reopen a finished recording or switch to an old attempt.
+    if (verifiedPausedSeek &&
+        (session.id != _sessionId || session.id == _finishedSession)) {
+      return;
+    }
     if (session.id != _sessionId) {
       _sessionId = session.id;
       _waitingForStart = session.restart || session.resume;
@@ -180,12 +197,13 @@ class PlaybackPositionTracker {
 
     if (historicalStart) return;
     if (isCompleted) {
+      _finishedSession = session.id;
       _wasPlaying = false;
       await store.clearPosition(trackId);
       return;
     }
 
-    final paused = _wasPlaying && !isPlaying;
+    final paused = verifiedPausedSeek || (_wasPlaying && !isPlaying);
     _wasPlaying = isPlaying;
 
     if (isPlaying && !_touched) {

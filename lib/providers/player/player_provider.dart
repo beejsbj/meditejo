@@ -340,6 +340,8 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
         _cues!,
         request,
         onRestart: _recordRestart,
+        onPausedSeek: (track, position) =>
+            _recordRestart(track, position, verifiedPausedSeek: true),
       );
       if (generation != _generation) return;
       await iosAudioHandler.play();
@@ -387,7 +389,11 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
 
   // Queue the native sample immediately. By delivery the current transport
   // can already be paused or buffering, or this attempt can have retired.
-  void _recordRestart(pigeon.Track track, int positionMs) {
+  void _recordRestart(
+    pigeon.Track track,
+    int positionMs, {
+    bool verifiedPausedSeek = false,
+  }) {
     final session = positionSession ?? _closingRestart;
     if (!ref.mounted ||
         session == null ||
@@ -407,9 +413,10 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
         durationMs:
             (iosAudioHandler.duration?.inMilliseconds ?? 0) +
             iosAudioHandler.extensionMs,
-        isPlaying: true,
-        isRecordingPlaying: true,
-        historicalStart: true,
+        isPlaying: !verifiedPausedSeek,
+        isRecordingPlaying: !verifiedPausedSeek,
+        historicalStart: !verifiedPausedSeek,
+        verifiedPausedSeek: verifiedPausedSeek,
         isCompleted: false,
       ),
     );

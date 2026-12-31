@@ -73,6 +73,7 @@ class _Engine extends IosAudioHandler {
     CueSettings settings,
     PlaybackRequest request, {
     void Function(pigeon.Track track, int positionMs)? onRestart,
+    void Function(pigeon.Track track, int positionMs)? onPausedSeek,
   }) async {}
 
   @override

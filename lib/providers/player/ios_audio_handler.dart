@@ -367,6 +367,8 @@ class IosAudioHandler extends BaseAudioHandler {
   bool _checkProgress = false;
   final _landings = StreamController<Duration>.broadcast();
   void Function(Track track, int positionMs)? _onRestart;
+  void Function(Track track, int positionMs)? _onPausedSeek;
+  int? _closingSeek;
 
   // Either the notification or the stop reply may arrive first. Only a
   // matching AVPlayer sample proves playback, never just_audio's projected
@@ -673,8 +675,10 @@ class IosAudioHandler extends BaseAudioHandler {
     try {
       await _player.seek(position);
       if (generation != _cueGeneration) return;
+      final recording = _startedRecording;
       final actual = await _recordingPosition();
-      if (generation != _cueGeneration) return;
+      final closing = sequence == _closingSeek;
+      if (generation != _cueGeneration && !closing) return;
       if (sequence != _seekSequence) {
         if (_resumePending) throw StateError('iOS Resume seek was replaced');
         return;
@@ -684,6 +688,17 @@ class IosAudioHandler extends BaseAudioHandler {
       if (_resumePending && !landed) {
         throw StateError('iOS could not seek to the saved position');
       }
+      // Pause can publish the pre-seek position while Swift is measuring.
+      // Correct it only for an already started recording. Close may retire
+      // transport during this read, but cannot turn the target into proof.
+      if (landed &&
+          recording != null &&
+          (closing || !_player.playing) &&
+          !nativeHold &&
+          !sessionCompleted) {
+        _onPausedSeek?.call(recording, actual);
+      }
+      if (closing) return;
       _checkProgress = !landed;
       if (actual == null) return;
       if (_voiceRequested && _startedRecording == null && landed) {
@@ -785,6 +800,9 @@ class IosAudioHandler extends BaseAudioHandler {
 
   @override
   Future<void> stop() async {
+    if (_verifyingSeek && _startedRecording != null && _onPausedSeek != null) {
+      _closingSeek = _seekSequence;
+    }
     _finishRecordingSeek();
     _cancelPauseDeactivationTimer();
     _nativeTailRelease?.cancel();
@@ -848,6 +866,7 @@ class IosAudioHandler extends BaseAudioHandler {
     CueSettings settings,
     PlaybackRequest request, {
     void Function(Track track, int positionMs)? onRestart,
+    void Function(Track track, int positionMs)? onPausedSeek,
   }) async {
     _cueGeneration++;
     _nativeCues = usesNativeCues;
@@ -857,6 +876,8 @@ class IosAudioHandler extends BaseAudioHandler {
     }
     _resumePending = false;
     _onRestart = request.restart ? onRestart : null;
+    _onPausedSeek = request.restart ? onPausedSeek : null;
+    _closingSeek = null;
     _voiceRequested = false;
     _seekBeforeStart = null;
     _nativeTailRelease?.cancel();
@@ -1042,6 +1063,7 @@ class IosAudioHandler extends BaseAudioHandler {
     PlaybackRequest request,
     Track trackData,
   ) async {
+    _closingSeek = null;
     _resumePending = usesNativeCues && request.startPositionMs > 0;
     await ensureInitialized();
     // just_audio stays "playing" after a completion; the next source would

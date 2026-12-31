@@ -209,6 +209,7 @@ void main() {
       bool recording = true,
       bool silence = false,
       bool historicalStart = false,
+      bool verifiedPausedSeek = false,
       bool completed = false,
     }) => tracker.onState(
       session: session,
@@ -221,6 +222,7 @@ void main() {
       isRecordingPlaying: recording,
       isPlayingSilence: silence,
       historicalStart: historicalStart,
+      verifiedPausedSeek: verifiedPausedSeek,
       isCompleted: completed,
     );
 
@@ -371,6 +373,50 @@ void main() {
         expect(await position(), isNull);
       },
     );
+
+    test('a verified seek can correct Pause after a real Restart', () async {
+      await report(350, historicalStart: true);
+      await report(555);
+      await report(555, playing: false, recording: false);
+      await report(17500, playing: false, recording: false);
+      expect(await position(), isNull, reason: 'a seek target is not proof');
+      final landing = report(
+        17510,
+        playing: false,
+        recording: false,
+        verifiedPausedSeek: true,
+      );
+      await tracker.onStop(current);
+      await landing;
+      expect(await position(), 17510);
+    });
+
+    test('a seek cannot start, revive or replace a Restart', () async {
+      Future<void> landing() => report(
+        17510,
+        playing: false,
+        recording: false,
+        verifiedPausedSeek: true,
+      );
+      await report(0, recording: false);
+      await landing();
+      expect(await position(), 754000);
+      await report(350);
+      await report(3600000, playing: false, recording: false, completed: true);
+      await landing();
+      expect(await position(), isNull);
+      const retry = PlaybackPositionSession(
+        id: 3,
+        trackId: 'lib-track-1',
+        fileId: 'file1',
+        restart: true,
+      );
+      await report(18000, session: retry, playbackId: 3);
+      await report(19000, session: retry, playbackId: 3);
+      await landing();
+      await tracker.onStop(retry);
+      expect(await position(), 19000);
+    });
 
     test('a delayed start cannot turn a stale pause into a rewind', () async {
       await report(17000, historicalStart: true);
