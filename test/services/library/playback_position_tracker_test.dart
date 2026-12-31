@@ -79,11 +79,12 @@ void main() {
     int position, {
     bool playing = true,
     bool done = false,
+    int durationMs = 600000,
     String id = 'lib-track-1',
   }) => tracker.onState(
     trackId: id,
     positionMs: position,
-    durationMs: 600000,
+    durationMs: durationMs,
     isPlaying: playing,
     isCompleted: done,
   );
@@ -245,6 +246,54 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(await tracker.retryPosition(id, ''), replaced ? 46000 : 30000);
       }
+    },
+  );
+
+  test(
+    'a late Stop invalidates recovery until a fresh Resume commits',
+    () async {
+      const id = 'lib-track-1';
+      const duration = 3000000;
+      await play(754000, durationMs: duration);
+      final reply = Completer<({int positionMs, int durationMs})?>();
+      await expectLater(
+        tracker.onStop(id, '', reply.future),
+        throwsA(anything),
+      );
+      await expectLater(tracker.readBookmark(id, ''), throwsStateError);
+      final recovery = await tracker.readBookmark(id, '');
+      expect(recovery.positionMs, 754000);
+      expect(tracker.resumeChanged(recovery), isFalse);
+
+      // The service replies while the replacement is loading. Even another
+      // completed lookup must not make the captured request valid again.
+      reply.complete((positionMs: 1450000, durationMs: duration));
+      await Future<void>.delayed(Duration.zero);
+      final retry = await tracker.readBookmark(id, '');
+      expect(retry.positionMs, 1450000);
+      expect(() => tracker.beginPlayback(resume: recovery), throwsStateError);
+      await play(recovery.positionMs + 100, durationMs: duration);
+      expect((await store.resumePoint(id))!.positionMs, 1450000);
+
+      tracker.beginPlayback(resume: retry);
+      await play(retry.positionMs + 100, durationMs: duration);
+      expect((await store.resumePoint(id))!.positionMs, 1450100);
+    },
+  );
+
+  test(
+    'a stopped write invalidates zero before saving, but allows Restart',
+    () async {
+      const id = 'lib-track-1';
+      final fresh = await tracker.readBookmark(id, '');
+      expect(fresh.positionMs, 0);
+      final reply = Completer<({int positionMs, int durationMs})?>();
+      final stop = tracker.onStop(id, '', reply.future);
+      expect(() => tracker.beginPlayback(resume: fresh), throwsStateError);
+      reply.complete((positionMs: 30000, durationMs: 600000));
+      await stop;
+      tracker.beginPlayback(); // An explicit Restart bypasses Resume.
+      expect((await store.resumePoint(id))!.positionMs, 30000);
     },
   );
 

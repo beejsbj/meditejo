@@ -148,8 +148,10 @@ class _PlayerViewState extends ConsumerState<PlayerView>
   late Object _preparation;
   static Object? _pendingOwner;
 
+  bool _retired = false;
   bool get _ownsPreparation =>
       mounted &&
+      !_retired &&
       identical(ref.read(playerProvider.notifier).preparation, _preparation);
   // Set when play() throws (e.g. offline, native audio failed to start). The
   // caller no longer awaits play() before navigating — we own starting
@@ -199,6 +201,10 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     super.initState();
     _preparation =
         widget.preparation ?? ref.read(playerProvider.notifier).preparation;
+    if (_ownsPreparation) {
+      _retryRequest = ref.read(playerProvider);
+      PlayerView._retire[_preparation] = _retirePlayback;
+    }
     PendingEndScreen.playerMounted();
     WidgetsBinding.instance.addObserver(this);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
@@ -435,7 +441,6 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     unawaited(PendingEndScreen.start(_prefs, request, _statsAtSessionStart));
     try {
       _playRequested = true;
-      PlayerView._retire[owner] = _stopAudio;
       await ref.read(playerProvider.notifier).play(request);
       // Back can cancel a pending start while this route is still mounted.
       if (!ownsStart() || !_playRequested) return;
@@ -540,8 +545,10 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     }
     // Open Timer can push another player from the error screen. A deliberate
     // Retry after Back belongs to this route's failed recording.
-    if (restart || !_ownsPreparation) {
-      final player = ref.read(playerProvider.notifier);
+    final player = ref.read(playerProvider.notifier);
+    // A late Stop may have landed even before a source failure, without a
+    // replacement ever taking this route's preparation.
+    if (restart || !_ownsPreparation || player.resumeChanged) {
       final expected = player.preparation;
       // Downloads can play this same file even while the rejected route
       // stays on the stack. Recheck every displaced recording on Retry.
@@ -905,7 +912,7 @@ class _PlayerViewState extends ConsumerState<PlayerView>
       // This same route still owes the previous session its DND release
       // and pending-screen cleanup while the next cue scope is loading.
       PlayerView._retire[previous] = null;
-      PlayerView._retire[_preparation] = _stopAudio;
+      PlayerView._retire[_preparation] = _retirePlayback;
       if (identical(_pendingOwner, previous)) _pendingOwner = _preparation;
       if (mounted) setState(() {});
       await _startPlayback();
@@ -1076,6 +1083,19 @@ class _PlayerViewState extends ConsumerState<PlayerView>
     _popped = true;
     _resetState();
     _stopAudio();
+  }
+
+  // The next route may never open (Back or a failed bookmark lookup).
+  // Leave this screen retryable and disarm its listeners immediately.
+  void _retirePlayback() {
+    if (!_ownsPreparation || _popped) return;
+    _stopAudio();
+    PlayerView._retire[_preparation] = null;
+    _playbackStartFallback?.cancel();
+    _countdownPoll?.cancel();
+    _cueSubscription?.close();
+    _cueSubscription = null;
+    setState(() => _retired = true);
   }
 
   void _stopAudio() {

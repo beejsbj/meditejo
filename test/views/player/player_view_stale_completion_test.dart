@@ -32,7 +32,21 @@ class _DisplacedStore extends MemorySessionStore {
   _DisplacedStore({this.hasPoint = true});
   final bool hasPoint;
   int position = 754000;
-  final lookup = Completer<void>();
+  var lookup = Completer<void>();
+
+  @override
+  Future<void> retryPositionWrite(String id) async {}
+
+  @override
+  Future<void> savePosition(
+    String trackId,
+    int positionMs,
+    int durationMs, {
+    String fileId = '',
+    bool notify = true,
+  }) async {
+    position = positionMs;
+  }
 
   @override
   Future<ResumePoint?> resumePoint(String trackId) async {
@@ -144,10 +158,12 @@ class _RetryPlayer extends _FakePlayer {
   final requests = <PlaybackRequest>[];
   var accepted = false;
   var seekable = false;
+  Future<void>? firstSource;
 
   @override
   Future<void> play(PlaybackRequest request) {
     requests.add(request);
+    if (requests.length == 1 && firstSource != null) return firstSource!;
     return AndroidPlaybackStart().run(
       startService: () async {},
       isServiceReady: () async => true,
@@ -429,6 +445,200 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     });
   }
+
+  for (final stage in ['Back', 'lookup error', 'Back during startup']) {
+    testWidgets(
+      'an abandoned Resume leaves the stopped player retryable on $stage',
+      (tester) async {
+        final store = _DisplacedStore();
+        final source = Completer<void>();
+        final player = _RetryPlayer()
+          ..accepted = true
+          ..seekable = true
+          ..firstSource = stage == 'Back during startup' ? source.future : null
+          ..onStop = () => store.position = 1450000;
+        await tester.pumpWidget(
+          PreviewShell(
+            prefs: prefsDark,
+            overrides: [
+              playerProvider.overrideWith(() => player),
+              playbackPositionTrackerProvider.overrideWithValue(
+                PlaybackPositionTracker(store, parentsOf: (_) async => []),
+              ),
+              cueScopeForRequestProvider.overrideWith(
+                (ref, request) async => const CueScope(CueKind.practice),
+              ),
+              audioStateProvider.overrideWith(AudioStateNotifier.new),
+              backgroundSoundsNotifierProvider.overrideWith(
+                _SilentBackgroundSounds.new,
+              ),
+              statsProvider.overrideWith(_Stats.new),
+              reviewServiceProvider.overrideWithValue(_Review()),
+            ],
+            child: const PlayerView(skipCustomize: true),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        final nav = Navigator.of(tester.element(find.byType(PlayerView)));
+        late WidgetRef ref;
+        final link = MaterialPageRoute<void>(
+          builder: (_) => Consumer(
+            builder: (_, value, _) {
+              ref = value;
+              return const SizedBox();
+            },
+          ),
+        );
+        unawaited(nav.push(link));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        final owner = player.preparation;
+        final handoff = PlayerView.resumeRequest(link, ref, _welcome, owner);
+        expect(player.stops, 1);
+        await tester.pump();
+        if (stage == 'lookup error') {
+          final error = expectLater(handoff, throwsStateError);
+          store.lookup.completeError(StateError('bookmark unavailable'));
+          await tester.pump();
+          await error;
+          store.lookup = Completer<void>()..complete();
+        }
+        nav.pop();
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        if (stage != 'lookup error') {
+          store.lookup.complete();
+          await tester.pump();
+          expect(
+            PlayerView.prepareRoute(
+              link,
+              player,
+              await handoff,
+              expected: owner,
+            ),
+            isNull,
+          );
+        }
+        source.complete();
+        await tester.pump();
+        expect(player.preparation, same(owner));
+        expect(player.requests, [_welcome]);
+        expect(find.byType(PlayerScreenLayout), findsNothing);
+        expect(find.text('Retry'), findsOneWidget);
+
+        await tester.tap(find.text('Retry'));
+        await tester.pump();
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(player.requests, [
+          _welcome,
+          _welcome.copyWith(startPositionMs: 1450000),
+        ]);
+        expect(player.stops, 1);
+        expect(find.byType(PlayerScreenLayout), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 1));
+      },
+    );
+  }
+
+  testWidgets(
+    'Retry after source failure rechecks a late Stop on its own route',
+    (tester) async {
+      final store = _DisplacedStore()..lookup.complete();
+      final tracker = PlaybackPositionTracker(
+        store,
+        parentsOf: (_) async => [],
+      );
+      final source = Completer<void>();
+      final player = _RetryPlayer()
+        ..accepted = true
+        ..seekable = true
+        ..firstSource = source.future;
+      late WidgetRef ref;
+      final key = GlobalKey();
+      await tester.pumpWidget(
+        PreviewShell(
+          prefs: prefsDark,
+          overrides: [
+            playerProvider.overrideWith(() => player),
+            playbackPositionTrackerProvider.overrideWithValue(tracker),
+            cueScopeForRequestProvider.overrideWith(
+              (ref, request) async => const CueScope(CueKind.practice),
+            ),
+            audioStateProvider.overrideWith(AudioStateNotifier.new),
+            backgroundSoundsNotifierProvider.overrideWith(
+              _SilentBackgroundSounds.new,
+            ),
+            statsProvider.overrideWith(_Stats.new),
+            reviewServiceProvider.overrideWithValue(_Review()),
+          ],
+          child: Consumer(
+            builder: (_, value, _) {
+              ref = value;
+              return SizedBox(key: key);
+            },
+          ),
+        ),
+      );
+      final context = key.currentContext!;
+      final route = ModalRoute.of(context);
+      final navigator = Navigator.of(context);
+      final owner = player.preparation;
+      final reply = Completer<({int positionMs, int durationMs})?>();
+      final stop = expectLater(
+        tracker.onStop(_welcome.trackId, _welcome.fileId, reply.future),
+        throwsA(anything),
+      );
+      await tester.pump(const Duration(seconds: 6));
+      await stop;
+      final failed = expectLater(
+        PlayerView.resumeRequest(route, ref, _welcome, owner),
+        throwsStateError,
+      );
+      await tester.pump();
+      await failed;
+      final recovery = PlayerView.resumeRequest(route, ref, _welcome, owner);
+      await tester.pump();
+      final request = await recovery;
+      expect(request.startPositionMs, 754000);
+      unawaited(
+        navigator.push(
+          PlayerView.prepareRoute(
+            route,
+            player,
+            request,
+            expected: owner,
+            skipCustomize: true,
+          )!,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(player.requests, [request]);
+      source.completeError(StateError('source unavailable'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Retry'), findsOneWidget);
+      reply.complete((positionMs: 1450000, durationMs: 3600000));
+      await tester.pump();
+      expect(store.position, 1450000);
+
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(player.requests, [
+        request,
+        _welcome.copyWith(startPositionMs: 1450000),
+      ]);
+      expect(find.byType(PlayerScreenLayout), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
 
   testWidgets(
     'a cancelled replacement cannot leave the first recording playing',

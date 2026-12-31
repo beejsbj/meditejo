@@ -2,6 +2,15 @@ import 'dart:async';
 
 import 'package:medito/services/library/library_store.dart';
 
+/// A read belongs to the Stop that preceded it, including a read of zero.
+class ResumeBookmark {
+  const ResumeBookmark._(this.trackId, this.positionMs, this._stopOwner);
+
+  final String trackId;
+  final int positionMs;
+  final Object? _stopOwner;
+}
+
 /// Remembers where the user is in a session, so it can be resumed, and brings
 /// the course it belongs to to the front of the library.
 ///
@@ -37,9 +46,19 @@ class PlaybackPositionTracker {
   final _failedWrites = <String, bool>{};
   Object? _stopOwner;
 
-  /// Registration has replaced the previous native queue. Samples can now
-  /// belong to a fresh playback of the very same file.
-  void beginPlayback() {
+  // A late Stop reserves its write synchronously, before touching SQLite.
+  // Check the reservation even if the replacement is still resolving a URL.
+  bool resumeChanged(ResumeBookmark? bookmark) =>
+      bookmark != null &&
+      _stopped?.$1 == bookmark.trackId &&
+      !identical(bookmark._stopOwner, _stopOwner);
+
+  /// Validate and retire the Stop together. A changed bookmark needs a new
+  /// read before playAudio can accept this request. Restart has no bookmark.
+  void beginPlayback({ResumeBookmark? resume}) {
+    if (resumeChanged(resume)) {
+      throw StateError('The recording position changed during startup');
+    }
     _stopped = null;
     _stopOwner = null;
   }
@@ -126,9 +145,12 @@ class PlaybackPositionTracker {
 
   Future<void> _queue = Future<void>.value();
 
+  Future<int> retryPosition(String trackId, String fileId) async =>
+      (await readBookmark(trackId, fileId)).positionMs;
+
   /// A previous recording may still have a save or clear in flight.
   /// A successful zero is distinct from a failed or timed-out lookup.
-  Future<int> retryPosition(String trackId, String fileId) async {
+  Future<ResumeBookmark> readBookmark(String trackId, String fileId) async {
     while (true) {
       final pending = _queue;
       await pending;
@@ -150,7 +172,11 @@ class PlaybackPositionTracker {
       }
       final point = await store.resumePoint(trackId);
       if (identical(pending, _queue)) {
-        return point != null && point.appliesTo(fileId) ? point.positionMs : 0;
+        return ResumeBookmark._(
+          trackId,
+          point != null && point.appliesTo(fileId) ? point.positionMs : 0,
+          _stopOwner,
+        );
       }
     }
   }

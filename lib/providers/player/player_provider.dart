@@ -4,6 +4,7 @@ import 'package:medito/providers/cues/cue_settings_provider.dart';
 import 'package:medito/services/audio/native_cue_controller.dart';
 import 'package:medito/models/pauses/pause_hold.dart';
 import 'package:medito/services/pauses/pause_map_service.dart';
+import 'package:medito/services/library/playback_position_tracker.dart';
 import 'package:medito/services/stats/session_label.dart';
 import 'package:medito/providers/library/library_providers.dart';
 
@@ -16,6 +17,7 @@ import 'package:medito/models/timer/timer_session.dart';
 
 import '../../models/player/repeat_mode.dart' as app_repeat;
 import '../../src/audio_pigeon.g.dart' as pigeon;
+import '../../utils/resume_request.dart';
 import '../../utils/utils.dart';
 import 'android_playback_start.dart';
 import 'audio_state_provider.dart';
@@ -39,6 +41,10 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   // Equal requests can belong to different routes, even before play().
   Object _preparation = Object();
   Object get preparation => _preparation;
+  ResumeBookmark? _resume;
+  bool get resumeChanged =>
+      _resume != null &&
+      ref.read(playbackPositionTrackerProvider).resumeChanged(_resume);
   AndroidPlaybackStart? _androidStart;
   Future<void>? _iosStop;
 
@@ -111,6 +117,9 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
   /// Compares the whole request (not just trackId) so switching voice or
   /// duration on the same track still updates the pending file.
   void prepare(PlaybackRequest request) {
+    // Capture before the equality shortcut. The same file and position can
+    // come from a later read, or an explicit start from the beginning.
+    _resume = resumeBookmarkOf(request);
     _preparation = Object();
     _cancelStart();
     if (state == request) return;
@@ -295,7 +304,9 @@ class PlayerProvider extends Notifier<PlaybackRequest?> {
               canDispatch: () => start.active,
             );
             if (start.active && ref.exists(playbackPositionTrackerProvider)) {
-              ref.read(playbackPositionTrackerProvider).beginPlayback();
+              ref
+                  .read(playbackPositionTrackerProvider)
+                  .beginPlayback(resume: _resume);
             }
           },
           playAudio: () =>
