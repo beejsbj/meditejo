@@ -323,7 +323,10 @@ Future<void> _scheduleLatestCompletion(
           prefs.getInt(SharedPreferenceConstants.savedMinutes) != null);
   if (!enabled) return;
   final attempt = ++_refreshAttempt;
-  if (trigger != null && !await prefs.setBool(marker, true)) {
+  // An unanswered reminder write must not hold the entire credit queue.
+  // Keep this receipt for retry just as we do for a rejected write.
+  if (trigger != null &&
+      !await prefs.setBool(marker, true).timeout(const Duration(seconds: 2))) {
     throw StateError('Could not retain the reminder refresh');
   }
   final turn = manager.localAllStats

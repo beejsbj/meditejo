@@ -56,6 +56,29 @@ Future<void> _save(Future<bool> Function() write) async {
   }
 }
 
+// A superseded platform write may commit after the newer choice, even
+// after its journal was cleared. The cache tracks dispatch order. Restore
+// that value when the old reply arrives, without acknowledging a new choice.
+Future<void> _saveChoice(
+  SharedPreferences prefs,
+  String key,
+  Object? value,
+) async {
+  while (true) {
+    final writing = value;
+    await _save(
+      () => switch (writing) {
+        final bool flag => prefs.setBool(key, flag),
+        final String payload => prefs.setString(key, payload),
+        null => prefs.remove(key),
+        _ => throw ArgumentError.value(writing),
+      },
+    );
+    value = prefs.get(key);
+    if (value == writing) return;
+  }
+}
+
 Future<void> _saveTime(
   SharedPreferences prefs,
   int minutes,
@@ -263,9 +286,9 @@ class DailyRemindersService {
     final previousPayload = prefs.getString(_pendingSeries);
     _enabling = (generation: generation, previous: previous);
     try {
-      await _save(() => prefs.setString(_pendingSeries, payload));
+      await _saveChoice(prefs, _pendingSeries, payload);
       if (generation != _generation) return series.onDay(1);
-      if (previous != true) await _save(() => prefs.setBool(enabled, true));
+      if (previous != true) await _saveChoice(prefs, enabled, true);
     } catch (_) {
       if (generation == _generation) {
         await Future.wait([
@@ -306,7 +329,7 @@ class DailyRemindersService {
     // The disabled preference itself is the durable cancellation request.
     // A crash between two independent writes must not orphan an alarm.
     const enabled = SharedPreferenceConstants.dailyReminderEnabled;
-    await _save(() => prefs.setBool(enabled, false));
+    await _saveChoice(prefs, enabled, false);
     if (generation != _generation) return;
     onChoiceSaved?.call();
     await _cancelPending(prefs, reminders);

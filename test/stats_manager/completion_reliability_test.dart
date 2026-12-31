@@ -320,6 +320,66 @@ void main() {
     );
   }
 
+  for (final persisted in [false, true]) {
+    test(
+      'an unanswered refresh flag preserves its credit and lets the next through (persisted: $persisted)',
+      () async {
+        const marker = SharedPreferenceConstants.reminderRefreshPending;
+        await prefs.setBool(
+          SharedPreferenceConstants.dailyReminderEnabled,
+          true,
+        );
+        await storeTrackCompletion(
+          prefs,
+          payload(id: 'a', end: now.millisecondsSinceEpoch - 1200000),
+        );
+        await storeTrackCompletion(prefs, payload(id: 'b'));
+        final release = Completer<void>();
+        final finished = Completer<void>();
+        final health = <String>[];
+        healthSyncOverride = (event) async {
+          health.add(event[TypeConstants.trackIdKey] as String);
+        };
+        reminderReschedulerOverride =
+            ({required int endMs, required int durationMs}) async {};
+        var held = false;
+        store.onWrite = (key, value, persist) async {
+          if (key != 'flutter.$marker' || held) return persist();
+          held = true;
+          if (persisted) await persist();
+          await release.future;
+          if (!persisted) await persist();
+          finished.complete();
+          return true;
+        };
+        try {
+          final drained = await recoverPreviousSession(
+            isIOS: true,
+          ).timeout(const Duration(seconds: 5));
+          expect(drained, 1);
+          expect(health, ['b']);
+          expect((await manager.localAllStats).totalTimeListened, 1200000);
+          expect(await processPendingCompletedTracks(prefs), 1);
+          expect(health, ['b', 'a']);
+        } finally {
+          release.complete();
+          if (held) await finished.future;
+          store.onWrite = null;
+          await pendingCompletionReminders;
+          reminderReschedulerOverride = null;
+        }
+        for (var launch = 0; launch < 2; launch++) {
+          await restart();
+          expect(await processPendingCompletedTracks(prefs), 0);
+          final stats = await manager.localAllStats;
+          expect(stats.totalTimeListened, 1200000);
+          expect(stats.completionReceipts, hasLength(2));
+          expect(health, ['b', 'a']);
+        }
+      },
+    );
+  }
+
   test('a stalled calendar repair cannot delay cold iOS credit', () async {
     const enabled = SharedPreferenceConstants.dailyReminderEnabled;
     const pending = SharedPreferenceConstants.reminderSeriesPending;

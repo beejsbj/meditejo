@@ -709,6 +709,61 @@ void main() {
       );
     }
 
+    const flag = SharedPreferenceConstants.dailyReminderEnabled;
+    const journal = SharedPreferenceConstants.reminderSeriesPending;
+    for (final key in [flag, journal]) {
+      test('a late $key cannot override a newer saved choice', () async {
+        final store = StatsPreferencesStore.install({
+          SharedPreferenceConstants.savedHours: 8,
+          SharedPreferenceConstants.savedMinutes: 0,
+          if (key == journal) flag: true,
+        });
+        prefs = await SharedPreferences.getInstance();
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        store.onWrite = (name, value, persist) async {
+          if (name == 'flutter.$key' && !entered.isCompleted) {
+            entered.complete();
+            await release.future;
+          }
+          return persist();
+        };
+        var now = DateTime(2026, 3, 8, 12);
+        var acknowledgements = 0;
+        service = DailyRemindersService(
+          prefs: prefs,
+          reminders: reminders,
+          clock: () => now,
+          onChoiceSaved: () => acknowledgements++,
+        );
+        final first = service.enableAt(const TimeOfDay(hour: 20, minute: 0));
+        await entered.future;
+        now = now.add(const Duration(milliseconds: 1));
+        if (key == flag) {
+          await service.disable();
+        } else {
+          await service.enableAt(const TimeOfDay(hour: 21, minute: 45));
+        }
+        expect(acknowledgements, 1);
+        release.complete();
+        await first;
+        store.onWrite = null;
+        final disk = await store.getAll();
+        expect(disk['flutter.$flag'], key != flag);
+        expect(disk['flutter.$journal'], isNull);
+        for (var launch = 0; launch < 2; launch++) {
+          await relaunch(now);
+          expect(acknowledgements, 1);
+          expect(prefs.getBool(flag), key != flag);
+          if (key == flag) {
+            expect(reminders.items, isEmpty);
+          } else {
+            checkSeries(21, 45);
+          }
+        }
+      });
+    }
+
     test('a completion cannot schedule from an unconfirmed enable', () async {
       final store = StatsPreferencesStore.install({});
       prefs = await SharedPreferences.getInstance();
