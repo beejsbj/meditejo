@@ -406,35 +406,45 @@ void main() {
     expect(await other.readAsString(), 'audio');
   });
 
-  test('removal uses the exact downloaded enclosure with a fragment', () async {
-    const media = 'https://example.invalid/talk.mp3#t=30';
-    body = item('clip', 'Clip', media) + safe;
-    await add(await service.resolve(url));
-    final clip = id('clip');
-    final row = (await db.trackById(clip))!;
-    expect(row.audioUrl, media);
-    final name = audioFileName(clip, clip, row.audioUrl);
-    expect(name, '$clip-$clip.mp3#t=30');
-    final file = await File('${dir.path}/$name').writeAsBytes([1, 2]);
-    final partial = await File('${file.path}.part').writeAsBytes([3]);
-    final other = await File('${dir.path}/$clip-$clip.mp3').writeAsBytes([4]);
-    for (final invalid in [
-      '$name.part',
-      '$name/other',
-      '$name\\other',
-      '$clip-$saved.mp3#t=30',
-    ]) {
-      expect(episodeFileId(invalid), isNull);
-    }
-    await deleteEpisodeDownloads(db, dir, name);
-    await stop();
-    start();
-    expect(await file.exists(), isFalse);
-    expect(await partial.readAsBytes(), [3]);
-    expect(await other.readAsBytes(), [4]);
-    expect(await db.trackById(clip), row);
-    await intact();
-  });
+  for (final (tail, suffix) in [
+    ('mp3#t=30', 'mp3#t=30'),
+    ('mp3;v=1', 'mp3;v=1'),
+    ('mp3%20voice', 'mp3 voice'),
+    ('mp3#t=30.5,60', '5,60'),
+  ]) {
+    test('removal uses the exact downloaded enclosure suffix $tail', () async {
+      final media = 'https://example.invalid/talk.$tail';
+      body = item('clip', 'Clip', media) + safe;
+      await add(await service.resolve(url));
+      final clip = id('clip');
+      final row = (await db.trackById(clip))!;
+      expect(row.audioUrl, media);
+      final name = audioFileName(clip, clip, row.audioUrl);
+      expect(name, '$clip-$clip.$suffix');
+      final file = await File('${dir.path}/$name').writeAsBytes([1, 2]);
+      final partial = await File('${file.path}.part').writeAsBytes([3]);
+      final other = await File('${dir.path}/$clip-$clip.mp3').writeAsBytes([4]);
+      for (final invalid in [
+        '$name.part',
+        '$name\n$name',
+        '$name\x00',
+        '$name\r',
+        '$name/other',
+        '$name\\other',
+        '$clip-$saved.mp3#t=30',
+      ]) {
+        expect(episodeFileId(invalid), isNull);
+      }
+      await deleteEpisodeDownloads(db, dir, name);
+      await stop();
+      start();
+      expect(await file.exists(), isFalse);
+      expect(await partial.readAsBytes(), [3]);
+      expect(await other.readAsBytes(), [4]);
+      expect(await db.trackById(clip), row);
+      await intact();
+    });
+  }
 
   test('the local filename follows only the confirmed file', () async {
     body = item('café', 'Seated', rotated);

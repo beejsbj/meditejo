@@ -29,10 +29,10 @@ bool sameAudioExtension(String oldUrl, String newUrl) =>
 
 // A confirmed episode can change containers while its downloaded copy stays
 // in place. Only accept a plain filename for this exact track and file ID.
-// Older and current downloads can include the URL fragment in their
-// suffix. Keep the exact name, excluding path separators and .part files.
+// The suffix is everything after the last dot, including URL parameters
+// or a fragment. Exclude paths, controls, and the extra dot of a .part file.
 final _episodeFile = RegExp(
-  r'^(lib-track-[0-9a-f]{16})-\1\.[a-zA-Z0-9_-]+(?:#[^./\\\x00-\x1f\x7f]*)?$',
+  r'^(lib-track-[0-9a-f]{16})-\1\.[^./\\\x00-\x1f\x7f]*$',
 );
 String? episodeFileId(String name) => _episodeFile.firstMatch(name)?.group(1);
 
