@@ -502,6 +502,87 @@ void main() {
       });
     }
 
+    for (final legacy in [false, true]) {
+      for (final interrupted in [false, true]) {
+        test(
+          'uncommitted enable (saved time: $legacy, marker only: $interrupted)',
+          () async {
+            const enabled = SharedPreferenceConstants.dailyReminderEnabled;
+            const pending = SharedPreferenceConstants.reminderSeriesPending;
+            final store = StatsPreferencesStore.install({
+              if (legacy) SharedPreferenceConstants.savedHours: 8,
+              if (legacy) SharedPreferenceConstants.savedMinutes: 0,
+            });
+            prefs = await SharedPreferences.getInstance();
+            var notified = false;
+            service = DailyRemindersService(
+              prefs: prefs,
+              reminders: reminders,
+              clock: service.clock,
+              onChoiceSaved: () => notified = true,
+            );
+            final previous = service.getSavedTime();
+            store.onWrite = (name, value, persist) async {
+              if (interrupted && name == 'flutter.$pending') {
+                await persist();
+                throw StateError('interrupted before enabling');
+              }
+              if (name == 'flutter.$enabled') return false;
+              return persist();
+            };
+            await expectLater(service.enableAt(selected), throwsStateError);
+            expect(notified, isFalse);
+            expect(prefs.getBool(enabled), isNull);
+            expect(service.getSavedTime(), previous);
+            store.onWrite = null;
+            for (var launch = 0; launch < 2; launch++) {
+              await relaunch(service.clock());
+              expect(prefs.getString(pending), isNull);
+              expect(prefs.getBool(enabled), isNull);
+              expect(service.getSavedTime(), previous);
+              expect(reminders.issued, isEmpty);
+            }
+          },
+        );
+      }
+    }
+
+    test('a completion cannot schedule from an unconfirmed enable', () async {
+      final store = StatsPreferencesStore.install({});
+      prefs = await SharedPreferences.getInstance();
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      store.onWrite = (name, value, persist) async {
+        if (name ==
+            'flutter.${SharedPreferenceConstants.dailyReminderEnabled}') {
+          if (!entered.isCompleted) entered.complete();
+          await release.future;
+          return false;
+        }
+        return persist();
+      };
+      final now = service.clock();
+      final settings = DailyRemindersService(
+        prefs: prefs,
+        reminders: reminders,
+        clock: () => now,
+      );
+      final change = settings.enableAt(selected);
+      await entered.future;
+      await DailyRemindersScheduler(
+        prefs: prefs,
+        reminders: reminders,
+        clock: () => now,
+      ).rescheduleAfterSession(
+        endMs: now.millisecondsSinceEpoch,
+        durationMs: 0,
+      );
+      release.complete();
+      await expectLater(change, throwsStateError);
+      expect(reminders.issued, isEmpty);
+      expect(settings.getSavedTime(), isNull);
+    });
+
     test(
       'a persisted disable needs no second write to cancel on launch',
       () async {

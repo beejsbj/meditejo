@@ -19,6 +19,9 @@ export 'reminder_series.dart' show anchorPreferringSavedTime;
 // platform reply can be lost. Never make a newer choice wait for that
 // reply. If it does arrive late, restore only its ID to the latest choice.
 int _generation = 0;
+// The preference cache exposes true before the platform accepts it. A
+// second choice or a replay must not take that value as a saved preference.
+({int generation, bool? previous})? _enabling;
 int _writesInFlight = 0;
 _ReminderPlan? _desired;
 
@@ -227,20 +230,37 @@ class DailyRemindersService {
     ReminderSeries series,
     AppLocalizations? l10n,
   ) async {
+    const enabled = SharedPreferenceConstants.dailyReminderEnabled;
+    final pending = _enabling;
+    final previous = pending != null && pending.generation == _generation
+        ? pending.previous
+        : prefs.getBool(enabled);
     final generation = ++_generation;
     final now = clock();
     final payload = _calendar(series, now, choice: true);
-    await _save(() => prefs.setString(_pendingSeries, payload));
+    _enabling = (generation: generation, previous: previous);
+    try {
+      await _save(() => prefs.setString(_pendingSeries, payload));
+      if (generation != _generation) return series.onDay(1);
+      if (previous != true) await _save(() => prefs.setBool(enabled, true));
+    } catch (_) {
+      if (generation == _generation && prefs.getBool(enabled) != previous) {
+        await (previous == null
+            ? prefs.remove(enabled)
+            : prefs.setBool(enabled, previous));
+      }
+      rethrow;
+    } finally {
+      if (_enabling?.generation == generation) _enabling = null;
+    }
     if (generation != _generation) return series.onDay(1);
-    const enabled = SharedPreferenceConstants.dailyReminderEnabled;
-    await Future.wait([
-      _save(() => prefs.setBool(enabled, true)),
-      _saveTime(
-        prefs,
-        time.hour * 60 + time.minute,
-        now.millisecondsSinceEpoch,
-      ),
-    ]);
+    // A time alone enables reminders on older installs. Save it only once
+    // the enabled flag is durable.
+    await _saveTime(
+      prefs,
+      time.hour * 60 + time.minute,
+      now.millisecondsSinceEpoch,
+    );
     if (generation != _generation) return series.onDay(1);
     onChoiceSaved?.call();
     final scheduler = DailyRemindersScheduler(
@@ -449,9 +469,12 @@ class DailyRemindersScheduler {
 
   /// Settings can leave work even when there is no completion to replay.
   Future<void> retryPendingSeries({AppLocalizations? l10n}) async {
+    if (_enabling?.generation == _generation) return;
     final payload = prefs.getString(_pendingSeries);
-    if (prefs.getBool(SharedPreferenceConstants.dailyReminderEnabled) ==
-        false) {
+    final enabled = prefs.getBool(
+      SharedPreferenceConstants.dailyReminderEnabled,
+    );
+    if (enabled == false) {
       final revision = _generation;
       // Upgrades can still have the single recurring daily notification.
       final pending = await reminders
@@ -477,6 +500,12 @@ class DailyRemindersScheduler {
       'minuteOfDay': final int minutes,
       'scheduledAt': final int at,
     }) {
+      // The process can stop after recording the choice but before enabling.
+      // Keep any pre-existing legacy time, without installing this choice.
+      if (enabled == null) {
+        await prefs.remove(_pendingSeries);
+        return;
+      }
       await _saveTime(prefs, minutes, at, repair: true);
       if (!current()) return;
     }
@@ -525,6 +554,10 @@ class DailyRemindersScheduler {
     AppLocalizations? l10n,
   }) async {
     final generation = _generation;
+    if (_enabling?.generation == generation) {
+      onIncomplete?.call();
+      return;
+    }
     // A retained receipt may predate an explicit reminder choice, even
     // across a relaunch. Ignore an obsolete future date after clock repair.
     final chosen = prefs.getInt(SharedPreferenceConstants.reminderChosenAt);
