@@ -56,6 +56,67 @@ Future<({bool complete, bool pending})> _downloadState(String path) async {
   );
 }
 
+Future<Directory?> _downloadDirectory(
+  Future<Directory> Function()? open,
+) async {
+  try {
+    return await open?.call();
+  } catch (_) {
+    // Unavailable storage is not evidence that a download is gone.
+    return null;
+  }
+}
+
+Future<void> _saveTransfers(
+  LibraryDatabase db,
+  Directory? directory,
+  String key,
+  String previous,
+  Set<String> names,
+) async {
+  final surviving = <String>[];
+  for (final name in names) {
+    if (directory != null) {
+      final state = await _downloadState('${directory.path}/$name');
+      if (!state.complete && !state.pending) continue;
+    }
+    surviving.add(name);
+  }
+  final value = surviving.join('\n');
+  if (surviving.isEmpty) {
+    await (db.delete(db.libraryMeta)..where((m) => m.key.equals(key))).go();
+  } else if (value != previous) {
+    await db.setMeta(key, value);
+  }
+}
+
+/// A newer enclosure may finish downloading before an earlier transfer
+/// renames its .part file. Prefer the newest format without losing either.
+Future<void> rememberEpisodeDownload(
+  LibraryDatabase db,
+  LibTrackRow track,
+  Future<Directory> Function()? downloadDirectory,
+  Future<bool> Function(String, String)? hasEpisodeDownload,
+) async {
+  final id = track.id;
+  final name = audioFileName(id, id, track.audioUrl);
+  if (episodeFileId(name) != id) return;
+  final key = LibraryDatabase.downloadKey(id);
+  final saved = await db.metaValue(key);
+  // The first transfer may still be waiting for its first bytes.
+  if (saved == null) return db.setMeta(key, name);
+  final directory = await _downloadDirectory(downloadDirectory);
+  if (directory == null &&
+      (downloadDirectory != null ||
+          await hasEpisodeDownload?.call(id, track.audioUrl) != true)) {
+    return;
+  }
+  await _saveTransfers(db, directory, key, saved, {
+    name,
+    ..._downloadNames(id, saved),
+  });
+}
+
 /// A Downloads row remembers only one URL, which can name either format.
 /// Before dropping a track keep the exact filenames of surviving transfers.
 Future<void> retainEpisodeDownloads(
@@ -71,32 +132,14 @@ Future<void> retainEpisodeDownloads(
     innerJoin(meta, meta.key.equalsExp(key)),
   ])..where(owner.equals(id))).get();
   if (rows.isEmpty) return;
-  Directory? directory;
-  try {
-    directory = await downloadDirectory?.call();
-  } catch (_) {
-    // Unavailable storage is not evidence that a download is gone.
-  }
+  final directory = await _downloadDirectory(downloadDirectory);
   for (final row in rows) {
     final track = row.readTable(tracks);
     final marker = row.readTable(meta);
     final current = audioFileName(track.id, track.id, track.audioUrl);
     final names = _downloadNames(track.id, marker.value);
     if (episodeFileId(current) == track.id) names.add(current);
-    final surviving = <String>[];
-    for (final name in names) {
-      if (directory != null) {
-        final state = await _downloadState('${directory.path}/$name');
-        if (!state.complete && !state.pending) continue;
-      }
-      surviving.add(name);
-    }
-    final value = surviving.join('\n');
-    if (surviving.isEmpty) {
-      await (db.delete(meta)..where((m) => m.key.equals(marker.key))).go();
-    } else if (value != marker.value) {
-      await db.setMeta(marker.key, value);
-    }
+    await _saveTransfers(db, directory, marker.key, marker.value, names);
   }
 }
 
@@ -434,8 +477,8 @@ class PendingEpisodes {
       final row = await db.trackById(prior);
       if (row != null && row.guid == candidate) {
         if (candidate == guid) {
-          // A numeric XML reference can be intentional. A legacy row with
-          // a lost byte still has no proof of its original spelling.
+          // Both this response and the original insert need lossless
+          // evidence. A legacy row cannot prove its original spelling.
           if (!exactReplacement ||
               await db.metaValue(LibraryDatabase.decodedEpisodeKey(id)) !=
                   '1') {
@@ -556,6 +599,19 @@ Set<String> legacyCandidates(String guid) {
   return result;
 }
 
+// A parsed U+FFFD can come from an XML character reference or from a
+// literal in well-formed UTF-8. Never trust a tolerant decoder substitution.
+bool _losslessReplacement(FetchResult response, String body) {
+  if (!body.contains('�')) return true;
+  final bytes = response.bytes;
+  if (bytes == null) return false;
+  try {
+    return utf8.decode(bytes) == body;
+  } on FormatException {
+    return false;
+  }
+}
+
 Future<FeedIdentities> preservedEpisodeIds(
   LibraryDatabase db,
   String feedUrl,
@@ -573,9 +629,7 @@ Future<FeedIdentities> preservedEpisodeIds(
       e.sourceIndex: e.guid,
   };
   final candidates = <String, Set<String>>{};
-  // A parsed U+FFFD not present in the decoded XML itself came from an
-  // explicit character reference. A decoder substitution lacks that proof.
-  final noLostBytes = !body.contains('�');
+  final noLostBytes = _losslessReplacement(response, body);
   final saved = <String, LibTrackRow?>{};
   for (final e in feed.episodes) {
     final old = byItem[e.sourceIndex];

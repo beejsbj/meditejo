@@ -16,7 +16,6 @@ import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
 import 'package:medito/services/local_catalogue.dart';
 import 'package:medito/utils/logger.dart';
-import 'package:medito/utils/utils.dart' show audioFileName;
 import 'package:path/path.dart' as p;
 
 /// The user's own imports as a [ContentSource]: a feed or a set of files is a
@@ -666,15 +665,12 @@ class LibSource
     if (alias != null &&
         existing != null &&
         !sameAudioExtension(existing.audioUrl, episode.audioUrl)) {
-      final name = audioFileName(id, id, existing.audioUrl);
-      // A transfer may not have renamed its .part yet. Remember the previous
-      // name even then, without displacing an older downloaded format.
-      final key = LibraryDatabase.downloadKey(id);
-      if (episodeFileId(name) == id &&
-          (await db.metaValue(key) == null ||
-              await hasEpisodeDownload?.call(id, existing.audioUrl) == true)) {
-        await db.setMeta(key, name);
-      }
+      await rememberEpisodeDownload(
+        db,
+        existing,
+        downloadDirectory,
+        hasEpisodeDownload,
+      );
     }
     await db.upsertTrack(
       LibTracksCompanion.insert(

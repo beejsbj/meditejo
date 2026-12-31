@@ -48,6 +48,7 @@ void main() {
   late ImportService service;
   late FeedRefresher refresh;
   late String body;
+  List<int>? feedBytes;
   late LibTrackRow before;
   late PlaybackPositionRow position;
   late LibraryEntryRow entry;
@@ -83,7 +84,7 @@ void main() {
         }
         responses.add(200);
         return http.Response.bytes(
-          latin1.encode(rss(body)),
+          feedBytes ?? latin1.encode(rss(body)),
           200,
           headers: headers,
           request: http.Request('GET', Uri.parse(destination)),
@@ -116,6 +117,7 @@ void main() {
     useSystemSqlite();
     external.clear();
     responses.clear();
+    feedBytes = null;
     destination = url;
     etag = '"v2"';
     dir = await Directory.systemTemp.createTemp('feed_identity_');
@@ -446,6 +448,70 @@ void main() {
     });
   }
 
+  const third = 'https://example.invalid/talk.ogg';
+  for (final via in [rotated, switched, third]) {
+    test(
+      'a late MP3 survives two format switches until deletion via $via',
+      () async {
+        body = item('café', 'Seated', rotated);
+        await add(await service.resolve(url), 'café');
+        String name(String url) => audioFileName(saved, saved, url);
+        File file(String url) => File('${dir.path}/${name(url)}');
+        final old = file(rotated);
+        final partial = await old.rename('${old.path}.part');
+        body = item('café', 'Updated', switched);
+        expect((await refresh.refreshAll(force: true)).failed, 0);
+        await file(switched).writeAsBytes([1, 2]);
+        body = item('café', 'Latest', third);
+        expect((await refresh.refreshAll(force: true)).failed, 0);
+        await partial.rename(old.path);
+        await stop();
+        start();
+        expect(
+          await previousEpisodeDownload(db, dir, name(third)),
+          file(switched).path,
+        );
+        await file(third).writeAsBytes([3]);
+        final unrelated = await File(
+          '${dir.path}/$saved-$saved.wav',
+        ).writeAsBytes([4]);
+        final pending = await File('${old.path}.part').writeAsBytes([5]);
+        await deleteEpisodeDownloads(db, dir, name(via));
+        expect(await old.exists(), isFalse);
+        expect(await file(switched).exists(), isFalse);
+        expect(await file(third).exists(), isFalse);
+        expect(await db.metaValue(LibraryDatabase.downloadKey(saved)), isNull);
+        expect(await unrelated.readAsBytes(), [4]);
+        expect(await pending.readAsBytes(), [5]);
+        expect(await db.positionOf(saved), position);
+        expect((await episodeAliases(db, url)).byId, {id('café'): saved});
+      },
+    );
+  }
+
+  test(
+    'a second pending format does not retain a missing first transfer',
+    () async {
+      body = item('café', 'Seated', rotated);
+      await add(await service.resolve(url), 'café');
+      final old = File('${dir.path}/${audioFileName(saved, saved, rotated)}');
+      await old.delete();
+      body = item('café', 'Updated', switched);
+      await refresh.refreshAll(force: true);
+      final name = audioFileName(saved, saved, switched);
+      final pending = await File('${dir.path}/$name.part').writeAsBytes([3]);
+      body = item('café', 'Latest', third);
+      await refresh.refreshAll(force: true);
+      final completed = await pending.rename('${dir.path}/$name');
+      await old.writeAsBytes([9]);
+      final current = audioFileName(saved, saved, third);
+      expect(await previousEpisodeDownload(db, dir, current), completed.path);
+      await deleteEpisodeDownloads(db, dir, current);
+      expect(await completed.exists(), isFalse);
+      expect(await old.readAsBytes(), [9]);
+    },
+  );
+
   test('the local filename follows only the confirmed file', () async {
     body = item('café', 'Seated', rotated);
     await add(await service.resolve(url), 'café');
@@ -692,6 +758,67 @@ void main() {
       }
     });
   }
+
+  String utfXml(String items) => rss(items).replaceFirst('ISO-8859-1', 'UTF-8');
+
+  test(
+    'a literal UTF-8 replacement character can refresh its own new ID',
+    () async {
+      const literal = 'ordinary-�';
+      final key = LibraryDatabase.decodedEpisodeKey(id(literal));
+      feedBytes = utf8.encode(utfXml(item(literal, 'First', original) + safe));
+      expect((await refresh.refreshAll(force: true)).newEpisodes, 2);
+      await stop();
+      start();
+      feedBytes = utf8.encode(utfXml(item(literal, 'Updated', rotated) + safe));
+      final report = await refresh.refreshAll(force: true);
+      expect(responses, [200, 200]);
+      final row = (await db.trackById(id(literal)))!;
+      expect(
+        (report.deferredEpisodes, row.title, row.audioUrl),
+        (0, 'Updated', rotated),
+      );
+      expect(await db.metaValue(key), '1');
+      feedBytes = utf8.encode(
+        utfXml(item('ordinary-&#65533;', 'Third', switched) + safe),
+      );
+      expect((await refresh.refreshAll(force: true)).deferredEpisodes, 0);
+      expect((await db.trackById(row.id))?.title, 'Third');
+      await intact();
+    },
+  );
+
+  test(
+    'a lost byte cannot earn a literal replacement marker on reimport',
+    () async {
+      final damaged = id('ordinary-�');
+      // The GUID ends in one invalid UTF-8 byte, despite a valid replacement
+      // character elsewhere in the same response.
+      final xml = utfXml(item('ordinary-!', 'First �', original) + safe);
+      final bytes = utf8.encode(xml);
+      bytes[bytes.indexOf('!'.codeUnitAt(0))] = 0xff;
+      feedBytes = bytes;
+      expect((await refresh.refreshAll(force: true)).newEpisodes, 2);
+      final prior = await db.trackById(damaged);
+      expect(prior, isNotNull);
+      feedBytes = utf8.encode(
+        utfXml(
+          item('ordinary-�', 'Updated', rotated) +
+              item('caf�', 'Legacy', switched) +
+              safe,
+        ),
+      );
+      expect((await refresh.refreshAll(force: true)).deferredEpisodes, 2);
+      for (final track in [damaged, saved]) {
+        expect(
+          await db.metaValue(LibraryDatabase.decodedEpisodeKey(track)),
+          isNull,
+        );
+      }
+      expect(await db.trackById(damaged), prior);
+      await intact();
+    },
+  );
 
   test('a numeric replacement reference can refresh its own new ID', () async {
     const guid = 'ordinary-&#65533;';
