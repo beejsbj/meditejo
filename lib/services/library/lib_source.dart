@@ -8,6 +8,7 @@ import 'package:medito/models/explore/track_search_model.dart';
 import 'package:medito/models/pack/pack_model.dart';
 import 'package:medito/models/track/track.dart';
 import 'package:medito/services/content/content_source.dart';
+import 'package:medito/services/library/feed_identity.dart';
 import 'package:medito/services/library/feed_parser.dart';
 import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/library/library_database.dart';
@@ -32,10 +33,20 @@ class LibSource
     required this.db,
     required this.library,
     this.onCourseAvailabilityChanged,
-  });
+    this.hasEpisodeDownload,
+    this.downloadDirectory,
+    Future<bool> Function(String id, String url)? episodeInUse,
+  }) : episodeInUse = episodeInUse ?? hasEpisodeDownload;
 
   final LibraryDatabase db;
   final LibraryStore library;
+
+  /// The app's downloads live outside the library database.
+  final Future<bool> Function(String id, String url)? hasEpisodeDownload;
+  final Future<Directory> Function()? downloadDirectory;
+
+  /// History, pins and download records outside SQLite.
+  final Future<bool> Function(String id, String url)? episodeInUse;
 
   /// A deleted course, or a newly stored feed whose URL may have been
   /// imported before. Either can change the answer to a cached pack lookup.
@@ -68,8 +79,9 @@ class LibSource
     if (course == null) throw CatalogueEntryUnavailable('pack', id);
     var tracks = await db.tracksOfCourse(id);
     if (course.episodeOrder == 'newest') tracks = tracks.reversed.toList();
-    return _packSummary(course)
-        .copyWith(items: [for (final track in tracks) _item(track, course)]);
+    return _packSummary(
+      course,
+    ).copyWith(items: [for (final track in tracks) _item(track, course)]);
   }
 
   @override
@@ -323,19 +335,26 @@ class LibSource
     final deleted = <String>{};
     if (isLibCourseId(id)) {
       // Sessions of the course that were also added on their own go too.
-      final children = await db.trackIdsOfCourse(id);
+      final children = await db.tracksOfCourse(id);
       for (final child in children) {
-        await library.remove(child);
+        await library.remove(child.id);
       }
-      paths.addAll(await db.deleteCourse(id));
+      await db.transaction(() async {
+        await retainEpisodeDownloads(db, id, downloadDirectory);
+        paths.addAll(await db.deleteCourse(id));
+        await PendingEpisodes.retainOwned(db, id, children, episodeInUse);
+      });
       onCourseAvailabilityChanged?.call(id);
-      removed.addAll(children);
+      removed.addAll(children.map((track) => track.id));
       deleted.add(id);
     } else if (isLibTrackId(id)) {
       // A session inside a course belongs to the course: taking it out of the
       // library as its own entry leaves the course (and its audio) alone.
       if ((await db.trackById(id))?.courseId == null) {
-        final path = await db.deleteTrack(id);
+        final path = await db.transaction(() async {
+          await retainEpisodeDownloads(db, id, downloadDirectory);
+          return db.deleteTrack(id);
+        });
         if (path != null) paths.add(path);
         removed.add(id);
       }
@@ -362,14 +381,116 @@ class LibSource
     required String courseId,
     required String feedUrl,
     required ParsedFeed feed,
-    bool explicitImport = false,
+    Map<String, EpisodeIdentity>? episodeIds,
+    bool notifyIfCreated = true,
+    Map<String, String> episodeMatches = const {},
     String episodeOrder = 'oldest',
     String? etag,
     String? lastModified,
     DateTime? now,
   }) async {
+    final (added, created) = await db.transaction(
+      () => _storeFeed(
+        courseId: courseId,
+        feedUrl: feedUrl,
+        feed: feed,
+        episodeIds: episodeIds,
+        episodeMatches: episodeMatches,
+        episodeOrder: episodeOrder,
+        etag: etag,
+        lastModified: lastModified,
+        now: now,
+      ),
+    );
+    // The import service defers this callback until membership also commits.
+    if (notifyIfCreated && created) {
+      onCourseAvailabilityChanged?.call(courseId);
+    }
+    return added;
+  }
+
+  Future<LibTrackRow?> _inspectEpisode(
+    PendingEpisodes pending,
+    String feedUrl,
+    EpisodeAliases aliases,
+    ParsedEpisode episode,
+    EpisodeIdentity? identity, {
+    bool checkPreview = true,
+  }) async {
+    final id = libEpisodeId(feedUrl, episode.guid);
+    if (checkPreview &&
+        !pending.duplicates.contains(id) &&
+        identity?.duplicateRevision != pending.revisionFor(id)) {
+      // A preview can only release the specific conflict it inspected.
+      throw const EpisodeDeferred();
+    }
+    if (identity != null &&
+        identity.persistent &&
+        identity.id == id &&
+        !aliases.byId.containsKey(id)) {
+      // A held item stays held if its original row disappeared since preview.
+      pending.deferred.add(id);
+    }
+    return pending.inspect(
+      db,
+      feedUrl,
+      aliases,
+      episode,
+      identity?.candidates ?? legacyCandidates(episode.guid),
+      exactReplacement: identity?.exactReplacement ?? false,
+      inUse: episodeInUse,
+    );
+  }
+
+  Future<(int, bool)> _storeFeed({
+    required String courseId,
+    required String feedUrl,
+    required ParsedFeed feed,
+    required Map<String, EpisodeIdentity>? episodeIds,
+    required Map<String, String> episodeMatches,
+    required String episodeOrder,
+    String? etag,
+    String? lastModified,
+    DateTime? now,
+  }) async {
+    // Resolve both sides of each alias in the same transaction as all
+    // writes. A refresh may have committed since the preview was opened.
+    final aliases = await episodeAliases(db, feedUrl);
+    final pending = await PendingEpisodes.read(db, courseId);
+    await pending.beginResponse(db, feedUrl, feed);
+    final confirmed = <String, LibTrackRow>{};
+    for (final e in feed.episodes) {
+      final identity = episodeIds?[e.guid];
+      final saved = await _inspectEpisode(
+        pending,
+        feedUrl,
+        aliases,
+        e,
+        identity,
+        checkPreview: episodeIds != null,
+      );
+      if (saved != null && episodeMatches[saved.id] == e.guid) {
+        if (saved != identity?.saved ||
+            confirmed.containsKey(e.guid) ||
+            !sameAudioExtension(saved.audioUrl, e.audioUrl)) {
+          throw const EpisodeDeferred();
+        }
+        confirmed[e.guid] = saved;
+      }
+    }
+    if (confirmed.length != episodeMatches.length) {
+      throw const EpisodeDeferred();
+    }
+    for (final match in confirmed.entries) {
+      await pending.confirm(db, feedUrl, aliases, match.key, match.value);
+    }
     final stamp = now ?? DateTime.now();
     final existing = await db.courseById(courseId);
+    if (pending.count > 0 ||
+        pending.previousDuplicates.isNotEmpty ||
+        confirmed.isNotEmpty) {
+      await pending.save(db, courseId);
+    }
     await db.upsertCourse(
       LibCoursesCompanion.insert(
         id: courseId,
@@ -392,48 +513,61 @@ class LibSource
       ),
     );
     final known = await db.trackIdsOfCourse(courseId);
-    var added = 0;
+    final current = <String, int>{};
     for (final episode in feed.episodes) {
-      final id = libEpisodeId(feedUrl, episode.guid);
-      if (!known.contains(id)) added++;
-      await storeEpisode(
+      if (pending.blocks(libEpisodeId(feedUrl, episode.guid))) continue;
+      final id = await _storeEpisode(
         episode,
+        aliases: aliases,
         feedUrl: feedUrl,
         courseId: courseId,
+        preservedId: episodeIds?[episode.guid],
         now: stamp,
       );
+      current[id] = episode.ordinal;
     }
-    await _renumber(courseId, {
-      for (final e in feed.episodes) libEpisodeId(feedUrl, e.guid): e.ordinal,
+    if (current.isEmpty && known.isEmpty && pending.count > 0) {
+      throw const EpisodeDeferred();
+    }
+    await _renumber(courseId, current, {
+      ...pending.frozen,
+      ...pending.deferred,
+      ...pending.duplicates,
     });
-    // A feed keeps its ID across deletion and reimport. Wait for all its
-    // sessions before clearing a cached "unavailable" result.
-    // A failed import can already have written the course row. The next
-    // explicit import must still publish once all episodes are present.
-    if (explicitImport || existing == null) {
-      onCourseAvailabilityChanged?.call(courseId);
-    }
-    return added;
+    final added = current.keys.where((id) => !known.contains(id)).length;
+    return (added, existing == null);
   }
 
-  /// Oldest-first ranks 0..N-1 over the whole course. Episodes the feed no
-  /// longer lists (it trimmed its history) are older than the ones it does,
-  /// so they go first, by date, instead of sharing ranks with current ones.
-  Future<void> _renumber(String courseId, Map<String, int> current) async {
+  /// Preserve ranks of unresolved saved rows. Assign remaining ranks oldest
+  /// first. Sort older episodes absent from the current feed by date.
+  Future<void> _renumber(
+    String courseId,
+    Map<String, int> current,
+    Set<String> frozen,
+  ) async {
     final tracks = await db.tracksOfCourse(courseId);
+    // Even the first response after upgrading can have a trimmed window.
+    bool protected(LibTrackRow row) =>
+        frozen.contains(row.id) ||
+        (!current.containsKey(row.id) && hasReplacement(row.guid));
+    final reserved = {
+      for (final t in tracks)
+        if (protected(t)) t.ordinal,
+    };
+    tracks.removeWhere(protected);
     final dropped = [
       for (final t in tracks)
         if (!current.containsKey(t.id)) t,
     ]..sort((a, b) => a.publishedAt.compareTo(b.publishedAt));
-    var rank = 0;
-    for (final t in dropped) {
-      await db.updateTrack(t.id, LibTracksCompanion(ordinal: Value(rank++)));
-    }
     final live = [
       for (final t in tracks)
         if (current.containsKey(t.id)) t,
     ]..sort((a, b) => current[a.id]!.compareTo(current[b.id]!));
-    for (final t in live) {
+    var rank = 0;
+    for (final t in dropped.followedBy(live)) {
+      while (reserved.contains(rank)) {
+        rank++;
+      }
       await db.updateTrack(t.id, LibTracksCompanion(ordinal: Value(rank++)));
     }
   }
@@ -442,13 +576,102 @@ class LibSource
   Future<String> storeEpisode(
     ParsedEpisode episode, {
     required String feedUrl,
+    EpisodeIdentity? preservedId,
+    ParsedFeed? feed,
+    Map<String, EpisodeIdentity> episodeIds = const {},
+    String? courseId,
+    String? licenseName,
+    String? licenseUrl,
+    DateTime? now,
+  }) => db.transaction(() async {
+    final aliases = await episodeAliases(db, feedUrl);
+    final pending = await PendingEpisodes.read(db, libCourseIdFor(feedUrl));
+    if (feed == null) {
+      await _inspectEpisode(pending, feedUrl, aliases, episode, preservedId);
+    } else {
+      await pending.beginResponse(db, feedUrl, feed);
+      for (final e in feed.episodes) {
+        await _inspectEpisode(
+          pending,
+          feedUrl,
+          aliases,
+          e,
+          episodeIds[e.guid],
+          checkPreview: e.guid == episode.guid,
+        );
+      }
+    }
+    final id = libEpisodeId(feedUrl, episode.guid);
+    if (pending.blocks(id)) throw const EpisodeDeferred();
+    if (feed != null &&
+        (pending.count > 0 || pending.previousDuplicates.isNotEmpty)) {
+      // A Single can reveal new conflicts, but resolves only the selected
+      // item. Keep the other holds and leave the course validators alone.
+      pending.duplicates
+        ..addAll(pending.previousDuplicates)
+        ..remove(id);
+      await pending.save(db, libCourseIdFor(feedUrl));
+    }
+    return _storeEpisode(
+      episode,
+      aliases: aliases,
+      feedUrl: feedUrl,
+      preservedId: preservedId,
+      courseId: courseId,
+      licenseName: licenseName,
+      licenseUrl: licenseUrl,
+      now: now,
+    );
+  });
+
+  Future<String> _storeEpisode(
+    ParsedEpisode episode, {
+    required EpisodeAliases aliases,
+    required String feedUrl,
+    EpisodeIdentity? preservedId,
     String? courseId,
     String? licenseName,
     String? licenseUrl,
     DateTime? now,
   }) async {
-    final id = libEpisodeId(feedUrl, episode.guid);
+    final canonical = libEpisodeId(feedUrl, episode.guid);
+    final alias = aliases.byId[canonical];
+    final id = alias ?? canonical;
+    if (aliases.reserved.contains(canonical) ||
+        (preservedId != null &&
+            preservedId.id != canonical &&
+            preservedId.id != id) ||
+        (id != canonical && await db.trackById(canonical) != null)) {
+      throw const FeedFormatException('Conflicting episode identity');
+    }
     final existing = await db.trackById(id);
+    if (existing != null && existing.guid != episode.guid) {
+      throw const FeedFormatException('Episode changed since preview');
+    }
+    if (existing == null &&
+        alias == null &&
+        preservedId != null &&
+        (hasReplacement(episode.guid)
+            ? preservedId.exactReplacement
+            : preservedId.candidates.any(
+                (candidate) =>
+                    !hasReplacement(candidate) &&
+                    legacyCandidates(candidate).contains(episode.guid),
+              ))) {
+      await db.setMeta(LibraryDatabase.decodedEpisodeKey(id), '1');
+    }
+    // Keep the exact local filename independently of the remote enclosure.
+    // A 304 after the file is removed cannot supply the new address again.
+    if (alias != null &&
+        existing != null &&
+        !sameAudioExtension(existing.audioUrl, episode.audioUrl)) {
+      await rememberEpisodeDownload(
+        db,
+        existing,
+        downloadDirectory,
+        hasEpisodeDownload,
+      );
+    }
     await db.upsertTrack(
       LibTracksCompanion.insert(
         id: id,

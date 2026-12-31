@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:medito/services/youtube/youtube_source.dart';
 
 import 'package:medito/models/attribution/source_attribution.dart';
@@ -9,12 +10,15 @@ import 'package:medito/services/content/catalogue_source.dart';
 import 'package:medito/services/dhammatalks/dhammatalks_ids.dart';
 import 'package:medito/services/dhammatalks/dhammatalks_source.dart';
 import 'package:medito/services/dharma_seed/dharma_seed_source.dart';
+import 'package:medito/services/library/feed_identity.dart';
 import 'package:medito/services/library/feed_parser.dart';
 import 'package:medito/services/library/import_defaults.dart';
 import 'package:medito/services/library/import_http.dart';
 import 'package:medito/services/library/import_models.dart';
 import 'package:medito/services/library/lib_ids.dart';
 import 'package:medito/services/library/lib_source.dart';
+import 'package:medito/services/library/library_database.dart'
+    show LibCourseRow;
 import 'package:medito/services/library/library_models.dart';
 import 'package:medito/services/library/library_store.dart';
 import 'package:medito/services/library/link_classifier.dart';
@@ -45,6 +49,7 @@ class ImportService {
     this.dhammatalks,
     this.youtube,
     this.durationProbe,
+    this.episodeInUse,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
@@ -64,6 +69,9 @@ class ImportService {
   /// user's own file is never touched.
   final Future<List<String>> Function()? temporaryDirectories;
   final DurationProbe? durationProbe;
+
+  /// Pins, downloads and listening history live outside the library database.
+  final Future<bool> Function(String trackId, String audioUrl)? episodeInUse;
   final DateTime Function() _clock;
 
   static const _previewItems = 5;
@@ -87,7 +95,8 @@ class ImportService {
             : ytSingleCourseId(preview.youtubeVideo!.videoId);
       case ImportOrigin.feed:
         if (kind == LibraryKind.single && picked != null) {
-          return libEpisodeId(preview.feedUrl!, picked);
+          return preview.episodeIds[picked]?.id ??
+              libEpisodeId(preview.feedUrl!, picked);
         }
         return preview.entryId;
       case ImportOrigin.catalogue:
@@ -384,23 +393,78 @@ class ImportService {
 
   // ------------------------------------------------------------------ feeds
 
-  Future<ImportPreview> _feedPreview(String body, FetchResult response) async {
+  /// Reopen a saved feed directly. Never classify its private address as a
+  /// pasted link or offer a redirected feed as a replacement.
+  Future<ImportPreview> previewCourse(LibCourseRow course) async {
+    if (course.feedUrl.isEmpty || !await library.contains(course.id)) {
+      throw const EpisodeDeferred();
+    }
+    final original = Uri.parse(course.feedUrl);
+    final response = await _fetch(original);
+    final target = response.finalUri.removeFragment();
+    if (target != original &&
+        (target.host.isEmpty ||
+            target.userInfo.isNotEmpty ||
+            !(target.isScheme('https') ||
+                (target.isScheme('http') && original.isScheme('http'))))) {
+      throw const EpisodeDeferred();
+    }
+    // As on refresh, the destination resolves relative links. The saved
+    // address continues to identify the course and all of its episodes.
+    final preview = await _feedPreview(
+      response.text,
+      response,
+      savedFeedUrl: course.feedUrl,
+    );
+    if (preview.entryId != course.id || !preview.alreadyInLibrary) {
+      throw const EpisodeDeferred();
+    }
+    return preview;
+  }
+
+  Future<ImportPreview> _feedPreview(
+    String body,
+    FetchResult response, {
+    String? savedFeedUrl,
+  }) async {
     final ParsedFeed feed;
+    final FeedIdentities identities;
+    final feedUrl =
+        savedFeedUrl ?? response.finalUri.removeFragment().toString();
     try {
       feed = parseFeed(body, base: response.finalUri);
+      identities = await preservedEpisodeIds(
+        lib.db,
+        feedUrl,
+        feed,
+        response,
+        body,
+        inUse: episodeInUse ?? lib.episodeInUse,
+      );
     } on FeedFormatException catch (e) {
       throw ImportFailure(ImportFailureReason.brokenFeed, e.message);
     }
     if (feed.episodes.isEmpty) {
       throw ImportFailure(ImportFailureReason.noEpisodes, feed.title);
     }
-    final feedUrl = response.finalUri.removeFragment().toString();
     final courseId = libCourseIdFor(feedUrl);
     final host = response.finalUri.host.replaceFirst(RegExp(r'^www\.'), '');
     final siteHost = Uri.tryParse(feed.siteUrl)?.host ?? '';
     final talks =
         isKnownTalkHost(host) ||
         (siteHost.isNotEmpty && isKnownTalkHost(siteHost));
+    // Newest first, with the latest ready to be picked.
+    final episodes = [
+      for (final e in feed.episodes.reversed)
+        ImportEpisode(
+          id: e.guid,
+          title: e.title,
+          durationMs: e.durationMs,
+          publishedAt: e.publishedAt,
+          subtitle: e.author,
+        ),
+    ];
+    final checks = await _episodeChecks(feed, episodes, identities.ids);
     return ImportPreview(
       origin: ImportOrigin.feed,
       entryId: courseId,
@@ -433,22 +497,129 @@ class ImportService {
       alreadyInLibrary: await library.contains(courseId),
       skippedItems: feed.skippedItems,
       feed: feed,
+      episodeIds: identities.ids,
+      episodeChecks: checks,
+      deferredEpisodes: identities.deferred,
+      episodeRevision: checks.isEmpty
+          ? null
+          : (
+              digest: sha256.convert(utf8.encode(body)).toString(),
+              destination: response.finalUri.removeFragment(),
+              course: await lib.db.courseById(courseId),
+            ),
       feedUrl: feedUrl,
       etag: response.etag,
       lastModified: response.lastModified,
-      // Newest first, with the latest ready to be picked.
-      episodes: [
-        for (final e in feed.episodes.reversed)
-          ImportEpisode(
-            id: e.guid,
-            title: e.title,
-            durationMs: e.durationMs,
-            publishedAt: e.publishedAt,
-            subtitle: e.author,
-          ),
-      ],
+      episodes: episodes,
       defaultEpisodeId: feed.episodes.last.guid,
     );
+  }
+
+  Future<List<EpisodeCheck>> _episodeChecks(
+    ParsedFeed feed,
+    List<ImportEpisode> episodes,
+    Map<String, EpisodeIdentity> ids,
+  ) async {
+    final groups = <String, List<ImportEpisode>>{};
+    for (final e in episodes) {
+      final saved = ids[e.id]?.saved;
+      if (saved != null) (groups[saved.id] ??= []).add(e);
+    }
+    if (groups.isEmpty) return const [];
+    final media = {for (final e in feed.episodes) e.guid: e.audioUrl};
+    final fallback = RegExp(r'^Episode [0-9]+$');
+    final checks = <EpisodeCheck>[];
+    for (final candidates in groups.values) {
+      final row = ids[candidates.first.id]!.saved!;
+      final blocked = <String>{};
+      final date = DateTime.tryParse(row.publishedAt);
+      final savedHasDetails =
+          (row.title.trim().isNotEmpty && !fallback.hasMatch(row.title)) ||
+          date != null ||
+          row.durationMs > 0;
+      // Only compare fields displayed to the user. Ties cannot be told
+      // apart, and even a unique title is never an automatic match.
+      final seen = <(String, String?, int?), String>{};
+      final guids = <String>{};
+      for (final item in candidates) {
+        final day = item.publishedAt
+            ?.toUtc()
+            .toIso8601String()
+            .split('T')
+            .first;
+        // The parser's generated "Episode N" changes when items reorder.
+        final title = fallback.hasMatch(item.title) ? '' : item.title;
+        final details = (
+          title,
+          day,
+          (item.durationMs ?? 0) > 0 ? item.durationMs! ~/ 1000 : null,
+        );
+        final other = seen[details];
+        if (other != null) blocked.addAll([item.id, other]);
+        seen[details] = item.id;
+        final id = ids[item.id]!.id;
+        final url = media[item.id]!;
+        if (!savedHasDetails ||
+            (title.isEmpty && day == null && (item.durationMs ?? 0) <= 0) ||
+            !guids.add(item.id) ||
+            media.containsKey(row.guid) ||
+            !sameAudioExtension(row.audioUrl, url) ||
+            await episodeOwned(lib.db, id) ||
+            await episodeInUse?.call(id, url) == true) {
+          blocked.add(item.id);
+        }
+      }
+      checks.add(
+        EpisodeCheck(
+          saved: ImportEpisode(
+            id: row.id,
+            title: row.title,
+            durationMs: row.durationMs > 0 ? row.durationMs : null,
+            publishedAt: date,
+          ),
+          candidates: candidates,
+          blocked: blocked,
+        ),
+      );
+    }
+    return checks;
+  }
+
+  // Only a manual choice requires a fresh response. Do this before opening
+  // SQLite's write transaction, then recheck local ownership inside it.
+  Future<void> _verifyMatches(
+    ImportPreview preview,
+    Map<String, String> matches,
+  ) async {
+    final response = await _fetch(Uri.parse(preview.feedUrl!));
+    if (response.finalUri.removeFragment() !=
+            preview.episodeRevision?.destination ||
+        response.etag != preview.etag ||
+        response.lastModified != preview.lastModified ||
+        sha256.convert(utf8.encode(response.text)).toString() !=
+            preview.episodeRevision?.digest) {
+      throw const EpisodeDeferred();
+    }
+    for (final match in matches.entries) {
+      final guid = match.value;
+      final allowed = preview.episodeChecks.any(
+        (check) =>
+            check.saved.id == match.key &&
+            !check.blocked.contains(guid) &&
+            check.candidates.any((e) => e.id == guid),
+      );
+      if (!allowed) throw const EpisodeDeferred();
+      final audio = preview.feed!.episodes
+          .firstWhere((e) => e.guid == guid)
+          .audioUrl;
+      if (await episodeInUse?.call(
+            libEpisodeId(preview.feedUrl!, guid),
+            audio,
+          ) ==
+          true) {
+        throw const EpisodeDeferred();
+      }
+    }
   }
 
   // ------------------------------------------------------------ local files
@@ -663,17 +834,63 @@ class ImportService {
     ImportPreview preview,
     ImportChoice choice,
   ) async {
-    await lib.storeFeed(
-      explicitImport: true,
-      courseId: preview.entryId,
-      feedUrl: preview.feedUrl!,
-      feed: preview.feed!,
-      episodeOrder: choice.episodeOrder,
-      etag: preview.etag,
-      lastModified: preview.lastModified,
-      now: _clock(),
+    final matches = Map<String, String>.of(choice.episodeMatches);
+    if (matches.isNotEmpty) await _verifyMatches(preview, matches);
+    final result = await _saveFeed(preview, choice, () async {
+      if ((preview.alreadyInLibrary &&
+              await lib.db.entryById(preview.entryId) == null) ||
+          (matches.isNotEmpty &&
+              await lib.db.courseById(preview.entryId) !=
+                  preview.episodeRevision?.course)) {
+        throw const EpisodeDeferred();
+      }
+      await lib.storeFeed(
+        episodeMatches: matches,
+        notifyIfCreated: false,
+        courseId: preview.entryId,
+        feedUrl: preview.feedUrl!,
+        feed: preview.feed!,
+        episodeIds: preview.episodeIds,
+        episodeOrder: choice.episodeOrder,
+        etag: preview.etag,
+        lastModified: preview.lastModified,
+        now: _clock(),
+      );
+      return preview.entryId;
+    }, course: true);
+    // Explicit retries must invalidate even a pre-existing partial course.
+    lib.onCourseAvailabilityChanged?.call(preview.entryId);
+    return result;
+  }
+
+  Future<ImportResult> _saveFeed(
+    ImportPreview preview,
+    ImportChoice choice,
+    Future<String> Function() store, {
+    required bool course,
+  }) async {
+    final saved = await library.commitFeed<({String id, int deferred})>(
+      allowInsert: true,
+      group: choice.group,
+      title: choice.title,
+      storeContent: () async {
+        final id = await store();
+        final draft = await lib.draftFor(id, group: preview.group);
+        if (draft == null) throw StateError('Missing feed content');
+        final deferred = course
+            ? (await PendingEpisodes.read(lib.db, id)).count
+            : 0;
+        return (draft: draft, result: (id: id, deferred: deferred));
+      },
     );
-    return _finish(preview.entryId, LibraryKind.course, choice, preview);
+    if (saved == null) throw StateError('Missing feed entry');
+    return ImportResult(
+      entryId: saved.result.id,
+      kind: course ? LibraryKind.course : LibraryKind.single,
+      alreadyPresent: !saved.added,
+      deferredEpisodes: saved.result.deferred,
+      matchedEpisodes: course ? choice.episodeMatches.length : 0,
+    );
   }
 
   /// One episode of a feed as a single: the one picked, else the latest. Its
@@ -689,6 +906,11 @@ class ImportService {
       (e) => e.guid == wanted,
       orElse: () => feed.episodes.last,
     );
+    if (choice.episodeMatches.isNotEmpty ||
+        preview.episodeIds[picked.guid]?.deferred == true ||
+        feed.episodes.where((e) => e.guid == picked.guid).length != 1) {
+      throw const EpisodeDeferred();
+    }
     // Alone, an episode has no course to take its credit from, so it carries
     // the feed's artwork, author, page and licence itself.
     final episode = ParsedEpisode(
@@ -705,14 +927,21 @@ class ImportService {
       pageUrl: picked.pageUrl.isNotEmpty ? picked.pageUrl : feed.siteUrl,
       author: picked.author.isNotEmpty ? picked.author : feed.author,
     );
-    final id = await lib.storeEpisode(
-      episode,
-      feedUrl: preview.feedUrl!,
-      licenseName: feed.licenseName,
-      licenseUrl: feed.licenseUrl,
-      now: _clock(),
+    return _saveFeed(
+      preview,
+      choice,
+      () => lib.storeEpisode(
+        episode,
+        preservedId: preview.episodeIds[picked.guid],
+        feed: feed,
+        episodeIds: preview.episodeIds,
+        feedUrl: preview.feedUrl!,
+        licenseName: feed.licenseName,
+        licenseUrl: feed.licenseUrl,
+        now: _clock(),
+      ),
+      course: false,
     );
-    return _finish(id, LibraryKind.single, choice, preview);
   }
 
   Future<ImportResult> _addAudioUrl(

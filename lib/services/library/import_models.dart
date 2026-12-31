@@ -1,7 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:medito/src/youtube_api.g.dart';
 import 'package:medito/models/attribution/source_attribution.dart';
+import 'package:medito/services/library/feed_identity.dart';
 import 'package:medito/services/library/feed_parser.dart';
+import 'package:medito/services/library/library_database.dart'
+    show LibCourseRow;
 import 'package:medito/services/library/library_models.dart';
 
 /// Where a preview came from. [catalogue] is a built-in catalogue (Dharma
@@ -124,6 +127,21 @@ class ImportEpisode {
   final String artworkUrl;
 }
 
+/// One saved track and the current feed items it might refer to. A blocked
+/// item can be compared, but cannot be assigned to this history.
+@immutable
+class EpisodeCheck {
+  const EpisodeCheck({
+    required this.saved,
+    required this.candidates,
+    this.blocked = const {},
+  });
+
+  final ImportEpisode saved;
+  final List<ImportEpisode> candidates;
+  final Set<String> blocked;
+}
+
 @immutable
 class PreviewItem {
   const PreviewItem({required this.title, this.durationMs});
@@ -158,6 +176,10 @@ class ImportPreview {
     this.youtubePlaylistId,
     this.feed,
     this.feedUrl,
+    this.episodeIds = const {},
+    this.episodeChecks = const [],
+    this.deferredEpisodes = 0,
+    this.episodeRevision,
     this.etag,
     this.lastModified,
     this.audioUrl,
@@ -211,6 +233,14 @@ class ImportPreview {
   final String? youtubePlaylistId;
   final ParsedFeed? feed;
   final String? feedUrl;
+  final Map<String, EpisodeIdentity> episodeIds;
+  final List<EpisodeCheck> episodeChecks;
+  final int deferredEpisodes;
+
+  /// Transient guards for an explicit choice. A background refresh or a
+  /// changed feed invalidates the comparison.
+  final ({String digest, Uri destination, LibCourseRow? course})?
+  episodeRevision;
   final String? etag;
   final String? lastModified;
   final String? audioUrl;
@@ -252,6 +282,7 @@ class ImportChoice {
     this.title,
     this.episodeOrder = 'oldest',
     this.episodeId,
+    this.episodeMatches = const {},
   });
 
   final LibraryKind kind;
@@ -266,6 +297,9 @@ class ImportChoice {
   /// For a Single from a list: the episode picked; null takes the preview's
   /// default.
   final String? episodeId;
+
+  /// Explicit matches from saved track ID to current GUID. Absence means skip.
+  final Map<String, String> episodeMatches;
 }
 
 /// Where an import ended up.
@@ -276,6 +310,8 @@ class ImportResult {
     required this.kind,
     this.alreadyPresent = false,
     this.addedCount = 1,
+    this.matchedEpisodes = 0,
+    this.deferredEpisodes = 0,
   });
 
   /// The first entry added (or found), for "Open".
@@ -287,4 +323,6 @@ class ImportResult {
 
   /// How many entries were added (several files added as singles).
   final int addedCount;
+  final int matchedEpisodes;
+  final int deferredEpisodes;
 }

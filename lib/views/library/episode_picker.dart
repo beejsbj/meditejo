@@ -15,15 +15,17 @@ String episodeDetail(
   BuildContext context,
   ImportEpisode episode, {
   bool latest = false,
+  bool precise = false,
 }) {
   final l10n = AppLocalizations.of(context)!;
-  final date = episode.publishedAt;
+  final date = precise ? episode.publishedAt?.toUtc() : episode.publishedAt;
   final length = episode.durationMs;
   return [
     if (latest) l10n.importEpisodeLatest,
     if (date != null)
       DateFormat.yMMMd(Localizations.localeOf(context).toString()).format(date),
-    if (length != null && length > 0) formatLongDuration(length),
+    if (length != null && length > 0)
+      precise ? formatClock(length) : formatLongDuration(length),
   ].join(' · ');
 }
 
@@ -165,6 +167,83 @@ class _EpisodePickerSheetState extends State<EpisodePickerSheet> {
                     },
                   ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The selection is local to the preview. A tie or an occupied ID can still
+/// be compared, but cannot take the saved episode's place.
+class EpisodeComparison extends StatelessWidget {
+  const EpisodeComparison({
+    super.key,
+    required this.check,
+    required this.matches,
+    required this.onChanged,
+  });
+
+  final EpisodeCheck check;
+  final Map<String, String> matches;
+  final ValueChanged<String?> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final selected = matches[check.saved.id];
+    final candidates = check.candidates;
+
+    Widget? details(ImportEpisode episode, {bool blocked = false}) {
+      final detail = episodeDetail(context, episode, precise: true);
+      if (detail.isEmpty && !blocked) return null;
+      return Text(
+        [
+          if (detail.isNotEmpty) detail,
+          if (blocked) l10n.pinnedUnavailable,
+        ].join(' · '),
+      );
+    }
+
+    Widget candidate(int index) {
+      final episode = candidates[index];
+      final blocked =
+          check.blocked.contains(episode.id) ||
+          (selected != episode.id && matches.containsValue(episode.id));
+      if (blocked) {
+        return ListTile(
+          enabled: false,
+          title: Text(episode.title),
+          subtitle: details(episode, blocked: true),
+        );
+      }
+      return RadioListTile<int>(
+        value: index,
+        title: Text(episode.title),
+        subtitle: details(episode),
+      );
+    }
+
+    return RadioGroup<int>(
+      groupValue: candidates.indexWhere((e) => e.id == selected),
+      onChanged: (i) => onChanged(i == null || i < 0 ? null : candidates[i].id),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Divider(),
+          Text(
+            l10n.importSavedEpisode,
+            style: Theme.of(context).textTheme.labelLarge,
+          ),
+          Text(
+            check.saved.title,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          ?details(check.saved),
+          const SizedBox(height: 8),
+          if (candidates.any((e) => !check.blocked.contains(e.id)))
+            Text(l10n.importMatchEpisode),
+          for (var i = 0; i < candidates.length; i++) candidate(i),
+          RadioListTile<int>(value: -1, title: Text(l10n.skip)),
         ],
       ),
     );

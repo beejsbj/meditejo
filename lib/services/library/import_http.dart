@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show ContentType, HttpException;
+import 'dart:math' show min;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -42,19 +44,113 @@ class FetchResult {
   String? get etag => headers['etag'];
   String? get lastModified => headers['last-modified'];
 
-  /// The body as text, honouring a declared Latin-1 charset.
+  /// A byte order mark takes precedence over the HTTP charset, followed
+  /// by the XML declaration. Unlabelled pages and feeds default to UTF-8.
   String get text {
-    final data = bytes ?? Uint8List(0);
-    final charset = RegExp(
-      r'charset=([\w-]+)',
-    ).firstMatch(contentType)?.group(1);
-    if (charset == 'iso-8859-1' ||
-        charset == 'latin1' ||
-        charset == 'us-ascii') {
-      return latin1.decode(data);
+    final data = bytes;
+    if (data == null || data.isEmpty) return '';
+    // UTF-32LE starts with the same two bytes as UTF-16LE.
+    switch (data) {
+      case [0x00, 0x00, 0xfe, 0xff, ...]:
+        return _decodeWide(Uint8List.sublistView(data, 4), Endian.big, 4);
+      case [0xff, 0xfe, 0x00, 0x00, ...]:
+        return _decodeWide(Uint8List.sublistView(data, 4), Endian.little, 4);
+      case [0xfe, 0xff, ...]:
+        return _decodeWide(Uint8List.sublistView(data, 2), Endian.big, 2);
+      case [0xff, 0xfe, ...]:
+        return _decodeWide(Uint8List.sublistView(data, 2), Endian.little, 2);
+      case [0xef, 0xbb, 0xbf, ...]:
+        return utf8.decode(data, allowMalformed: true); // Strips the BOM.
     }
-    return utf8.decode(data, allowMalformed: true);
+
+    final charset = _httpCharset(contentType) ?? _xmlCharset(data);
+    return switch (charset) {
+      'iso-8859-1' || 'latin1' || 'us-ascii' => latin1.decode(data),
+      'windows-1252' || 'cp1252' => _decodeWindows1252(data),
+      'utf-16le' => _decodeWide(data, Endian.little, 2),
+      'utf-16be' || 'utf-16' => _decodeWide(data, Endian.big, 2),
+      'utf-32le' => _decodeWide(data, Endian.little, 4),
+      'utf-32be' || 'utf-32' => _decodeWide(data, Endian.big, 4),
+      _ => utf8.decode(data, allowMalformed: true),
+    };
   }
+}
+
+String? _httpCharset(String type) {
+  try {
+    final charset = ContentType.parse(type).charset?.trim();
+    if (charset == null || charset.isEmpty) return null;
+    // ContentType already unquotes double-quoted HTTP parameters.
+    if (charset.length >= 2 &&
+        charset.startsWith("'") &&
+        charset.endsWith("'")) {
+      return charset.substring(1, charset.length - 1);
+    }
+    return charset;
+  } on HttpException {
+    return null;
+  }
+}
+
+String? _xmlCharset(Uint8List data) {
+  // A BOM-less XML declaration starts with "<?" in its own byte order.
+  if (data case [0x00, 0x00, 0x00, 0x3c, ...]) return 'utf-32be';
+  if (data case [0x3c, 0x00, 0x00, 0x00, ...]) return 'utf-32le';
+  if (data case [0x00, 0x3c, 0x00, 0x3f, ...]) return 'utf-16be';
+  if (data case [0x3c, 0x00, 0x3f, 0x00, ...]) return 'utf-16le';
+  // The declaration is ASCII in all other supported encodings. Inspect
+  // only the leading declaration, never encoding attributes in the body.
+  final head = latin1.decoder.convert(data, 0, min(data.length, 1024));
+  final label = RegExp(
+    r'''^\s*<\?xml(?=\s)[^?>]*?\sencoding\s*=\s*(['"])([\w.-]+)\1''',
+    caseSensitive: false,
+  ).firstMatch(head)?.group(2)?.toLowerCase();
+  // An ASCII-readable declaration cannot itself be UTF-16 or UTF-32.
+  return switch (label) {
+    'utf-16' || 'utf-16le' || 'utf-16be' => null,
+    'utf-32' || 'utf-32le' || 'utf-32be' => null,
+    _ => label,
+  };
+}
+
+String _decodeWindows1252(Uint8List data) {
+  // Only bytes 0x80–0x9f differ from Latin-1.
+  const c1 =
+      '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f'
+      '\u0090‘’“”•–—˜™š›œ\u009džŸ';
+  return String.fromCharCodes(
+    data.map(
+      (byte) => byte >= 0x80 && byte < 0xa0 ? c1.codeUnitAt(byte - 0x80) : byte,
+    ),
+  );
+}
+
+String _decodeWide(Uint8List data, Endian order, int width) {
+  final bytes = ByteData.sublistView(data);
+  final text = StringBuffer();
+  final end = data.length - data.length % width;
+  for (var i = 0; i < end; i += width) {
+    final code = width == 2
+        ? bytes.getUint16(i, order)
+        : bytes.getUint32(i, order);
+    if (code >= 0xd800 && code <= 0xdfff) {
+      // Surrogates are valid only as a high/low pair in UTF-16.
+      if (width == 2 && code < 0xdc00 && i + 2 < end) {
+        final low = bytes.getUint16(i + 2, order);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          text.writeCharCode(code);
+          text.writeCharCode(low);
+          i += 2;
+          continue;
+        }
+      }
+      text.writeCharCode(0xfffd);
+    } else {
+      text.writeCharCode(code > 0x10ffff ? 0xfffd : code);
+    }
+  }
+  if (end < data.length) text.writeCharCode(0xfffd);
+  return text.toString();
 }
 
 /// A polite client for importing: one request per import, a clear

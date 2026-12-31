@@ -298,6 +298,26 @@ void main() {
     expect(await receipts.loadPendingTracks(), ['{"id":"a"}']);
   });
 
+  test('episode removal waits for the old format to finish saving', () async {
+    const id = 'lib-track-0123456789abcdef';
+    final old = _talk.copyWith(trackId: id, fileId: id);
+    files.transfer = Completer<void>();
+    final saving = downloader.downloadTrackAudio(old);
+    final removing = downloader.deleteTrackAudio('$id-$id.m4a', id);
+    await Future<void>.delayed(Duration.zero);
+    files.transfer!.complete();
+    await Future.wait([saving, removing]);
+    expect(await container.read(downloadedTracksProvider.future), isEmpty);
+    expect(
+      state().audioDownloadState['$id-$id.mp3'],
+      AudioDownloadState.download,
+    );
+    expect(
+      state().audioDownloadState['$id-$id.m4a'],
+      AudioDownloadState.download,
+    );
+  });
+
   test('removal waits for the replacement and wins its final state', () async {
     files.transfer = Completer<void>();
     final saving = downloader.downloadTrackAudio(_talk);

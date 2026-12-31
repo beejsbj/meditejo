@@ -41,6 +41,13 @@ void main() {
 
       final old = sqlite3.open(file.path);
       old.execute(_schema3LibTracks);
+      // Schema 3 already stored library flags here. Feed imports now read
+      // this table to recheck episode identities inside the transaction.
+      old.execute(
+        'CREATE TABLE library_meta (key TEXT NOT NULL PRIMARY KEY, '
+        'value TEXT NOT NULL)',
+      );
+      old.execute("INSERT INTO library_meta VALUES ('existing', 'kept')");
       old.execute(
         "INSERT INTO lib_tracks (id, title, author, audio_url, page_url, created_at) "
         "VALUES ('lib-track-old', 'Before the change', 'Example Sangha', "
@@ -72,6 +79,7 @@ void main() {
         licenseName: 'CC BY-NC 4.0',
         licenseUrl: 'https://creativecommons.org/licenses/by-nc/4.0/',
       );
+      expect(await db.metaValue('existing'), 'kept');
       final attribution = LibSource.trackAttribution(
         (await db.trackById(id))!,
         null,

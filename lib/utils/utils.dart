@@ -85,7 +85,17 @@ String getAudioFileExtension(String path) {
   var lastIndex = path.lastIndexOf('/');
   if (lastIndex != -1) {
     var filenameWithQuery = path.substring(lastIndex + 1);
-    var filename = Uri.decodeFull(filenameWithQuery.split('?').first);
+    final raw = filenameWithQuery.split('?').first;
+    // Feeds can supply a mix of raw Unicode and percent-encoded bytes.
+    // Decode the filename once, keeping its suffix if a byte is malformed.
+    var filename = raw;
+    try {
+      filename = Uri.decodeFull(Uri.tryParse(raw)?.toString() ?? raw);
+    } on ArgumentError {
+      // Keep the original filename.
+    } on FormatException {
+      // Keep the original filename.
+    }
     var dotIndex = filename.lastIndexOf('.');
     if (dotIndex != -1) {
       var fileExtension = filename.substring(dotIndex + 1);

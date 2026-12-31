@@ -11,7 +11,11 @@ import 'package:just_audio/just_audio.dart';
 import 'package:medito/providers/dharma_seed/dharma_seed_providers.dart';
 import 'package:medito/providers/dhammatalks/dhammatalks_providers.dart';
 import 'package:medito/providers/guided/guided_providers.dart';
+import 'package:medito/providers/home/pinned_courses_provider.dart';
 import 'package:medito/providers/pack/pack_provider.dart';
+import 'package:medito/providers/stats_provider.dart';
+import 'package:medito/repositories/downloader/downloader_repository.dart';
+import 'package:medito/repositories/track/track_repository.dart';
 import 'package:medito/services/guided/guided_source.dart';
 import 'package:medito/services/library/feed_refresher.dart';
 import 'package:medito/services/library/import_http.dart';
@@ -26,6 +30,7 @@ import 'package:medito/services/my_courses/my_course_source.dart';
 import 'package:medito/services/content/content_source.dart';
 import 'package:medito/models/timer/timer_session.dart';
 import 'package:medito/utils/logger.dart';
+import 'package:medito/utils/utils.dart' show audioFileName;
 import 'package:path_provider/path_provider.dart';
 
 /// The user's library file, on the device only.
@@ -71,6 +76,18 @@ final Provider<LibSource> libSourceProvider = Provider((ref) {
   final source = LibSource(
     db: ref.watch(libraryDatabaseProvider),
     library: ref.watch(libraryStoreProvider),
+    episodeInUse: (id, url) => _episodeInUse(ref, id, url),
+    downloadDirectory: getApplicationDocumentsDirectory,
+    hasEpisodeDownload: (id, url) async {
+      try {
+        return await ref
+            .read(downloaderRepositoryProvider)
+            .isFileDownloaded(audioFileName(id, id, url));
+      } catch (_) {
+        // Keep the existing filename if download storage is unavailable.
+        return true;
+      }
+    },
     onCourseAvailabilityChanged: (id) {
       // The page that requested removal or import may already have closed.
       if (!ref.mounted) return;
@@ -204,6 +221,34 @@ Future<int?> probeAudioDuration(String pathOrUrl) async {
   }
 }
 
+/// A candidate ID can still belong to a session removed from the library.
+/// Check the underlying stores again on confirmation, including older plays
+/// without a completion tick and files whose download record was lost.
+Future<bool> _episodeInUse(Ref ref, String id, String url) async {
+  try {
+    final stats = await ref.read(statsManagerProvider).localAllStats;
+    if (stats.tracksChecked?.contains(id) == true ||
+        stats.audioCompleted?.any((play) => play.id == id) == true ||
+        stats.completionReceipts.any((receipt) => receipt.contains('"$id"'))) {
+      return true;
+    }
+    final downloads = await ref
+        .read(trackRepositoryProvider)
+        .fetchTrackFromPreference();
+    if (downloads.any((track) => track.id == id)) return true;
+    if (await ref
+        .read(downloaderRepositoryProvider)
+        .isFileDownloaded(audioFileName(id, id, url))) {
+      return true;
+    }
+    final pins = ref.read(pinnedCoursesProvider.notifier);
+    return pins.isPinned(id) || pins.isSession(id);
+  } catch (_) {
+    // An unavailable store cannot establish that the ID is unused.
+    return true;
+  }
+}
+
 final importServiceProvider = Provider<ImportService>(
   (ref) => ImportService(
     http: ref.watch(importHttpProvider),
@@ -220,6 +265,7 @@ final importServiceProvider = Provider<ImportService>(
     },
     temporaryDirectories: () async => [(await getTemporaryDirectory()).path],
     durationProbe: probeAudioDuration,
+    episodeInUse: (id, url) => _episodeInUse(ref, id, url),
   ),
 );
 
